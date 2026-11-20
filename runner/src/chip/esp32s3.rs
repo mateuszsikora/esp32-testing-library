@@ -95,7 +95,7 @@ impl Target for esp32s3::Machine {
 /// reset keeps it with the rest of RTC_CNTL (`esp32s3/src/soc.rs`, `reboot`).
 pub(crate) const RESET_HINT: u32 = 0x6000_80c8;
 
-/// Work around esp32sim 2601f2a's zeroed IO_MUX reset state on U0RXD, GPIO 44, as on the classic
+/// Work around esp32sim f788546's zeroed IO_MUX reset state on U0RXD, GPIO 44, as on the classic
 /// chip (`chip::esp32::reset_console_rx`): the ESP32-S3 TRM, table 6.13-1, gives it function 0,
 /// U0RXD, input and pull-up enabled, drive strength 2. Set only at reset; what the firmware writes
 /// afterwards stays.

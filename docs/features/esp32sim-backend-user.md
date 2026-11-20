@@ -439,7 +439,7 @@ failure, or for every test with `-rA`:
 ----------------------- Captured esp32sim link teardown ------------------------
 build: /home/me/esp32-testing-library/firmware/hello_world/build (ESP-IDF for esp32); app_sha256 9a1f…
 board esp32-devkitc, watching GPIO 4, GPIO 5
-runner: protocol version 2, esp32sim 2601f2a6fa116a9986314118fb04863fad9a1409, clock emulated-fifo-write; 2 turns taken by the harness
+runner: protocol version 2, esp32sim f788546f9e2a301c03c9cfb1d58c08893f4aa45b, clock emulated-fifo-write; 2 turns taken by the harness
 stats: the run ended at 0.100000000 s (stop); 2 turns, 0 resets
   unrouted_rx_bytes 0, inputs_on_output 0, inputs_not_applied 0, rx_bytes_not_paced 0
 routes:

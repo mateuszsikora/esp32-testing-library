@@ -80,12 +80,12 @@ impl Target for esp32c3::Machine {
 }
 
 /// RTC_CNTL_STORE6, `RTC_RESET_CAUSE_REG` of ESP-IDF's `esp_rom/esp32c3/include/esp32c3/rom/rtc.h`:
-/// `DR_REG_RTCCNTL_BASE + 0xc0` (v5.3.6 `soc/esp32c3/include/soc/rtc_cntl_reg.h`). esp32sim 2601f2a's
+/// `DR_REG_RTCCNTL_BASE + 0xc0` (v5.3.6 `soc/esp32c3/include/soc/rtc_cntl_reg.h`). esp32sim f788546's
 /// reset makes RTC_CNTL anew, its registers zero (`esp32c3/src/soc.rs`, `reboot`), where the chip
 /// keeps them: `chip_reset` puts this one back.
 pub(crate) const RESET_HINT: u32 = 0x6000_80c0;
 
-/// Work around esp32sim 2601f2a's zeroed IO_MUX reset state on U0RXD, GPIO 20, as on the
+/// Work around esp32sim f788546's zeroed IO_MUX reset state on U0RXD, GPIO 20, as on the
 /// classic chip (`chip::esp32::reset_console_rx`): the ESP32-C3 TRM, table 5.13-1, gives it function 0, U0RXD, input and
 /// pull-up enabled, drive strength 2. Set only at reset; what the firmware writes afterwards stays.
 pub(crate) fn reset_console_rx(machine: &mut esp32c3::Machine) {

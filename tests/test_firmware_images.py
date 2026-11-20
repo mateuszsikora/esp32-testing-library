@@ -112,6 +112,7 @@ CHIP_IMAGES += [("i2c_devices", chip) for chip in ("esp32s3", "esp32c3", "esp32c
 CHIP_IMAGES += [
     (image, "esp32s3") for image in ("rgb_panel", "rgb_panel_psram", "rgb_panel_bounce")
 ]
+CHIP_IMAGES += [("persistence", "esp32s31")]
 
 
 @pytest.mark.parametrize("chip", ["esp32s3", "esp32c3", "esp32c6", "esp32p4", "esp32s31"])

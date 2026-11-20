@@ -165,10 +165,6 @@ A test can read it at any time from `board.power_on()` on, as often as it likes:
 - **After `board.reset()` or `board.power_off()`.** The flash keeps what the firmware wrote through
   both, and reads the same with the supply off. `power_off()` comes into effect at the next wait,
   and a read in between sees the same flash.
-- **On the ESP32-S31**, while the board is on, `board.flash()` reads the flash as of the chip's
-  last reset: esp32sim keeps what the firmware wrote since apart, and gives it up only at a reset.
-  From `board.power_off()` on, and so for `board.nvs(..., merge=True)` between two boots, it reads
-  everything.
 - **At the end of a run.** After `RunEnded`, or with the runner gone for any reason short of a crash
   of its own, `board.flash()` reads what the run left, which covers what the firmware wrote after
   the test last looked. In a fixture's teardown it works until the `board` fixture's own teardown
