@@ -54,9 +54,14 @@ builds it.
   `BoardModel::guest_reset`, with a default, which every chip's `reboot` now calls and the
   runner's boards leave as it is. The runner learns of resets from `Stop::SwReset`, as before.
 - **The S3's USB-OTG and SDMMC, mikroverk/esp32sim#380:** the S3's internal USB PHY is
-  USB-Serial/JTAG's unless the firmware gives it to OTG. The runner's S3 `power_on_reset` makes a
-  new RTC_CNTL without routing the PHY again: TODO(owner): a firmware that gave the PHY to OTG may
-  keep USB-Serial/JTAG disconnected after `board.power_off()` and `power_on()`; unmeasured.
+  USB-Serial/JTAG's unless the firmware gives it to OTG through RTC_CNTL_USB_CONF
+  (`Peripherals::usb_phy_to_otg`, `route_usb_phy`, `esp32s3/src/periph.rs:408-422`). esp32sim's
+  `reboot` keeps that register, as a chip reset does, and routes the PHY by it again
+  (`esp32s3/src/soc.rs:200`). The runner's S3 `power_on_reset` then makes a new RTC_CNTL, whose
+  USB_CONF gives the PHY back to USB-Serial/JTAG, so it routes the PHY again too: without that, a
+  firmware that gave the PHY to OTG kept the console disconnected through `board.power_off()`
+  and `power_on()`, which a real power-on does not
+  (`chip::tests::an_s3_power_on_gives_the_usb_phy_back_to_usb_serial_jtag`).
 
 The rest are on parts the runner does not use, or new ones a firmware can reach but no esp32tl
 interface drives: the demo site and web (#365, #369, #370), S31 LEDC (#367), P4 I2S1 (#368), the

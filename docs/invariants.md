@@ -2362,6 +2362,11 @@ this with staggered destinations, two retry batches and replies releasing the qu
   `runner/src/cli/tests.rs::wifi_station_parses_and_refuses_conflicting_modes`,
   `runner/src/chip/tests.rs::the_profiles_say_what_esp32sim_models`
 
+- **320.** On the ESP32-S3 a power-on gives the internal USB PHY back to USB-Serial/JTAG, whatever
+  the firmware before it routed to USB-OTG, so the USB console has its host again after
+  `board.power_off()` and `power_on()`.
+  `runner/src/chip/tests.rs::an_s3_power_on_gives_the_usb_phy_back_to_usb_serial_jtag`
+
 
 ## Radio diagnostics at teardown
 

@@ -160,6 +160,11 @@ impl Guest for esp32s3::Machine {
         let mut rtc = esp32s3::periph::Peripherals::new(self.mac).rtc;
         std::mem::swap(&mut rtc.analog, &mut self.bus.periph.rtc.analog);
         self.bus.periph.rtc = rtc;
+        // the internal USB PHY back to USB-Serial/JTAG, as RTC_CNTL_USB_CONF's reset value gives
+        // it: esp32sim's `reboot` keeps the register and routes the PHY by it, so a firmware that
+        // gave the PHY to USB-OTG would otherwise keep the console disconnected through the power
+        // cycle (`esp32s3/src/soc.rs`, `reboot`; `Peripherals::route_usb_phy`)
+        self.bus.periph.route_usb_phy();
         self.bus.refresh_tick_budget();
         esp_periph::rtc_cntl::RST_POWERON
     }

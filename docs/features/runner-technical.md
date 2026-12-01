@@ -158,7 +158,7 @@ dump in `runner/src/session/tests.rs` cover the code the others run.
 | Wi-Fi link | `periph.wifi.link` | `periph.wifi.link` | `periph.wifi.link` | `periph.wifi_mac.link` |
 | U0RXD's IO_MUX register (`reset_console_rx`) | `0x3ff4_9084` (GPIO 3) | `0x6000_9004 + 4 × 44` | `0x6000_9004 + 4 × 20` | `0x6009_0004 + 4 × 17` |
 | What `power_on_reset` zeroes | DRAM, IRAM, cache RAM, RTC fast and slow | `DRAM_LOW..DRAM_HIGH`, `IRAM_LOW..IRAM_HIGH`, RTC fast and slow (`esp32s3::bus`) | DRAM, IRAM, RTC memory (`esp32c3::bus`) | `SRAM_LOW..SRAM_HIGH`, `LP_SRAM_LOW..LP_SRAM_HIGH` (`esp32c6::bus`) |
-| Its RTC registers after `power_on_reset` | a new `ClassicRtc` | a new `RtcCntl`, keeping the board's analog inputs | the same | a new `LpSys` |
+| Its RTC registers after `power_on_reset` | a new `ClassicRtc` | a new `RtcCntl`, keeping the board's analog inputs; then `Peripherals::route_usb_phy`, which gives the internal USB PHY back to USB-Serial/JTAG, as the new RTC_CNTL_USB_CONF says, where esp32sim's `reboot` had routed it by the old one | a new `RtcCntl`, keeping the board's analog inputs | a new `LpSys` |
 | The reset-reason hint (`RESET_HINT`, [below](#the-reset-reason-hint)) | `0x3ff4_80b8`, kept by `reboot` | `0x6000_80c8`, kept | `0x6000_80c0`, zeroed by `reboot`: `chip_reset` writes it back | `0x600b_1018`, kept |
 | Deep sleep stepped through | yes | no: not modelled | no | no |
 | `deep_sleep()` | `WAKEUP_ENA`'s deep-sleep bits (`chip::esp32::rtc::WAKES`) while `in_deep_sleep`, or while the wake's reset is pending | `None`, the trait's default | the same | the same |

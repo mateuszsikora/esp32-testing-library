@@ -205,6 +205,8 @@ with `ARDUINO_USB_CDC_ON_BOOT=1` and `ARDUINO_USB_MODE=1`, has `printf` and `Ser
   `console_rx_lost`;
 - UART0 is no console any more: its bytes go only to a peer that watches its TX pin, as
   `uart_tx`. The ROM prints its banner on both, so that peer sees the banner, and stdout too.
+- On the ESP32-S3, a firmware that gives the internal USB PHY to USB-OTG (TinyUSB) takes it from
+  USB-Serial/JTAG, which then has no host, as on the chip; a power-on (`power`) gives it back.
 
 ```sh
 esp32tl-runner --chip esp32s3 --rom .cache/esp-rom-elfs/20260528/esp32s3_rev0_rom.elf \
