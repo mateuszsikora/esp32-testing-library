@@ -5,7 +5,6 @@ use crate::hci;
 use crate::session::Guest;
 use esp_soc::board::BoardModel;
 use esp_soc::uart::UartRoute;
-use esp_soc::wifi;
 use esp_soc::{Machine, SocBus, Stop};
 use std::borrow::Cow;
 
@@ -15,8 +14,8 @@ pub const PROFILE: Profile = Profile {
     cpu_hz: esp32::periph::CPU_HZ,
     // 0 to 39 but 24 and 28 to 31, as the board profiles have them (`esp32tl/boards`, `GPIOS`).
     // esp32sim's `gpio_state` also leaves out GPIO 20, which only some packages bond
-    // (`esp32/src/soc.rs:212`), but its `set_input` takes a level there; it ignores one on 40
-    // and above (`esp32/src/periph.rs:386-389`).
+    // (`esp32/src/soc.rs:213`), but its `set_input` takes a level there; it ignores one on 40
+    // and above (`esp32/src/periph.rs:390-393`).
     gpios: ((1 << 40) - 1) & !(1 << 24 | 0xf << 28),
     // GPIO 34 to 39
     input_only: 0xfc << 32,
@@ -25,6 +24,7 @@ pub const PROFILE: Profile = Profile {
     sd_spi: true,
     wifi_station: true,
     wifi: true,
+    no_wifi: "",
     bt: true,
     // no USB-Serial/JTAG on the classic chip
     usb_serial_jtag: false,
@@ -197,7 +197,7 @@ fn in_deep_sleep(machine: &esp32::Machine) -> bool {
         && machine.cores.iter().all(|c| c.waiting && c.intenable == 0)
 }
 
-/// Work around esp32sim 357b0e5's zeroed IO_MUX reset state on U0RXD.
+/// Work around esp32sim cecd69c's zeroed IO_MUX reset state on U0RXD.
 /// ESP32 TRM table 6.10-1 specifies reset configuration 3: input and pull-up enabled.
 /// Set it only at reset; subsequent firmware routing and input-disable writes remain effective.
 pub(crate) fn reset_console_rx(machine: &mut esp32::Machine) {
@@ -270,7 +270,7 @@ impl Guest for esp32::Machine {
         // the shared `Uart` that `ClassicUart` wraps, which drops what does not fit and raises
         // RXFIFO_OVF (`esp-periph/src/uart.rs:50-58`), and queues nothing; `ClassicUart::host_input`
         // would queue it and release it at the baud rate, and count it as an autobaud edge
-        // (`esp32/src/periph.rs:596-601`)
+        // (`esp32/src/periph.rs:600-605`)
         self.bus.periph.uart[port].0.host_input(&[byte]);
         self.bus.irq_dirty = true;
     }
@@ -292,12 +292,7 @@ impl Guest for esp32::Machine {
         }
     }
     fn station_state(&self) -> Option<(bool, u64)> {
-        self.bus
-            .periph
-            .wifi
-            .link
-            .station()
-            .map(|s| (s.state == wifi::sta::StaLink::Joined, s.stats.0))
+        super::station_state(&self.bus.periph.wifi.link)
     }
     fn clear_station_relay(&mut self) {
         let link = &mut self.bus.periph.wifi.link;

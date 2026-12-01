@@ -421,12 +421,10 @@ and `... tap a route before board.power_on()` for a tap), then does what `_decla
 is all the slot asks, since a card goes in and out with the board on: it refuses one that
 `capabilities.check` finds no backend gives, with that error's message, and otherwise, when
 `capabilities.refusal(self.name, ...)` gives a reason, calls `skip(f"esp32sim: {reason}")`. Then
-it looks the request up in `CHIP_GAPS`, by the profile's chip: `<kind>.<role>` first when the
-request has a `role` (`wifi.station`, which `Wifi.station` asks with `role="station"`), then the
-interface's kind (`sd_card`); a gap skips the test with
+it looks the request up in `CHIP_GAPS`, by the profile's chip and the interface's kind (`sd_card`,
+`wifi`; a role such as `wifi.station`'s is not looked up on its own); a gap skips the test with
 `esp32sim: {interface} on {chip}: {reason}`. `CHIP_GAPS` holds, for `esp32s3`, `esp32c3` and
-`esp32c6`, `sd_card` (esp32sim models no GP-SPI RX DMA there, #229 G2) and `wifi.station` (no
-virtual station, #229 G4); for `esp32p4` and `esp32s31`, `uart` (no UART pin hook, #229 G6 and
+`esp32c6`, `sd_card` (esp32sim models no GP-SPI RX DMA there, #229 G2); for `esp32p4` and `esp32s31`, `uart` (no UART pin hook, #229 G6 and
 G7), `sd_card` (no SPI pin hook), `wifi` (no radio on the P4, no Ethernet relay on the S31, G7)
 and `bluetooth`. It reads the declaration through
 `capabilities.declared()` at each call, so a test can swap it. `set_up()` lists
@@ -639,7 +637,7 @@ repository makes.
 | `listen()` | The listening socket and its path, or `BackendError` |
 | `runner_path()`, `rom_path(chip="esp32", app=None)` | The runner and the ROM ELF of `rom_key(chip, app)`, or `BackendError`; `esp32tl has no ROM for {chip}; the chips are esp32, esp32s3, esp32c3, esp32c6, esp32p4, esp32p4-rev0, esp32s31` for a key `runtime.ROMS` does not have |
 | `rom_key(chip, app=None)` | The key of `runtime.ROMS` for `app` on `chip`: `runtime.P4_REV0` for an `esp32p4` build that `build.p4_rev3` says is not for rev ≥ 3, `chip` otherwise; a `BuildError` reading the headers becomes `BackendError` |
-| `CHIP_GAPS` | What esp32sim does not model on a chip, by request: chip, then `<kind>` or `<kind>.<role>`, then the reason the test is skipped with; the chips' titles come from `boards.CHIPS`, and every chip there but `esp32` has an entry (`test_every_chip_but_the_classic_one_has_its_esp32sim_gaps_decided`) |
+| `CHIP_GAPS` | What esp32sim does not model on a chip, by request: chip, then the interface's `<kind>`, then the reason the test is skipped with; the chips' titles come from `boards.CHIPS`, and every chip there but `esp32` has an entry (`test_every_chip_but_the_classic_one_has_its_esp32sim_gaps_decided`) |
 | `load_app(app_path, *, build_dir=None, backend="esp32sim", chip="esp32")` | The checked `Build` of the selected directory (default `<app_path>/build`) for `chip`, the board profile's, from `esp32tl.build.load`, its `BuildError` raised as `BackendError`; `backend` chooses target/encryption error wording |
 | `profile_uart(profile, interface, *, clock, directory, asked=..., log=None, files=None)` | The `Uart` on the route the profile gives `interface` (`uart.gnss`), at its pins and baud; `BackendError` when the profile has no such route. The [`esp32tl` command](cli-user.md) makes its UARTs with it |
 | `route_wire(profile, interface)` | The `Wire` of that route, or the same `BackendError`; `Esp32Sim` makes its `Uart`s and its `Gnss` on it |

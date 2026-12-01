@@ -2347,6 +2347,26 @@ pending destinations one second apart, and resolving every destination clears th
 `tests/test_net_station.py::test_new_arp_destination_does_not_postpone_pending_retries` enforces
 this with staggered destinations, two retry batches and replies releasing the queued datagrams.
 
+- **319.** A virtual station joins the device's SoftAP and takes a lease on the ESP32-S3, C3 and C6
+  as on the classic ESP32: on `firmware/softap` (WPA2-PSK) it holds `192.168.4.2` from the device
+  at `192.168.4.1` within 5 s of power-on, and with a wrong password it takes no lease, the device
+  sees no station join and the run goes on. `--wifi-sta` is a usage error on the P4 and the S31,
+  with `--wifi`'s reason (`has no Wi-Fi in esp32sim` on the P4, `has no Ethernet relay in esp32sim`
+  on the S31), and with `--wifi` on every chip.
+  `tests/test_chips.py::TestOnESP32S3::test_a_station_joins_the_softap_and_takes_a_lease` (and on
+  the C3 and C6),
+  `tests/test_chips.py::TestOnESP32S3::test_a_station_with_the_wrong_password_takes_no_lease`
+  (and on the C3 and C6),
+  `tests/test_pytest_plugin.py::test_every_chip_but_the_classic_one_has_its_esp32sim_gaps_decided`,
+  `runner/src/cli/tests.rs::what_esp32sim_lacks_on_a_chip_is_a_usage_error`,
+  `runner/src/cli/tests.rs::wifi_station_parses_and_refuses_conflicting_modes`,
+  `runner/src/chip/tests.rs::the_profiles_say_what_esp32sim_models`
+
+- **320.** On the ESP32-S3 a power-on gives the internal USB PHY back to USB-Serial/JTAG, whatever
+  the firmware before it routed to USB-OTG, so the USB console has its host again after
+  `board.power_off()` and `power_on()`.
+  `runner/src/chip/tests.rs::an_s3_power_on_gives_the_usb_phy_back_to_usb_serial_jtag`
+
 
 ## Radio diagnostics at teardown
 

@@ -1,7 +1,7 @@
 """The validation images built for the ESP32-S3, ESP32-C3, ESP32-C6, ESP32-P4 and ESP32-S31
 (`firmware/build.sh --chips`), unmodified, each on its chip's devkit profile: what esp32sim models
 on these chips works through the runner and the harness as it does on the classic ESP32. What it
-does not model (deep sleep, an SD card over SPI, a virtual station; on the P4 and the S31 UART
+does not model (deep sleep, an SD card over SPI; on the P4 and the S31 UART
 routes, Wi-Fi and Bluetooth) is skipped or left out; issue #229 lists it. Needs `make firmware`
 (the `--chips` images)."""
 
@@ -13,6 +13,7 @@ from test_reset_reasons import REASONS, check_warm_resets, printed_reasons
 
 from esp32tl.backends.esp32sim import Esp32Sim
 from esp32tl.flash import Namespaces, i8, i16, i32, i64, u8, u16, u32, u64
+from esp32tl.interfaces import NeverHappened
 from esp32tl.interfaces.bluetooth import Bluetooth
 from esp32tl.interfaces.board import POWERON_RESET
 from esp32tl.interfaces.console import Console
@@ -176,6 +177,33 @@ def on_chip(chip: str, profile: str, banner: str) -> type:
             [lease] = network.dhcp.leases
             assert lease.mac == station
             assert board.link.warnings == [] and board.link.error is None
+
+        @image("softap")
+        def test_a_station_joins_the_softap_and_takes_a_lease(
+            self, board: Esp32Sim, wifi: Wifi, console: Console
+        ) -> None:
+            # firmware/softap: WPA2-PSK, ESP-IDF's SoftAP at its default 192.168.4.1
+            network = wifi.station("myssid", password="mypassword")
+            board.power_on()
+            lease = board.wait_until(network.is_leased, within=seconds(5))
+            assert (lease.address, lease.device_address) == ("192.168.4.2", "192.168.4.1")
+            console.expect_exact("softap: station 02:53:54:41:00:01 joined, aid 1", timeout=1)
+            console.expect_exact("softap: station 02:53:54:41:00:01 leased 192.168.4.2", timeout=1)
+            assert board.link.warnings == [] and board.link.error is None
+
+        @image("softap")
+        def test_a_station_with_the_wrong_password_takes_no_lease(
+            self, board: Esp32Sim, wifi: Wifi, console: Console
+        ) -> None:
+            network = wifi.station("myssid", password="wrong-password")
+            joined = console.line(r"^softap: station .* joined")
+            board.power_on()
+            with pytest.raises(NeverHappened, match="the station has a DHCP lease"):
+                board.wait_until(network.is_leased, within=seconds(5))
+            assert network.lease is None and board.link.error is None
+            # the run goes on, and the firmware never saw the station join
+            with pytest.raises(NeverHappened):
+                board.wait_until(joined, within=seconds(1))
 
         if chip != "esp32c6":  # esp32sim's C6 hooks want an image of ESP-IDF v5.5.x (#229, G5)
 

@@ -10,10 +10,13 @@ publish = false
 rust-version = "1.95"
 
 # esp32sim is not on crates.io, so its crates come from git, every one at the
-# same revision: 357b0e5, the merge of mikroverk/esp32sim#362: a virtual
-# station that joins the guest's SoftAP, ready for a future runner interface.
-# It retains mikroverk/esp32sim#353: classic VHCI takes a packet from mapped
-# PSRAM, so Bluedroid allocating there gets its HCI through (stage 0, gap 8).
+# same revision: cecd69c, the merge of mikroverk/esp32sim#390, past
+# mikroverk/esp32sim#379: the virtual station that joins the guest's SoftAP
+# (--wifi-sta) on the S3, C3 and C6 as on the classic chip, and #371: the station
+# sends a keep-alive after 8 s without sending, so the guest's access point does
+# not drop it as inactive. It retains mikroverk/esp32sim#353: classic VHCI takes
+# a packet from mapped PSRAM, so Bluedroid allocating there gets its HCI through
+# (stage 0, gap 8).
 # esp_bt_controller_enable takes the mode of init's config from
 # mikroverk/esp32sim#347 on (gap 2), deep sleep wakes on its RTC timer from
 # mikroverk/esp32sim#336 on, and images built for chip revision v3.0 boot from
@@ -22,19 +25,19 @@ rust-version = "1.95"
 # `Uart` inside it, which drops it. This revision is the project's esp32sim pin;
 # changing it here changes it everywhere.
 [dependencies]
-esp32 = { git = "https://github.com/mikroverk/esp32sim", rev = "357b0e542dfe97d4c62ec4a15c01c4969164448c" }
-esp32s3 = { git = "https://github.com/mikroverk/esp32sim", rev = "357b0e542dfe97d4c62ec4a15c01c4969164448c" }
-esp32c3 = { git = "https://github.com/mikroverk/esp32sim", rev = "357b0e542dfe97d4c62ec4a15c01c4969164448c" }
-esp32c6 = { git = "https://github.com/mikroverk/esp32sim", rev = "357b0e542dfe97d4c62ec4a15c01c4969164448c" }
-esp32p4 = { git = "https://github.com/mikroverk/esp32sim", rev = "357b0e542dfe97d4c62ec4a15c01c4969164448c" }
-esp32s31 = { git = "https://github.com/mikroverk/esp32sim", rev = "357b0e542dfe97d4c62ec4a15c01c4969164448c" }
-esp-soc = { git = "https://github.com/mikroverk/esp32sim", rev = "357b0e542dfe97d4c62ec4a15c01c4969164448c" }
+esp32 = { git = "https://github.com/mikroverk/esp32sim", rev = "cecd69c2bd4b2f44c156a601c7aabf74cfd72609" }
+esp32s3 = { git = "https://github.com/mikroverk/esp32sim", rev = "cecd69c2bd4b2f44c156a601c7aabf74cfd72609" }
+esp32c3 = { git = "https://github.com/mikroverk/esp32sim", rev = "cecd69c2bd4b2f44c156a601c7aabf74cfd72609" }
+esp32c6 = { git = "https://github.com/mikroverk/esp32sim", rev = "cecd69c2bd4b2f44c156a601c7aabf74cfd72609" }
+esp32p4 = { git = "https://github.com/mikroverk/esp32sim", rev = "cecd69c2bd4b2f44c156a601c7aabf74cfd72609" }
+esp32s31 = { git = "https://github.com/mikroverk/esp32sim", rev = "cecd69c2bd4b2f44c156a601c7aabf74cfd72609" }
+esp-soc = { git = "https://github.com/mikroverk/esp32sim", rev = "cecd69c2bd4b2f44c156a601c7aabf74cfd72609" }
 # For the SD card's image: esp32sim's `SdStore` and its write-through `FileStore`.
-esp-periph = { git = "https://github.com/mikroverk/esp32sim", rev = "357b0e542dfe97d4c62ec4a15c01c4969164448c" }
+esp-periph = { git = "https://github.com/mikroverk/esp32sim", rev = "cecd69c2bd4b2f44c156a601c7aabf74cfd72609" }
 # For its `Bus` trait, whose `tick` moves a sleeping chip's clock on in long
 # steps, and `Stop::CostModelLifecycle` in a test; neither crate above
 # re-exports them.
-emu-core = { git = "https://github.com/mikroverk/esp32sim", rev = "357b0e542dfe97d4c62ec4a15c01c4969164448c" }
+emu-core = { git = "https://github.com/mikroverk/esp32sim", rev = "cecd69c2bd4b2f44c156a601c7aabf74cfd72609" }
 # SIGTERM and SIGINT end a run with `stats` (docs/protocol.md, section 9); std
 # has no way to handle a signal.
 signal-hook = { version = "0.4.5", default-features = false }

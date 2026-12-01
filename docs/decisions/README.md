@@ -114,6 +114,7 @@ guide](../guides/documentation.md#decisions-docsdecisionsdomainmd) says how to a
 | [The P4's images are built for rev ≥ 3, and one for rev < 3](firmware.md#the-p4s-images-are-built-for-rev--3-and-one-for-rev--3) | `firmware.md` | decided (#233) |
 | [hello_world_psram names the PSRAM driver on ESP-IDF v5.5 and later](firmware.md#hello_world_psram-names-the-psram-driver-on-esp-idf-v55-and-later) | `firmware.md` | decided (#233) |
 | [The ROM release moved to 20260528](firmware.md#the-rom-release-moved-to-20260528) | `firmware.md` | decided (#233) |
+| [The chips' SoftAP image is a project of our own, not ESP-IDF's getting_started/softAP](firmware.md#the-chips-softap-image-is-a-project-of-our-own-not-esp-idfs-getting_startedsoftap) | `firmware.md` | decided (#374) |
 
 ## The esp32tl package and its pytest plugin
 
@@ -389,7 +390,8 @@ guide](../guides/documentation.md#decisions-docsdecisionsdomainmd) says how to a
 
 | Decision | File | Status |
 |---|---|---|
-| [esp32sim is pinned at the merge commit of the virtual SoftAP station](runner.md#esp32sim-is-pinned-at-the-merge-commit-of-the-virtual-softap-station) | `runner.md` | decided (15 November 2026) |
+| [esp32sim is pinned past the S3, C3 and C6 virtual station](runner.md#esp32sim-is-pinned-past-the-s3-c3-and-c6-virtual-station) | `runner.md` | decided (#374) |
+| [esp32sim is pinned at the merge commit of the virtual SoftAP station](runner.md#esp32sim-is-pinned-at-the-merge-commit-of-the-virtual-softap-station) | `runner.md` | superseded (#374) |
 | [esp32sim is pinned at the merge commit of the classic VHCI PSRAM fix](runner.md#esp32sim-is-pinned-at-the-merge-commit-of-the-classic-vhci-psram-fix) | `runner.md` | superseded (15 November 2026) |
 | [esp32sim is pinned at the merge commit of the Bluetooth Classic enable](runner.md#esp32sim-is-pinned-at-the-merge-commit-of-the-bluetooth-classic-enable) | `runner.md` | superseded (#180) |
 | [esp32sim is pinned at the merge commit of the deep-sleep timer wake](runner.md#esp32sim-is-pinned-at-the-merge-commit-of-the-deep-sleep-timer-wake) | `runner.md` | superseded (#34) |

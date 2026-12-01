@@ -31,6 +31,7 @@ pub const PROFILE: Profile = Profile {
     sd_spi: false,
     wifi_station: false,
     wifi: false,
+    no_wifi: "has no Wi-Fi in esp32sim",
     bt: false,
     usb_serial_jtag: true,
     // the in-package PSRAM of the ESP32-P4NRW16X and P4NRW32X; esp32sim's AP Memory part has
@@ -136,7 +137,7 @@ impl<R: esp32p4::Revision> Target for P4<R> {
         self.bus.attach_board_devices();
     }
     fn attach_wifi(&mut self, _wifi: &cli::Wifi) -> Result<(), String> {
-        Err("--wifi: the ESP32-P4 has no Wi-Fi in esp32sim".into())
+        Err(format!("--wifi: {} {}", PROFILE.name, PROFILE.no_wifi))
     }
     fn forward_bt(&mut self, _elf: &esp_soc::elf::Elf, _hci: hci::Shared) -> Result<(), String> {
         Err("--bt: the ESP32-P4 has no Bluetooth in esp32sim".into())

@@ -42,7 +42,8 @@ the containers, and once inside each, which builds. With `IDF_LOCAL=1` it runs o
    written. With no arguments, the list is all of `IMAGES`. With `--chips`, `IMAGES` is
    `CHIP_IMAGES`: `IMAGE@CHIP` for each of `hello_world`, `console_repl`, `gpio_echo`,
    `nmea_reader`, `nvs_reader` and `http_request` on each of `esp32s3`, `esp32c3` and `esp32c6`,
-   then `hello_world_psram@esp32s3`, then `gatt_server`, `gatt_client` and `gatt_security_server`
+   then `hello_world_psram@esp32s3`, then `softap` on each of `esp32s3`, `esp32c3` and `esp32c6`
+   (`project_of`: `$PWD/firmware/softap`), then `gatt_server`, `gatt_client` and `gatt_security_server`
    on `esp32s3`, then the same three on `esp32c3` (`project_of`:
    `$IDF_PATH/examples/bluetooth/bluedroid/ble/<image>`), then
    `hello_world_8mb` on each of `esp32s3`, `esp32c3` and `esp32c6`, then
@@ -132,7 +133,7 @@ the containers, and once inside each, which builds. With `IDF_LOCAL=1` it runs o
      ([`http_request`](#http_request)), `pppos_client` what `firmware/pppos_client/prepare.py`
      prints ([Pinned esp-protocols source](#pinned-esp-protocols-source)), `nmea_reader` is `$PWD/firmware/nmea_reader`,
      `gpio_echo` `$PWD/firmware/gpio_echo`, `sd_remount` `$PWD/firmware/sd_remount`, `modem_at`
-     `$PWD/firmware/modem_at`, `modem_recovery` `$PWD/firmware/modem_recovery`, `nvs_reader` `$PWD/firmware/nvs_reader`, and `uart_rate_switch` `$PWD/firmware/uart_rate_switch`, the working directory being the repository's
+     `$PWD/firmware/modem_at`, `modem_recovery` `$PWD/firmware/modem_recovery`, `nvs_reader` `$PWD/firmware/nvs_reader`, `uart_rate_switch` `$PWD/firmware/uart_rate_switch`, and `softap` `$PWD/firmware/softap`, the working directory being the repository's
      root: in
      the container `/project/firmware/nmea_reader`, in a local build the checkout's own path), the
      build directory `$out/IMAGE/build`, or `$out/IMAGE/build-CHIP` for `IMAGE@CHIP`, whose
@@ -192,7 +193,7 @@ takes the rule whose pattern matches: `firmware/%/build/esp32tl-built` never mat
 `build-CHIP` directory, nor the reverse. `make firmware` runs `firmware/build.sh --chips` between
 the classic chip's images and the PlatformIO ones.
 
-`nmea_reader`, `gpio_echo`, `sd_remount`, `modem_at`, `mqtt_session`, `nvs_reader` and `uart_rate_switch` are built from the read-only `/project`
+`nmea_reader`, `gpio_echo`, `sd_remount`, `modem_at`, `mqtt_session`, `nvs_reader`, `uart_rate_switch` and `softap` are built from the read-only `/project`
 mount like any other project. They take no components from the component manager, and with `sdkconfig` and the
 build in the build directory ESP-IDF v5.3.6 writes nothing into their directories.
 

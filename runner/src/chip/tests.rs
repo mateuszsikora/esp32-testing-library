@@ -48,9 +48,14 @@ fn the_profiles_say_what_esp32sim_models() {
     assert_eq!(esp32c3::PROFILE.cpu_hz, 160_000_000);
     assert_eq!(esp32c6::PROFILE.cpu_hz, 160_000_000);
     for p in [&esp32s3::PROFILE, &esp32c3::PROFILE, &esp32c6::PROFILE] {
-        assert!(!p.wifi_station && p.wifi && p.bt, "{}", p.name);
+        assert!(p.wifi_station && p.wifi && p.bt, "{}", p.name);
     }
     const { assert!(esp32::PROFILE.wifi_station) };
+    // `cli::unsupported` refuses `--wifi` and `--wifi-sta` together, with `no_wifi`
+    for p in ALL {
+        assert_eq!(p.wifi_station, p.wifi, "{}", p.name);
+        assert_eq!(p.no_wifi.is_empty(), p.wifi, "{}", p.name);
+    }
     assert_eq!(esp32s3::PROFILE.psram_mb, [2, 4, 8]);
     assert!(esp32c3::PROFILE.psram_mb.is_empty() && esp32c6::PROFILE.psram_mb.is_empty());
     // the GPIO pads, as esp32sim's own pin tables have them (`esp-soc/src/pins.rs`)
@@ -134,6 +139,24 @@ power_on_test!(
     ::esp32c6::Machine,
     [::esp32c6::bus::SRAM_LOW, ::esp32c6::bus::LP_SRAM_LOW]
 );
+
+/// A firmware that gave the S3's internal USB PHY to USB-OTG leaves USB-Serial/JTAG without its
+/// host; a power-on gives the PHY back, as RTC_CNTL_USB_CONF's reset value does on the chip.
+#[test]
+fn an_s3_power_on_gives_the_usb_phy_back_to_usb_serial_jtag() {
+    use emu_core::Bus;
+    let mut m = <::esp32s3::Machine as Target>::new(4 << 20);
+    assert!(m.bus.periph.usb.connected);
+    // RTC_CNTL_USB_CONF: SW_HW_USB_PHY_SEL (bit 20) and SW_USB_PHY_SEL (bit 19), the PHY to OTG
+    m.bus.write32(0x6000_8120, 1 << 20 | 1 << 19).unwrap();
+    assert!(m.bus.periph.usb_phy_to_otg() && !m.bus.periph.usb.connected);
+    Guest::power_on_reset(&mut m, &empty_rom());
+    assert!(!m.bus.periph.usb_phy_to_otg());
+    assert!(
+        m.bus.periph.usb.connected,
+        "USB-Serial/JTAG has its host again"
+    );
+}
 
 /// The C3 and the C6 have two UARTs; the run loop asks for three routes.
 macro_rules! missing_uart_test {

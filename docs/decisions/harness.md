@@ -4160,6 +4160,12 @@ and the virtual station rejoins. No virtual AP and virtual station together, pen
 AP+STA model ([the case and when to come back](#a-virtual-access-point-and-a-virtual-station-together-wait-for-esp32sims-apsta)); no other chips, pending their station attachment. WPA3-SAE, required PMF and hidden
 SSIDs wait for upstream authentication and probe support.
 
+Amended at #374: from the pin `cecd69c` the virtual station sends a keep-alive after 8 s without
+sending anything (mikroverk/esp32sim#371), so an idle station is no longer disassociated, and the
+ESP32-S3, C3 and C6 have the station too (mikroverk/esp32sim#379). The ESP32-P4 has no Wi-Fi, and
+the ESP32-S31, which has the station upstream, lacks the Ethernet relay the harness sits behind
+(#229, G7).
+
 ## Runtime preparation is explicit and version-matched
 
 Status: decided
@@ -4390,6 +4396,11 @@ reading as a broken test rather than as a model esp32sim lacks.
 
 **Not yet:** deep sleep on the S3, C3 and C6 cannot be skipped: nothing asks for it before the
 firmware sleeps. `board.wait_for_wake` raises when its time is up.
+
+Amended at #374: the pin `cecd69c` gives the S3, C3 and C6 esp32sim's virtual station
+(mikroverk/esp32sim#379), so their `wifi.station` gap went, and with it the only gap of a role:
+`CHIP_GAPS` is looked up by the interface's kind alone. A gap of one role would bring the lookup
+back.
 
 ## Boot reasons keep the classic ESP32's names on every chip
 
@@ -4644,11 +4655,17 @@ which would install a runtime that the version match exists to refuse
 Status: postponed (#237)
 
 `wifi.access_point` and `wifi.station` stay exclusive in one test, with
-`wifi.access_point and wifi.station are exclusive: one virtual Wi-Fi role per test`. The pinned
-esp32sim, `357b0e5`, refuses the combination itself: `StationLink::attach_station` in
-`esp-soc/src/wifi.rs` returns `a virtual station needs no access point attached: AP+STA is not
-modelled yet`, `add_ap` refuses an access point beside a station, and the link has one Ethernet
-relay, whose frames carry no sign of which of the device's interfaces they belong to.
+`wifi.access_point and wifi.station are exclusive: one virtual Wi-Fi role per test`, and the
+runner keeps refusing `--wifi-sta with --wifi: a virtual access point and station at once are not
+modelled`. Until `357b0e5` esp32sim refused the combination itself (`StationLink::attach_station`
+returned `a virtual station needs no access point attached: AP+STA is not modelled yet`). From
+mikroverk/esp32sim#389, in the pin `cecd69c` (#374), it takes both: `attach_station` beside access
+points keeps them, their network and their relay, and makes the virtual station a host of its own
+on the guest's network (`station.host = true`, `esp-soc/src/wifi.rs`), which takes its lease from
+the guest's DHCP server and answers ARP itself. The relay stays the access points': it carries the
+device's station's frames, and nothing marks a frame as one interface's or the other's, so the
+harness cannot be the host behind the virtual station while it is the network behind the access
+point. That does not meet the condition below.
 [The decision on joining the device's access point](#a-test-joins-the-devices-access-point-through-esp32sims-virtual-station-with-the-harness-as-the-host-behind-it)
 already postponed it; this records a case that needs it and when to come back.
 
@@ -4666,8 +4683,8 @@ calls that allow both. The runner then needs `--wifi` with `--wifi-sta` and per-
 on the link, and the harness two networks in one `Wifi`.
 
 Come back when an esp32sim revision accepts both attachments on the classic ESP32 and relays the
-two interfaces' frames apart; then bump the pin, lift the exclusivity check, and test the case
-above. No upstream issue has been opened for it.
+two interfaces' frames apart, so that the station's go to the harness too; then bump the pin, lift
+the exclusivity check, and test the case above. No upstream issue has been opened for it.
 
 ## The runner's flash is the profile's flash_mb, else the build's headers, refused at setup when too small
 

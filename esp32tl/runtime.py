@@ -16,7 +16,7 @@ from typing import NamedTuple
 
 from esp32tl import __version__
 
-SIM_REV = "357b0e542dfe97d4c62ec4a15c01c4969164448c"
+SIM_REV = "cecd69c2bd4b2f44c156a601c7aabf74cfd72609"
 ROM = "esp32_rev300_rom.elf"
 ROM_SHA = "920b70635440517866aab2230964a570d2cf2b676658d93c52fbac108c1cca31"
 # The release of espressif/esp-rom-elfs the ROM ELFs come from.

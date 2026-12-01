@@ -47,6 +47,9 @@ pub struct Profile {
     pub wifi_station: bool,
     /// Whether `--wifi`, a virtual access point, is there.
     pub wifi: bool,
+    /// Why neither `--wifi` nor `--wifi-sta` is there, after the chip's name in their usage
+    /// error; empty on a chip that has them.
+    pub no_wifi: &'static str,
     /// Whether `--bt`, esp32sim's VHCI hooks, is there.
     pub bt: bool,
     /// Whether the chip has a USB-Serial/JTAG controller, which `--console-port usb` reads and
@@ -165,6 +168,14 @@ pub(crate) fn ap_on_air(
     link.set_beacons(wifi.nearby().to_vec());
 }
 
+/// `Guest::station_state` on a chip whose Wi-Fi is esp32sim's shared `StationLink`: whether the
+/// virtual station has joined the guest's access point, and how many joins it has completed;
+/// `None` without a virtual station.
+pub(crate) fn station_state(link: &esp_soc::wifi::StationLink) -> Option<(bool, u64)> {
+    link.station()
+        .map(|s| (s.state == esp_soc::wifi::sta::StaLink::Joined, s.stats.0))
+}
+
 /// `Guest::wifi_leave` on such a chip, at `now_us` of the bus's time. esp32sim's station does not
 /// notice beacons that stop coming, so the access point tells it it is leaving, as one that shuts
 /// down does: a deauthentication ahead of anything it had queued but beacons, then no more
@@ -196,20 +207,20 @@ pub(crate) fn ap_leave(link: &mut esp_soc::wifi::StationLink, now_us: u64) -> bo
 }
 
 /// How esp32sim's `[ble]` lines begin when it could not start the guest's Bluetooth controller,
-/// at the pin, `357b0e5`: a line that begins with one of these ends a run under `--bt`
+/// at the pin, `cecd69c`: a line that begins with one of these ends a run under `--bt`
 /// (`Guest::take_bt_line`, protocol §9). The guest's `esp_bt_controller_init` has had an error
 /// then, and goes on with no controller.
 ///
 /// The classic ESP32, the S3 and the C3, `esp-soc/src/ble/vhci.rs`: `install`'s three refusals
 /// (`:182`, `:186`, `:192`) and the errors of its three `load_bytes` (`:196-198`), the bus's
-/// `load: address {a:#010x} not mapped` (`esp32/src/bus.rs:599`, `esp32s3/src/bus.rs:686`,
-/// `esp32c3/src/bus.rs:412`) or on the classic chip's PSRAM `load: address {a:#010x}: {fault:?}`
+/// `load: address {a:#010x} not mapped` (`esp32/src/bus.rs:599`, `esp32s3/src/bus.rs:715`,
+/// `esp32c3/src/bus.rs:495`) or on the classic chip's PSRAM `load: address {a:#010x}: {fault:?}`
 /// (`esp32/src/bus.rs:594`), all of which the `Init` hook notes (`:244-247`); and the `Created`
 /// hook's `controller task creation failed: {arg:#x}` (`:257`). The C6's native controller,
 /// `esp32c6/src/ble.rs`: `install`'s two refusals (`:197`, `:199`), which the `Init` hook notes
-/// (`:353-355`), and `init_next`'s `native initialization step {step} failed: {result:#x}`
-/// (`:209`) and `native initialization step {step} returned invalid result {result:#x}`
-/// (`:241`). Other `[ble]` lines, the LE-only note of mode 2 or a refused packet, do not end it.
+/// (`:354-356`), and `init_next`'s `native initialization step {step} failed: {result:#x}`
+/// (`:210`) and `native initialization step {step} returned invalid result {result:#x}`
+/// (`:242`). Other `[ble]` lines, the LE-only note of mode 2 or a refused packet, do not end it.
 pub const BT_CONTROLLER_FAILURES: &[&str] = &[
     "BLE controller init does not match the guest calling convention",
     "BLE controller init crosses a noncontiguous flash mapping",

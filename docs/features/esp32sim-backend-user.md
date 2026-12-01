@@ -426,7 +426,7 @@ failure, or for every test with `-rA`:
 ----------------------- Captured esp32sim link teardown ------------------------
 build: /home/me/esp32-testing-library/firmware/hello_world/build (ESP-IDF for esp32); app_sha256 9a1f…
 board esp32-devkitc, watching GPIO 4, GPIO 5
-runner: protocol version 2, esp32sim 357b0e542dfe97d4c62ec4a15c01c4969164448c, clock emulated-fifo-write; 2 turns taken by the harness
+runner: protocol version 2, esp32sim cecd69c2bd4b2f44c156a601c7aabf74cfd72609, clock emulated-fifo-write; 2 turns taken by the harness
 stats: the run ended at 0.100000000 s (stop); 2 turns, 0 resets
   unrouted_rx_bytes 0, inputs_on_output 0, inputs_not_applied 0, rx_bytes_not_paced 0
 routes:
@@ -476,7 +476,8 @@ A board profile whose `chip` is `esp32s3`, `esp32c3` or `esp32c6` runs on esp32s
 that chip, with the chip's ROM; esp32tl ships one profile of each, `esp32-s3-devkitc`,
 `esp32-c3-devkitm` and `esp32-c6-devkitc` ([board profiles](board-profiles-user.md)). On them
 the console, the UART routes, the lines, `board.nvs(...)` and `board.flash()`, `board.reset()` and
-the power cycle, the Wi-Fi access point with its network, PSRAM on the S3, and on the S3 and the C3
+the power cycle, the Wi-Fi access point with its network, the virtual station that joins the
+firmware's SoftAP (`wifi.station(...)`), PSRAM on the S3, and on the S3 and the C3
 the forwarding of the firmware's HCI to `bt.air` work as on the classic ESP32
 ([tests](../../tests/test_chips.py)).
 What esp32sim does not model on these chips, issue
@@ -485,7 +486,6 @@ What esp32sim does not model on these chips, issue
 | What | On the S3, C3 and C6 |
 |---|---|
 | An SD card (`sd_card`) | Skipped, at the call that asks for it: `esp32sim: sd_card on esp32s3: esp32sim does not model GP-SPI RX DMA on the ESP32-S3, which ESP-IDF's SD SPI driver needs (#229, G2)` |
-| A virtual station (`wifi.station(...)`) | Skipped: `esp32sim: wifi on esp32s3: esp32sim has no virtual station for a SoftAP on the ESP32-S3 (#229, G4)` |
 | Deep sleep | The firmware goes to sleep and never wakes: `board.wait_for_wake` raises when its time is up, and the console says nothing more; `board.sleeps` stays empty |
 | Bluetooth on the C6 | `bt` on an image built with ESP-IDF v5.3.6 fails at `board.power_on()`: esp32sim's C6 hooks want v5.5.x (`--bt …: C6 BLE requires esp_app_desc.idf_ver v5.5.x, got "v5.3.6"`) |
 

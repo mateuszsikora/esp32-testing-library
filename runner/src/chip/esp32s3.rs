@@ -23,8 +23,9 @@ pub const PROFILE: Profile = Profile {
     uarts: 3,
     uart_pins: true,
     sd_spi: true,
-    wifi_station: false,
+    wifi_station: true,
     wifi: true,
+    no_wifi: "",
     bt: true,
     usb_serial_jtag: true,
     // quad or octal PSRAM; esp32sim's MR2 reports the density (`--psram-mb`)
@@ -64,9 +65,8 @@ impl Target for esp32s3::Machine {
         self.bus.attach_board_devices();
     }
     fn attach_wifi(&mut self, wifi: &cli::Wifi) -> Result<(), String> {
-        if wifi.station().is_some() {
-            return Err("--wifi-sta: the ESP32-S3 has no virtual station in esp32sim".into());
-        }
+        // esp32sim's access point or virtual station, with the network behind it on the socket,
+        // as on the classic chip (`chip::esp32`)
         Guest::wifi_access_point(self, wifi);
         SocBus::set_ethernet_relay(&mut self.bus, true)
     }
@@ -94,7 +94,7 @@ impl Target for esp32s3::Machine {
 /// reset keeps it with the rest of RTC_CNTL (`esp32s3/src/soc.rs`, `reboot`).
 pub(crate) const RESET_HINT: u32 = 0x6000_80c8;
 
-/// Work around esp32sim 357b0e5's zeroed IO_MUX reset state on U0RXD, GPIO 44, as on the classic
+/// Work around esp32sim cecd69c's zeroed IO_MUX reset state on U0RXD, GPIO 44, as on the classic
 /// chip (`chip::esp32::reset_console_rx`): the ESP32-S3 TRM, table 6.13-1, gives it function 0,
 /// U0RXD, input and pull-up enabled, drive strength 2. Set only at reset; what the firmware writes
 /// afterwards stays.
@@ -160,6 +160,11 @@ impl Guest for esp32s3::Machine {
         let mut rtc = esp32s3::periph::Peripherals::new(self.mac).rtc;
         std::mem::swap(&mut rtc.analog, &mut self.bus.periph.rtc.analog);
         self.bus.periph.rtc = rtc;
+        // the internal USB PHY back to USB-Serial/JTAG, as RTC_CNTL_USB_CONF's reset value gives
+        // it: esp32sim's `reboot` keeps the register and routes the PHY by it, so a firmware that
+        // gave the PHY to USB-OTG would otherwise keep the console disconnected through the power
+        // cycle (`esp32s3/src/soc.rs`, `reboot`; `Peripherals::route_usb_phy`)
+        self.bus.periph.route_usb_phy();
         self.bus.refresh_tick_budget();
         esp_periph::rtc_cntl::RST_POWERON
     }
@@ -217,6 +222,14 @@ impl Guest for esp32s3::Machine {
             SocBus::gpio_release_input(&mut self.bus, pin);
         }
     }
+    fn station_state(&self) -> Option<(bool, u64)> {
+        super::station_state(&self.bus.periph.wifi.link)
+    }
+    fn clear_station_relay(&mut self) {
+        // the relay's queues, through esp32sim's own calls, as the classic chip clears them
+        SocBus::set_ethernet_relay(&mut self.bus, false).expect("the relay is there");
+        SocBus::set_ethernet_relay(&mut self.bus, true).expect("the relay is there");
+    }
     fn take_eth_frames(&mut self) -> Vec<Vec<u8>> {
         SocBus::take_ethernet_frames(&mut self.bus)
     }
@@ -226,6 +239,12 @@ impl Guest for esp32s3::Machine {
         taken
     }
     fn wifi_access_point(&mut self, wifi: &cli::Wifi) {
+        if let Some(cfg) = wifi.station() {
+            // esp32sim's own call flushes the ticks before and refreshes the budget after
+            SocBus::attach_wifi_station(&mut self.bus, cfg)
+                .expect("exclusive Wi-Fi mode checked by CLI");
+            return;
+        }
         self.bus.flush_ticks();
         super::ap_on_air(&mut self.bus.periph.wifi.link, wifi, &self.bus.debug);
         self.bus.refresh_tick_budget();

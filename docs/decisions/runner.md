@@ -3,9 +3,93 @@
 Why the `esp32tl-runner` crate in `runner/`, its esp32sim pin and the link protocol it speaks
 with the harness ([`docs/protocol.md`](../protocol.md)) are the way they are.
 
+## esp32sim is pinned past the S3, C3 and C6 virtual station
+
+Status: decided (#374)
+
+`runner/Cargo.toml` takes every esp32sim crate from `cecd69c2bd4b2f44c156a601c7aabf74cfd72609`,
+the merge of mikroverk/esp32sim#390 on 2026-12-01, upstream's newest merge when the pin moved. It
+is past mikroverk/esp32sim#379 (merged 2026-11-23), which gives the ESP32-S3, C3, C6 and S31 the
+virtual station that joins the guest's SoftAP (`SocBus::attach_wifi_station`,
+`esp32s3/src/soc.rs:82-88`, `esp32c3/src/soc.rs:66-71`, `esp32c6/src/soc.rs:56-59`,
+`esp32s31/src/soc.rs:595-598`): the runner takes `--wifi-sta` on the S3, C3 and C6 from this pin
+on, and the harness `wifi.station(...)` there (#229, G4). The S31 stays refused: it still has no
+Ethernet relay for the harness's network (G7). `runner/Cargo.lock` changed only its 22 git
+`source` lines; upstream is still edition 2021 with no `rust-version`, and the runner's Rust 1.99.1
+builds it.
+
+`357b0e5..cecd69c` has 160 non-merge commits, in 28 pull requests. These reach the runner:
+
+- **Virtual station, mikroverk/esp32sim#371 and #385:** a joined station sends a keep-alive, a null
+  data frame (or a protected empty data frame where the access point requires protected
+  keep-alives), once it has sent nothing for 8 s (`KEEPALIVE_US`, `esp-soc/src/wifi/sta.rs:28`),
+  with the relay on too: an idle station is no longer disassociated as inactive. Its lease renewal
+  runs only while it is the host, which the runner's relay never lets it be
+  (`VirtualSta::set_host`, `:182-189`). `StationLink::set_relay` now calls `set_host`
+  (`esp-soc/src/wifi.rs:980-984`); the runner's `clear_station_relay`, relay off then on, resets
+  an exchange that is idle under the relay.
+- **Receive address-match bits, mikroverk/esp32sim#379 and #389:** `StationLink::rx_match`
+  (`esp-soc/src/wifi.rs:733-736`) gives a frame from the virtual station to the guest's access
+  point bit 29, and every other frame bit 28 alone, on the S3, C3, C6 and S31; the classic chip's
+  own does the same (`esp32/src/wifi.rs:244`). Unicast to the guest's station carried bits 28 and
+  29 before, so the previous decision's "bits 28 and 29 remain" no longer holds: libpp now counts
+  the station's data on its station interface, and the instruction counts of a `--wifi` run
+  change (upstream's S3 station golden went from 29371317 to 29373280 instructions), the same in
+  every run.
+- **AP+STA, mikroverk/esp32sim#389:** `attach_station` beside access points keeps them and makes
+  the station a host of its own on the guest's network. The runner still refuses `--wifi-sta` with
+  `--wifi`, and the harness refuses both roles in one test
+  ([why](harness.md#a-virtual-access-point-and-a-virtual-station-together-wait-for-esp32sims-apsta)).
+  With no access point attached `attach_station` does what it did, now with `air` set; the
+  station-alone and access-point-alone paths of `station_tx`, `next_rx`, `nothing_due` and
+  `rx_meta` are the same.
+- **Decoded blocks on the C3, C6 and P4, mikroverk/esp32sim#383, #374 and #335:** their buses
+  version code pages, so the RISC-V cores run decoded blocks on every host and compile them on
+  AArch64 only (`riscv-rv32/src/jit.rs`); upstream holds both to the interpreter's instruction
+  counts, and no instruction-count golden moved. Every write of the runner's that changes code
+  goes through the bus (`write_flash`, `load_bytes`) or is followed by `Core::flush_caches` (the
+  C3's Bluetooth trampoline).
+- **`--board socket:`, mikroverk/esp32sim#388:** esp32sim's own socket board, with a protocol of
+  its own ([protocol §10](../protocol.md#10-relation-to-mikroverkesp32sim325)); it adds
+  `BoardModel::guest_reset`, with a default, which every chip's `reboot` now calls and the
+  runner's boards leave as it is. The runner learns of resets from `Stop::SwReset`, as before.
+- **The S3's USB-OTG and SDMMC, mikroverk/esp32sim#380:** the S3's internal USB PHY is
+  USB-Serial/JTAG's unless the firmware gives it to OTG through RTC_CNTL_USB_CONF
+  (`Peripherals::usb_phy_to_otg`, `route_usb_phy`, `esp32s3/src/periph.rs:408-422`). esp32sim's
+  `reboot` keeps that register, as a chip reset does, and routes the PHY by it again
+  (`esp32s3/src/soc.rs:200`). The runner's S3 `power_on_reset` then makes a new RTC_CNTL, whose
+  USB_CONF gives the PHY back to USB-Serial/JTAG, so it routes the PHY again too: without that, a
+  firmware that gave the PHY to OTG kept the console disconnected through `board.power_off()`
+  and `power_on()`, which a real power-on does not
+  (`chip::tests::an_s3_power_on_gives_the_usb_phy_back_to_usb_serial_jtag`).
+
+The rest are on parts the runner does not use, or new ones a firmware can reach but no esp32tl
+interface drives: the demo site and web (#365, #369, #370), S31 LEDC (#367), P4 I2S1 (#368), the
+Xtensa JIT's RETW and an LX106 profile (#334, #337, #375), the LEDC tick skip and fades, PCNT and
+MCPWM (#301, #381), AES CFB (#377), CPENABLE's reset value on Xtensa (#373), esp32sim's command
+line's host controls (#378, all unset under the runner), the BMP280 and stackable board devices
+(#372, #397, #382), the NAT behind a virtual station (#386, which the runner attaches none of),
+S31 WAKEUP_ENABLE (#396) and the waveshare-ros-driver board (#390).
+
+The workarounds stay: esp32sim still resets IO_MUX to zero on every chip (`esp32/src/periph.rs:239`,
+`esp32s3/src/periph.rs:391`, `esp32c3/src/periph.rs:278`, `esp32c6/src/periph.rs:457`), so
+`reset_console_rx` stays, and the C3's and the S31's `reboot` still make the reset-reason hint's
+register anew (`esp32c3/src/soc.rs:148`, `esp32s31/src/soc.rs:689`), so the runner still writes it
+back. The `[ble]` lines that end a run (`chip::BT_CONTROLLER_FAILURES`) are the same; their
+citations moved. Every esp32sim line the current documentation cites was checked at `cecd69c`
+and moved where it had.
+
+Checked on the branch: the runner's 274 Rust tests, `make lint`, and the S3's, C3's and C6's
+station tests in `tests/test_chips.py` on `firmware/softap`. The full suite, on every chip, and
+`scripts/check-determinism.py` are CI's, on #374's pull request.
+
+**Rejected:** `c99159a`, the merge of mikroverk/esp32sim#388 that #374 named, since #390 merged
+after it changes no crate path the runner calls and the newest merge spares the next bump an
+audit; removing `reset_console_rx`, since upstream has not fixed its cause.
+
 ## esp32sim is pinned at the merge commit of the virtual SoftAP station
 
-Status: decided (15 November 2026)
+Status: superseded (#374)
 
 `runner/Cargo.toml` takes all four esp32sim dependencies from
 `357b0e542dfe97d4c62ec4a15c01c4969164448c`, the merge of mikroverk/esp32sim#362 on
@@ -86,6 +170,9 @@ The Wi-Fi, Bluetooth (including PSRAM), UART, recording and replay assertions ar
 previous merges; a later commit, which is outside this audit; adding the SoftAP harness API here,
 which would mix a dependency update with a new feature; removing the IO_MUX workaround, since
 upstream has not fixed its cause.
+
+The line numbers in this decision are those of `357b0e5`. The pin moved again
+[past the S3, C3 and C6 virtual station](#esp32sim-is-pinned-past-the-s3-c3-and-c6-virtual-station).
 
 ## esp32sim is pinned at the merge commit of the classic VHCI PSRAM fix
 
@@ -291,8 +378,12 @@ Status: decided (#45)
 
 The runner depends on `esp32` and `esp-soc` only, although #5 listed the `esp32sim` crate as well.
 `src/cli.rs` has its own parser, with esp32sim's flag names and value formats (`--chip`,
-`--flash-at`, `--max-seconds`, `--rom`, `--flash-mb`, `--psram-mb`), so that switching to
-`esp32sim --board socket:` once mikroverk/esp32sim#325 lands is a rename.
+`--flash-at`, `--max-seconds`, `--rom`, `--flash-mb`, `--psram-mb`), so that a run reads the
+same in both. When this was decided, switching to `esp32sim --board socket:` once
+mikroverk/esp32sim#325 landed was to be a rename. It landed in mikroverk/esp32sim#388 with a
+protocol of its own, UART only, on the classic ESP32 only (#374,
+[protocol §10](../protocol.md#10-relation-to-mikroverkesp32sim325)): switching to it would change
+the peer, not a name, and the runner stays.
 
 **Rejected:** depending on the `esp32sim` crate, because the runner uses nothing from it, it would
 compile the P4 and S31 models too, which the runner does not run, and its argument parser exits on
@@ -756,8 +847,9 @@ byte is stamped within the emulated millisecond after it arrived.
 **Rejected:** esp32sim's pacing alone, because it lets the guest reach `B` up to about 2.3 ms
 before wall time does, and the device's bytes up to `B` would be stamped at the next turn, up to
 3.3 ms late. Also rejected: pacing in the runner alone, without `machine.rt.enabled`, because
-`--realtime` would then mean something other than esp32sim's flag, which the runner's flags copy so
-that a switch to `esp32sim --board socket:` is a rename; waiting after the peer's turn instead of
+`--realtime` would then mean something other than esp32sim's flag, which the runner's flags copy
+(meant, when decided, to make a switch to `esp32sim --board socket:` a rename, which
+mikroverk/esp32sim#388's protocol of its own no longer allows); waiting after the peer's turn instead of
 before `sync`, because the harness would then take its turn before the bytes up to `B` had
 arrived; and a sleep, because the socket wait sees a peer that has gone, in the same 20 ms steps
 in which it sees a signal.
@@ -1089,6 +1181,12 @@ lists each gap; when esp32sim fills one and the pin moves past it, the `Profile`
 **Rejected:** letting esp32sim's own `Err` reach the run, because `attach_wifi_station`'s
 default error would come at setup with exit 2 all the same but without naming the flag, and a
 PSRAM size esp32sim takes but the chip's modules do not would boot a board that cannot exist.
+
+Amended at #374: the S3, C3 and C6 take `--wifi-sta` from the pin `cecd69c`, whose esp32sim gives
+them the virtual station (mikroverk/esp32sim#379), so the refusal quoted above is gone. A refused
+`--wifi` or `--wifi-sta` now gives the chip's `Profile::no_wifi`: `has no Wi-Fi in esp32sim` on the
+P4, which has no Wi-Fi of its own, and `has no Ethernet relay in esp32sim` on the S31, which has
+esp32sim's access point and station but not the relay.
 
 ## The runner restores U0RXD's reset state on every chip
 

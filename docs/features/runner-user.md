@@ -205,6 +205,8 @@ with `ARDUINO_USB_CDC_ON_BOOT=1` and `ARDUINO_USB_MODE=1`, has `printf` and `Ser
   `console_rx_lost`;
 - UART0 is no console any more: its bytes go only to a peer that watches its TX pin, as
   `uart_tx`. The ROM prints its banner on both, so that peer sees the banner, and stdout too.
+- On the ESP32-S3, a firmware that gives the internal USB PHY to USB-OTG (TinyUSB) takes it from
+  USB-Serial/JTAG, which then has no host, as on the chip; a power-on (`power`) gives it back.
 
 ```sh
 esp32tl-runner --chip esp32s3 --rom .cache/esp-rom-elfs/20260528/esp32s3_rev0_rom.elf \
@@ -841,18 +843,25 @@ esp32tl-runner: virtual station for 'SSID' (MAC), its network on the socket
 ```
 
 The runner parses the spec with `StaConfig::parse` and prefixes its errors with `--wifi-sta: `.
-It refuses `--wifi-sta` twice, alongside `--wifi` (a virtual AP and station together are not
-modelled), or alongside `--wifi-nearby` (those networks need a virtual AP). `eth_tx`, `eth_rx`
+It refuses `--wifi-sta` twice, alongside `--wifi` (esp32sim takes both since
+mikroverk/esp32sim#389, but its relay then carries only the access point's network, so the harness
+cannot be the host behind the station), or alongside `--wifi-nearby` (those networks need a virtual AP). `eth_tx`, `eth_rx`
 and `stats.wifi` use the existing relay; `wifi_ap` is a protocol error because there is no virtual
 AP to switch. Identical DHCP requests held before association occupy one pending queue entry;
 once handed to esp32sim, subsequent retries are separate requests.
 
-Only the classic ESP32 has the virtual station: on the other chips `--wifi-sta` is a usage error,
-`--wifi-sta: esp32s3 has no virtual station for a SoftAP in esp32sim`. Open and WPA2-PSK are
-supported. There are no keep-alive frames, explicit
-leave/rejoin controls, hidden SSID probes, WPA3-SAE or required PMF; these wait on upstream support.
-The device may drop an idle station after about 300 s and esp32sim rejoins. DHCP and lease expiry
-belong to the harness, not the runner. esp32sim's `[emu] wifi-sta:` diagnostic remains in stderr,
+The classic ESP32, the ESP32-S3, the ESP32-C3 and the ESP32-C6 have the virtual station; on the
+ESP32-P4 and the ESP32-S31 `--wifi-sta` is a usage error, as `--wifi` is, with the same reason:
+`--wifi-sta: esp32p4 has no Wi-Fi in esp32sim`, and `--wifi-sta: esp32s31 has no Ethernet relay in
+esp32sim` (the S31's station exists in esp32sim, but not the Ethernet relay the harness's network
+needs). Open and WPA2-PSK are supported; explicit leave/rejoin controls, hidden
+SSID probes, WPA3-SAE and required PMF are not, and wait on upstream support. An access point that
+asks for WPA3-SAE alone, or requires PMF, is not joined: esp32sim's `[emu] wifi-sta:` line says
+why, as `'myssid' is WPA3-SAE only, which the station does not take: not joining`. The station
+sends the access point a keep-alive, a null data frame, once it has sent nothing for 8 s, so the
+device does not disassociate an idle station as inactive; it leaves after 3 s without a beacon and
+joins again when the beacons come back. DHCP and lease expiry belong to the harness, not the
+runner: in relay mode esp32sim's station neither takes nor renews a lease of its own. esp32sim's `[emu] wifi-sta:` diagnostic remains in stderr,
 including frames accepted by the relay but lost because the station subsequently left.
 
 In relay mode the upstream diagnostic's `lease none` refers to esp32sim's disabled DHCP host,

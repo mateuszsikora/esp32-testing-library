@@ -271,8 +271,9 @@ rather than `BoardModel::uart_rx`, emulator stops in `stats.end` rather than `wa
 ending a run with `stats`. Its sections 6.1 and 11 say why.*
 
 - `esp32tl-runner --chip esp32 --board socket:PATH --flash-at ... --max-seconds S [--wifi ...]
-  [--realtime] [--console stdout|socket|both]`: the flag names copy esp32sim's so that a future
-  switch to `esp32sim --board socket:` is a rename.
+  [--realtime] [--console stdout|socket|both]`: the flag names copy esp32sim's. (Planned so that
+  a switch to `esp32sim --board socket:` would be a rename; mikroverk/esp32sim#388 landed that
+  board with a protocol of its own, so it is not: [protocol §10](protocol.md#10-relation-to-mikroverkesp32sim325).)
 - `SocketBoard: BoardModel` with `uses_uart_pins`, `uart_tx`, `uart_rx`, `gpio_output_at`,
   `input_levels`, `take_edges`, `released_inputs`, `next_deadline`, `advance_to`. The
   `next_deadline` is the minimum of three: the next paced byte, the peer's `quiet_until`, and

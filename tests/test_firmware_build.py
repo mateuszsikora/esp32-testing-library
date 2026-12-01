@@ -453,6 +453,8 @@ def test_chip_images_build_their_projects_for_the_chip(
         for image, project in projects.items()
     ]
     entries.append(("hello_world_psram", "esp32s3", hello))
+    softap = str(ROOT / "firmware" / "softap")
+    entries += [("softap", chip, softap) for chip in ("esp32s3", "esp32c3", "esp32c6")]
     ble = f"{tmp_path}/idf/examples/bluetooth/bluedroid/ble"
     entries += [
         (image, chip, f"{ble}/{image}")

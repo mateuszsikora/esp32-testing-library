@@ -1066,7 +1066,8 @@ require power-on first; an empty write sends no bytes. Text is UTF-8 and `sendli
 `Wifi(chip=...)` looks the chip up in `EMULATED_MACS` once, at construction, and raises
 `KeyError` for a chip the table does not name. `station()` compares its lowercased `mac` with that
 entry's `station` and `softap`, after the format and unicast checks and before the capability
-request, so on a chip whose gap skips `wifi.station` the `ValueError` comes before the skip. The
+request, so on a chip whose gap skips `wifi` (the P4, the S31) the `ValueError` comes before the
+skip. The
 esp32sim backend gives `chip=profile.chip`; the serial backend gives none, and a `Wifi` without a
 chip, or on a chip whose entry is `None`, refuses no MAC for being the device's.
 `Wifi.configuration` returns either configuration type, so backend network discovery, reset

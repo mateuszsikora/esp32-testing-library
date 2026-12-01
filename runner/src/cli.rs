@@ -1,5 +1,6 @@
-//! The command line. Flag names and value formats copy esp32sim's, so that switching to
-//! `esp32sim --board socket:PATH` once mikroverk/esp32sim#325 lands is a rename (plan §4.2).
+//! The command line. Flag names and value formats copy esp32sim's (plan §4.2), so that a run reads
+//! the same in both; what goes over `--board socket:PATH` is not esp32sim's own socket board's
+//! (protocol §10).
 use crate::chip::Profile;
 use crate::sd_card::Wiring;
 use esp_soc::wifi::{ApConfig, BeaconAp, sta::StaConfig};
@@ -457,21 +458,23 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Opts, Error> {
 }
 
 /// What the command line asks of the chip that esp32sim does not model on it, or that the chip
-/// does not have. The ESP32-P4 and the ESP32-S31 have neither `--wifi` nor `--bt` in esp32sim,
-/// nor an SD card slot on the board's SPI pins (`--sd-spi`). The classic ESP32 has no
-/// USB-Serial/JTAG controller, so `--console-port usb` is refused on it.
+/// does not have. The ESP32-P4 and the ESP32-S31 have neither `--wifi`, `--wifi-sta` nor `--bt` in
+/// esp32sim, nor an SD card slot on the board's SPI pins (`--sd-spi`): the P4 has no Wi-Fi, and the
+/// S31 has esp32sim's Wi-Fi but no Ethernet relay for the peer's network (`Profile::no_wifi`).
+/// The classic ESP32 has no USB-Serial/JTAG controller, so `--console-port usb` is refused on it.
 fn unsupported(opts: &Opts) -> Result<(), Error> {
     let chip = opts.chip;
     let asked = [
         (
             "--wifi",
             matches!(opts.wifi, Some(Wifi::AccessPoint { .. })) && !chip.wifi,
-            "has no Wi-Fi in esp32sim",
+            chip.no_wifi,
         ),
         (
             "--wifi-sta",
             matches!(opts.wifi, Some(Wifi::Station { .. })) && !chip.wifi_station,
-            "has no virtual station for a SoftAP in esp32sim",
+            // the chips without the station are the ones without `--wifi` (`chip::tests`)
+            chip.no_wifi,
         ),
         (
             "--bt",

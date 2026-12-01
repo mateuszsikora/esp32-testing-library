@@ -614,3 +614,27 @@ it is pinned by its checksum.
 
 **Rejected:** fetching the two new ELFs from `20260528` and keeping `20241011` for the others,
 which would pin two tarballs and two directories for files that are the same bytes.
+
+## The chips' SoftAP image is a project of our own, not ESP-IDF's getting_started/softAP
+
+Status: decided (#374)
+
+`softap`, the image a virtual station joins on the ESP32-S3, C3 and C6 (`tests/test_chips.py`), is
+`firmware/softap`: ESP-IDF's `examples/wifi/getting_started/softAP` reduced to its access point,
+with that example's Kconfig defaults (`myssid`, `mypassword`, channel 1, 4 stations), WPA2-PSK and
+protected management frames optional, as Arduino-ESP32's `WiFi.softAP` configures them. It prints
+a line for each join, lease and leave, which the example does not for a lease.
+
+ESP-IDF's example, built for the S3 in the pinned v5.3.6 container with its defaults, was tried
+first (2026-12-01): `CONFIG_ESP_WIFI_SOFTAP_SAE_SUPPORT=y` makes its access point WPA3-SAE only,
+and esp32sim's virtual station refused it, `[emu] wifi-sta: 'myssid' Listening, 0 joins in 0
+attempts, lease none, 0 frames to the access point, 0 data frames from it; 'myssid' is WPA3-SAE
+only, which the station does not take: not joining`. Without SAE the example still sets
+`.pmf_cfg.required = true` in its code, which the station also refuses (`requires protected
+management frames, which the station does not take`, `esp-soc/src/wifi/sta.rs` at esp32sim
+`cecd69c`). That is the station's scope, not a fault at v5.3.6: esp32sim's own SoftAP specimen,
+`examples/wifi-softap`, is WPA2 with PMF optional for the same reason.
+
+**Rejected:** ESP-IDF's example with an `sdkconfig.defaults` that turns SAE off, which still
+requires PMF; patching the example's source, a copy that would drift from ESP-IDF's as much as a
+project of our own while claiming to be the example.

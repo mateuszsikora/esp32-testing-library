@@ -25,7 +25,7 @@ ROOT = Path(__file__).resolve().parent.parent
 MODEM_AT = ROOT / "firmware" / "modem_at"
 PROFILE = ROOT / "tests" / "boards" / "aux-uart.toml"
 AUX = Wire(tx=26, rx=27, baud=115200)
-HELLO = RunnerHello(2, "esp32", recording.EMULATED, "357b0e542dfe97d4c62ec4a15c01c4969164448c")
+HELLO = RunnerHello(2, "esp32", recording.EMULATED, "cecd69c2bd4b2f44c156a601c7aabf74cfd72609")
 # How long the part takes to answer a command, from the end of its line.
 ANSWER = ms(1)
 # The longest PwrkeySampler goes without reading the line: short enough to see modem_at's 100 ms

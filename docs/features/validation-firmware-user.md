@@ -84,6 +84,7 @@ profile:
 | `nmea_reader` | the three | Nothing: UART1 on GPIO 5 (RX) and 4 (TX), the devkits' `[uart.gnss]` |
 | `nvs_reader` | the three | Nothing |
 | `http_request` | the three | Nothing |
+| `softap` | the three | Not built for the classic ESP32, whose SoftAP tests run `arduino_shell`: `firmware/softap`, an ESP-IDF SoftAP that a virtual station joins ([below](#softap)) |
 | `hello_world_psram` | `esp32s3`, `esp32p4`, `esp32s31` | ESP-IDF's `hello_world` with `firmware/hello_world_psram/sdkconfig.defaults`, `CONFIG_SPIRAM=y`, and on the S3 `sdkconfig.defaults.esp32s3`, `CONFIG_SPIRAM_MODE_OCT=y`, the octal PSRAM of the S3 devkit's N8R8 module. On the P4 and the S31 the build names the PSRAM driver (`-DCOMPONENTS=main;esp_psram`), which `hello_world`'s minimal build leaves out from ESP-IDF v5.5 on |
 | `hello_world_8mb` | the three | Nothing: as on the classic ESP32, `hello_world` built for an 8 MB flash |
 | `gatt_server` | `esp32s3`, `esp32c3` | ESP-IDF's `examples/bluetooth/bluedroid/ble/gatt_server`, unmodified, with its own `sdkconfig.defaults`: a BLE GATT server that advertises as `ESP_GATTS_DEMO`. Not for the C6, whose BLE esp32sim runs only for ESP-IDF v5.5.x images ([below](#gatt_server-gatt_client-and-gatt_security_server)) |
@@ -873,6 +874,34 @@ password, the report, and `wifi` refused after power-on. `tests/test_determinism
 runs it twice for [determinism](../guides/testing.md#determinism), and
 `tests/test_firmware_images.py::test_http_request_is_esp_idfs_example_with_its_default_wifi` checks
 the build's flash layout and its three Wi-Fi options in `config/sdkconfig.json`.
+
+## `softap`
+
+`firmware/build.sh --chips softap@CHIP` builds `firmware/softap`, this repository's own project,
+for `esp32s3`, `esp32c3` and `esp32c6`, with ESP-IDF's default `sdkconfig`. It starts a SoftAP,
+`myssid` with the password `mypassword` on channel 1, at most 4 stations, at ESP-IDF's default
+`192.168.4.1` with its DHCP server, and prints:
+
+| When | Line |
+|---|---|
+| The access point is started | `softap: access point myssid on channel 1` |
+| A station joins (`WIFI_EVENT_AP_STACONNECTED`) | `softap: station 02:53:54:41:00:01 joined, aid 1` |
+| The DHCP server leases it an address (`IP_EVENT_AP_STAIPASSIGNED`) | `softap: station 02:53:54:41:00:01 leased 192.168.4.2` |
+| It leaves (`WIFI_EVENT_AP_STADISCONNECTED`) | `softap: station 02:53:54:41:00:01 left, aid 1, reason <reason>` |
+
+The access point is WPA2-PSK with protected management frames optional, as Arduino-ESP32's
+`WiFi.softAP` configures it. It is not ESP-IDF's `examples/wifi/getting_started/softAP`, whose
+SSID, password and channel it takes: built with v5.3.6's defaults, that example's access point is
+WPA3-SAE only (`CONFIG_ESP_WIFI_SOFTAP_SAE_SUPPORT=y`) and requires protected management frames
+(`.pmf_cfg.required = true`), neither of which esp32sim's virtual station takes. Its runner log
+says `[emu] wifi-sta: 'myssid' Listening, 0 joins in 0 attempts, lease none, … 'myssid' is
+WPA3-SAE only, which the station does not take: not joining`
+([why](../decisions/firmware.md#the-chips-softap-image-is-a-project-of-our-own-not-esp-idfs-getting_startedsoftap)).
+
+`tests/test_chips.py` runs it on each of the three chips: `wifi.station("myssid",
+password="mypassword")` takes the lease `192.168.4.2` from `192.168.4.1`, and a wrong password
+takes none, with the run going on. `tests/test_firmware_images.py` checks each build's chip and
+bootloader offset.
 
 ## `http_server`
 
