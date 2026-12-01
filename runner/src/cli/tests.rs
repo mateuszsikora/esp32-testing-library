@@ -364,6 +364,20 @@ fn wifi_station_parses_and_refuses_conflicting_modes() {
         let err = parse_str(&format!("{MINIMAL} {args}")).unwrap_err();
         assert!(format!("{err:?}").contains(why), "{err:?}");
     }
+    // the virtual access point and station at once, on every chip
+    for chip in crate::chip::ALL {
+        let args = format!(
+            "--chip {} --flash-at 0x1000=b.bin --max-seconds 3 --board socket:s --wifi-sta ssid=x \
+             --wifi ssid=y",
+            chip.name
+        );
+        let err = parse_str(&args).unwrap_err();
+        assert!(
+            format!("{err:?}").contains("at once are not modelled"),
+            "{}: {err:?}",
+            chip.name
+        );
+    }
 }
 
 #[test]
@@ -417,20 +431,20 @@ fn what_esp32sim_lacks_on_a_chip_is_a_usage_error() {
             "--psram-mb: the classic ESP32 supports only 0 or 4 MiB, got \"2\"",
         ),
         (
-            "--chip esp32c6 --wifi-sta ssid=ap",
-            "--wifi-sta: esp32c6 has no virtual station for a SoftAP in esp32sim",
-        ),
-        (
             "--chip esp32p4 --wifi ssid=ap",
             "--wifi: esp32p4 has no Wi-Fi in esp32sim",
         ),
         (
             "--chip esp32s31 --wifi ssid=ap",
-            "--wifi: esp32s31 has no Wi-Fi in esp32sim",
+            "--wifi: esp32s31 has no Ethernet relay in esp32sim",
         ),
         (
             "--chip esp32p4 --wifi-sta ssid=ap",
-            "--wifi-sta: esp32p4 has no virtual station for a SoftAP in esp32sim",
+            "--wifi-sta: esp32p4 has no Wi-Fi in esp32sim",
+        ),
+        (
+            "--chip esp32s31 --wifi-sta ssid=ap",
+            "--wifi-sta: esp32s31 has no Ethernet relay in esp32sim",
         ),
         (
             "--chip esp32p4 --bt a.elf",
@@ -468,6 +482,10 @@ fn what_esp32sim_lacks_on_a_chip_is_a_usage_error() {
     ))
     .unwrap();
     assert_eq!((opts.chip.name, opts.psram_mb), ("esp32s3", 8));
+    for chip in ["esp32", "esp32s3", "esp32c3", "esp32c6"] {
+        let opts = parse_str(&format!("--chip {chip} --wifi-sta ssid=ap {base}")).unwrap();
+        assert!(matches!(opts.wifi, Some(Wifi::Station { .. })), "{chip}");
+    }
     for chip in ["esp32p4", "esp32s31"] {
         let opts = parse_str(&format!(
             "--chip {chip} --psram-mb 16 --console-port usb {base}"

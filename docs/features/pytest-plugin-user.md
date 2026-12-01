@@ -2198,9 +2198,9 @@ The emulated MACs are the same in every run and on every board profile of the ch
 a physical board's: on the serial backend the MACs come from the board's eFuses, nothing in esp32tl
 reads them, and `wifi.station` there refuses no MAC for being the device's. A firmware that reads
 the station MAC while its station interface does not exist (Arduino's `WiFi.macAddress()` in
-`WIFI_AP` mode) can get something else, on esp32sim as on hardware. Only the classic ESP32 has a
-virtual station to join its SoftAP; on the S3, C3, C6 and S31 `wifi.station` checks the `mac`
-against the chip's MACs and then skips with the gap, and on the P4 it only skips
+`WIFI_AP` mode) can get something else, on esp32sim as on hardware. The classic ESP32, the S3, the
+C3 and the C6 have a virtual station to join their SoftAP; on the S31 `wifi.station` checks the
+`mac` against the chip's MACs and then skips with the chip's `wifi` gap, and on the P4 it only skips
 ([chips other than the classic ESP32](esp32sim-backend-user.md#chips-other-than-the-classic-esp32)).
 
 This is exclusive with `wifi.access_point(...)` and `wifi.nearby(...)`. A second call raises
@@ -2210,13 +2210,14 @@ This is exclusive with `wifi.access_point(...)` and `wifi.nearby(...)`. A second
 
 Wait for `network.is_leased` after power-on, then use `network.connect(80)` or
 `network.http_client.get("/status")`. The lease and host-side services are described in
-[the network guide](network-user.md#joining-the-devices-own-access-point). Serial does not supply virtual air; Wi-Fi replay is not a supported source. Only the classic ESP32 has the virtual station: on the other chips `wifi.station(...)` skips the
-test, `esp32sim: wifi on esp32s3: esp32sim has no virtual station for a SoftAP on the ESP32-S3 (#229, G4)`.
+[the network guide](network-user.md#joining-the-devices-own-access-point). Serial does not supply virtual air; Wi-Fi replay is not a supported source. The classic ESP32,
+the ESP32-S3, the ESP32-C3 and the ESP32-C6 have the virtual station; on the ESP32-P4 and the
+ESP32-S31, which have no `wifi` in esp32sim's backend, `wifi.station(...)` skips the test as
+every `wifi` request does there ([what is not modelled](esp32sim-backend-user.md#the-esp32-p4-and-the-esp32-s31)).
 Open and WPA2-PSK are supported; there is no virtual
 AP+STA combination
 ([postponed until esp32sim models it](../decisions/harness.md#a-virtual-access-point-and-a-virtual-station-together-wait-for-esp32sims-apsta)),
-WPA3-SAE, required PMF, hidden SSID probing or keep-alive. An idle device may
-disassociate the host after about 300 s; the emulator rejoins. Lease renewal is not implemented:
+WPA3-SAE, required PMF or hidden SSID probing. esp32sim's station sends the access point a keep-alive, a null data frame, once it has sent nothing for 8 s, so an idle station is not disassociated as inactive (ESP-IDF's SoftAP takes 10 s as its shortest inactive time). Lease renewal is not implemented:
 expiry clears the address and connections and starts DHCP again. Radio extensions await upstream
 support, and renewal awaits a DHCP client extension.
 

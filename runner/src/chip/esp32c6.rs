@@ -18,8 +18,9 @@ pub const PROFILE: Profile = Profile {
     uarts: 2,
     uart_pins: true,
     sd_spi: true,
-    wifi_station: false,
+    wifi_station: true,
     wifi: true,
+    no_wifi: "",
     bt: true,
     usb_serial_jtag: true,
     psram_mb: &[],
@@ -51,9 +52,8 @@ impl Target for esp32c6::Machine {
         self.bus.attach_board_devices();
     }
     fn attach_wifi(&mut self, wifi: &cli::Wifi) -> Result<(), String> {
-        if wifi.station().is_some() {
-            return Err("--wifi-sta: the ESP32-C6 has no virtual station in esp32sim".into());
-        }
+        // esp32sim's access point or virtual station, with the network behind it on the socket,
+        // as on the classic chip (`chip::esp32`)
         Guest::wifi_access_point(self, wifi);
         SocBus::set_ethernet_relay(&mut self.bus, true)
     }
@@ -81,7 +81,7 @@ impl Target for esp32c6::Machine {
 /// keeps it with the rest of the LP domain (`esp32c6/src/soc.rs`, `reboot`).
 pub(crate) const RESET_HINT: u32 = 0x600b_1018;
 
-/// Work around esp32sim 357b0e5's zeroed IO_MUX reset state on U0RXD, GPIO 17, as on the
+/// Work around esp32sim cecd69c's zeroed IO_MUX reset state on U0RXD, GPIO 17, as on the
 /// classic chip (`chip::esp32::reset_console_rx`): the ESP32-C6 TRM, table 7.12-1, gives it function 0, U0RXD, input and
 /// pull-up enabled, drive strength 2. Set only at reset; what the firmware writes afterwards stays.
 pub(crate) fn reset_console_rx(machine: &mut esp32c6::Machine) {
@@ -192,6 +192,14 @@ impl Guest for esp32c6::Machine {
             SocBus::gpio_release_input(&mut self.bus, pin);
         }
     }
+    fn station_state(&self) -> Option<(bool, u64)> {
+        super::station_state(&self.bus.periph.wifi_mac.link)
+    }
+    fn clear_station_relay(&mut self) {
+        // the relay's queues, through esp32sim's own calls, as the classic chip clears them
+        SocBus::set_ethernet_relay(&mut self.bus, false).expect("the relay is there");
+        SocBus::set_ethernet_relay(&mut self.bus, true).expect("the relay is there");
+    }
     fn take_eth_frames(&mut self) -> Vec<Vec<u8>> {
         SocBus::take_ethernet_frames(&mut self.bus)
     }
@@ -199,6 +207,11 @@ impl Guest for esp32c6::Machine {
         SocBus::receive_ethernet_frame(&mut self.bus, frame).is_ok()
     }
     fn wifi_access_point(&mut self, wifi: &cli::Wifi) {
+        if let Some(cfg) = wifi.station() {
+            SocBus::attach_wifi_station(&mut self.bus, cfg)
+                .expect("exclusive Wi-Fi mode checked by CLI");
+            return;
+        }
         super::ap_on_air(&mut self.bus.periph.wifi_mac.link, wifi, &self.bus.debug);
     }
     fn wifi_leave(&mut self) -> bool {

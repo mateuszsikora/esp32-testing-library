@@ -157,18 +157,15 @@ EXIT_SECONDS = 5
 SUN_PATH_MAX = 104
 
 
-# What esp32sim does not model on a chip, by what a test asks for: an interface's kind, or
-# `<kind>.<role>` for a role of it. The test is skipped with the reason; each gap esp32sim could
-# close is an entry of https://github.com/mateuszsikora/esp32-testing-library/issues/229, and the
-# reason names it. Every chip of `boards.CHIPS`
-# but the classic ESP32 is named here, with its gaps or with none: a chip added there needs its
-# own decision here (tests/test_pytest_plugin.py checks it).
+# What esp32sim does not model on a chip, by the kind of interface a test asks for. The test is
+# skipped with the reason; each gap esp32sim could close is an entry of
+# https://github.com/mateuszsikora/esp32-testing-library/issues/229, and the reason names it.
+# Every chip of `boards.CHIPS` but the classic ESP32 is named here, with its gaps or with none: a
+# chip added there needs its own decision here (tests/test_pytest_plugin.py checks it).
 CHIP_GAPS: dict[str, dict[str, str]] = {
     chip: {
         "sd_card": f"esp32sim does not model GP-SPI RX DMA on the {boards.CHIPS[chip].title},"
         " which ESP-IDF's SD SPI driver needs (#229, G2)",
-        "wifi.station": "esp32sim has no virtual station for a SoftAP on the"
-        f" {boards.CHIPS[chip].title} (#229, G4)",
     }
     for chip in ("esp32s3", "esp32c3", "esp32c6")
 } | {
@@ -880,10 +877,7 @@ class Esp32Sim(Board):
         reason = capabilities.refusal(self.name, [request], declared)
         if reason is not None:
             self._skip(f"{self.name}: {reason}")
-        what = capabilities.kind(request.interface)
-        gaps = CHIP_GAPS.get(self.profile.chip, {})
-        gap = gaps.get(f"{what}.{request.role}") if request.role else None
-        gap = gap or gaps.get(what)
+        gap = CHIP_GAPS.get(self.profile.chip, {}).get(capabilities.kind(request.interface))
         if gap is not None:
             self._skip(f"{self.name}: {request.interface} on {self.profile.chip}: {gap}")
         if request.source == "real":

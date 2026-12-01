@@ -4,12 +4,13 @@ The contract between `esp32tl-runner` (the Rust crate in `runner/`, which runs t
 esp32sim) and the harness (`esp32tl/link/`, `BoardLink`), or any other peer that takes the
 runner's board slot. Protocol version 2. It writes down section 4.1 of the
 [implementation plan](implementation-plan.md) and the parts of 4.2 a peer needs, checked against
-esp32sim at the project's pin, `357b0e5`. Where this document and the plan differ, this document
+esp32sim at the project's pin, `cecd69c`. Where this document and the plan differ, this document
 holds; section 11 lists the differences and why.
 
-The protocol follows the `SocketBoard` proposed in mikroverk/esp32sim#325, so the runner can be
-replaced by upstream's once that lands (section 10). Messages marked *ext* are runner extensions
-that #325 does not cover; they stay in the runner whatever happens upstream (plan, finding 10).
+The protocol grew from the `SocketBoard` proposed in mikroverk/esp32sim#325. Upstream's own socket
+board, which landed in mikroverk/esp32sim#388, speaks a protocol of its own, and the runner keeps
+this one (section 10). Messages marked *ext* are runner extensions that #325 did not propose; they
+stay in the runner whatever happens upstream (plan, finding 10).
 
 Who implements what: the runner side in #11 (M1: UART, `reset`, `uart_cfg`, `warn`, `stats`) and #23
 (M3: GPIO and the future-input queue); the harness side in #12, and its GPIO lines in #24. #31
@@ -38,8 +39,9 @@ The harness listens and the runner connects, once, at start:
 | `--board tcp:HOST:PORT` | TCP, for a runner in a Linux container (a Unix socket does not cross Docker Desktop's file sharing on macOS) |
 
 The harness binds before it spawns the runner, so one connection attempt is enough; if it fails
-the runner exits with code 4 (section 9). One socket carries one run. The flag names copy those
-proposed in #325, so a switch to `esp32sim --board socket:PATH` is a rename.
+the runner exits with code 4 (section 9). One socket carries one run. The flag is spelt as
+esp32sim's own `--board socket:PATH` and `--board tcp:HOST:PORT` (mikroverk/esp32sim#388), but
+what goes over that socket is not the same: a peer of one does not work with the other (section 10).
 
 ## 2. Framing
 
@@ -75,8 +77,8 @@ cycles = ceil(ns × CPU_HZ / 10⁹)           harness → runner
 ```
 
 `CPU_HZ` is the chip's `Soc::CPU_HZ`, the same constant `Machine::seconds` divides by
-(`esp-soc/src/machine.rs:169`): 240 000 000 on the classic chip (`esp32::periph::CPU_HZ`,
-`esp32/src/periph.rs:18`) and on the ESP32-S3 (`esp32s3/src/periph.rs:50`), 160 000 000 on the
+(`esp-soc/src/machine.rs:193`): 240 000 000 on the classic chip (`esp32::periph::CPU_HZ`,
+`esp32/src/periph.rs:18`) and on the ESP32-S3 (`esp32s3/src/periph.rs:56`), 160 000 000 on the
 ESP32-C3 and the ESP32-C6 (`esp32c3/src/periph.rs:13`, `esp32c6/src/periph.rs:16`), 360 000 000 on
 the ESP32-P4, both revisions (`esp32p4/src/periph.rs:18`), and 320 000 000 on the ESP32-S31
 (`esp32s31/src/periph.rs:26`). At 240 MHz the fraction reduces to `ns = floor(cycles × 25 / 6)`
@@ -251,7 +253,7 @@ is one counter over all seven, starting at 1 and growing by 1. `sync`, `console`
 
 ```json
 {"type": "hello", "version": 2, "chip": "esp32", "clock": "emulated-fifo-write",
- "esp32sim": "357b0e542dfe97d4c62ec4a15c01c4969164448c"}
+ "esp32sim": "cecd69c2bd4b2f44c156a601c7aabf74cfd72609"}
 {"type": "hello", "version": 2, "chip": "esp32", "board": "esp32-devkitc", "watch": [4, 5]}
 ```
 
@@ -283,9 +285,9 @@ The first line is the runner's, the second the harness's.
   count them (`esp32tl/boards`): on the S3 GPIO 0 to 21 and 26 to 48, on the C3 0 to 21, on the
   C6 0 to 30, which are esp32sim's own pin tables (`esp-soc/src/pins.rs`); on the classic chip
   GPIO 0 to 39 but 24 and 28 to 31. esp32sim's
-  `gpio_state` also leaves out GPIO 20, which only some packages bond (`esp32/src/soc.rs:212`),
+  `gpio_state` also leaves out GPIO 20, which only some packages bond (`esp32/src/soc.rs:213`),
   but takes a level on it, so it counts. Any other pin is a protocol error at the handshake: on
-  40 and above esp32sim would drop a level without a word (`esp32/src/periph.rs:386-389`).
+  40 and above esp32sim would drop a level without a word (`esp32/src/periph.rs:390-393`).
 
 ### 5.2 `uart_tx`
 
@@ -331,7 +333,7 @@ tap) join the bytes of one route and find requests by their protocol's terminato
  "baud": 9600}
 ```
 
-A route's configuration, read with `bus.periph.uart_route(port)` (`esp32/src/periph.rs:939`). The
+A route's configuration, read with `bus.periph.uart_route(port)` (`esp32/src/periph.rs:957`). The
 runner compares the routes at every slice boundary (section 6.1, at most one emulated millisecond
 apart while the chip runs) and in every `uart_tx` callback, which carries the route. It sends
 `uart_cfg` when a port's route differs from the last one it sent for that port and either of the
@@ -360,7 +362,7 @@ pins whose output latch is 1. An enable-only change (an open-drain line released
 
 `enabled` and `output` are the chip's `GPIO_ENABLE` and `GPIO_OUT` words, which is what the hook
 passes (`esp32/src/bus.rs:324,355`). `changes` are pad levels, as esp32sim resolves them
-(`ClassicGpio::driven` and `note_driven`, `esp32/src/periph.rs:297,335`): a pad driven as a plain
+(`ClassicGpio::driven` and `note_driven`, `esp32/src/periph.rs:301,339`): a pad driven as a plain
 GPIO, by a peripheral signal through the GPIO matrix or by an IO_MUX function, at the level it is
 driven to, and a pad that stops being driven at `0`. The two can disagree: a pad UART TX drives
 through the matrix comes in `changes` at `1` with its bit in `output` at 0, and a pad an IO_MUX
@@ -376,7 +378,7 @@ block point, so a peer that answers a pin, a modem's power key for one, sees it 
 ```
 
 The guest reset. From the run loop: `run` returned `Stop::SwReset`, and `cause` is what
-`reboot()` returned (`esp-soc/src/machine.rs:309`), the ROM's reset reason (`RESET_REASON` in
+`reboot()` returned (`esp-soc/src/machine.rs:333`), the ROM's reset reason (`RESET_REASON` in
 ESP-IDF's `esp_rom/esp32/include/esp32/rom/rtc.h`). The classic chip in esp32sim raises
 3 (`SW_RESET`), 5 (`DEEPSLEEP_RESET`, the wake from deep sleep), 9 (`RTCWDT_SYS_RESET`),
 12 (`SW_CPU_RESET`, `esp_restart`), 13 (`RTCWDT_CPU_RESET`) and 16 (`RTCWDT_RTC_RESET`). From the
@@ -428,7 +430,7 @@ empty `changes` when nothing changed, after the reset's `uart_cfg`s and at the r
 The runner cannot read a pad's level: esp32sim keeps `ClassicGpio::driven` private. It takes a
 pad as driven where `GPIO_ENABLE` and `GPIO_OUT` both have its bit, which right after `reboot()`
 is the pad's state in esp32sim at the pin: `reboot()` leaves both words 0 and IO_MUX at function
-0. On the 24 pads whose function 0 is GPIO (`GPIO_AT_FUNCTION_0`, `esp32/src/periph.rs:197-202`)
+0. On the 24 pads whose function 0 is GPIO (`GPIO_AT_FUNCTION_0`, `esp32/src/periph.rs:201-206`)
 that is a GPIO with its output disabled, and through function 0 of the others esp32sim drives no
 pad. On the chip, IO_MUX function 0 of GPIO 1 is U0TXD, which
 drives the pin high from the reset on without its bit in `GPIO_ENABLE`; esp32sim does not model
@@ -468,7 +470,7 @@ expects match on those bytes, which reach the harness before the `sync` that fol
 With `--console-port usb` the bytes are those the guest wrote to its USB-Serial/JTAG controller
 instead of UART0, and UART0's go out as `console` no more; its TX pin in `watch` still gets them as
 `uart_tx`. They are not coalesced by time: esp32sim keeps no time of the controller's bytes and
-hands them over inside `run` (`Machine::drain_console`, `esp-soc/src/machine.rs:339-371`), so the
+hands them over inside `run` (`Machine::drain_console`, `esp-soc/src/machine.rs:363-409`), so the
 runner takes what the guest flushed in a slice at the slice's end, and stamps it with that end, at
 most 1 ms after the guest wrote it (6.1). A message ends after a `\n`, and at the end of what the
 slice brought; the bytes of one slice that make several messages share their `t`.
@@ -494,7 +496,7 @@ The runner decides the drops itself, in its run loop where it has the bus: the r
 `matches_baud` before it delivers a byte, the FIFO's `rx_pending()` against its 128 bytes. A byte
 is delivered at a slice boundary `T` at or after its paced time `dₖ` (6.1), and the drop's `t` is
 `T`, where the runner saw it, as for `uart_cfg`. A byte goes to every UART whose RX pin it is, as
-esp32sim's `uart_pin_input` hands it (`esp32/src/periph.rs:942-952`), each port on its own, so with
+esp32sim's `uart_pin_input` hands it (`esp32/src/periph.rs:960-970`), each port on its own, so with
 two ports on one pin there is one `warn` per port. A lost byte is lost for good, as on the chip:
 the UART raises `UART_RXFIFO_OVF_INT` for a full FIFO and `UART_FRM_ERR_INT` for the baud, as the
 chip does, and a firmware's driver sees them (ESP-IDF's resets the FIFO on the first and reports
@@ -564,7 +566,7 @@ the whole run:
 - `eth_tx`: the `eth_tx` messages sent, one per Ethernet frame the station sent (5.15);
 - `eth_tx_dropped`: frames the station sent that esp32sim's relay dropped, longer than 1518 bytes or
   more than 64 between two slice boundaries (`StationLink::tx_dropped`,
-  `esp-soc/src/wifi.rs:705-724`);
+  `esp-soc/src/wifi.rs:790-814`);
 - `eth_rx`: `eth_rx` frames the station's link took;
 - `eth_rx_dropped`: `eth_rx` frames that came due while the access point was off the air, or that
   the runner still held when it went off (5.16), and those that came due while the board's supply
@@ -620,13 +622,13 @@ leave the pin as the later of the two says. An undriven pad without a pull reads
 esp32sim: a peer that wants a line low from power-on sends the level stamped `t = 0` (rule 4).
 
 The pulls `release` goes back to are the chip's own, which the firmware sets in IO_MUX (`sync_pull`,
-`esp32/src/periph.rs:407`); esp32sim knows nothing of a resistor on the board. A peer that models
+`esp32/src/periph.rs:411`); esp32sim knows nothing of a resistor on the board. A peer that models
 one, as the harness's `Lines` interface (`esp32tl/interfaces/lines.py`) does for a line its board
 profile pulls, drives the line to the pull's level instead: in the first turn at `t = 0`, and in
 place of each `release`. A level the peer drives also takes the pad from the chip's pulls, which
 apply only to a pad nothing external drives, so the board's resistor wins over them; the guest's own
 output still wins over it, as the pad's level is the guest's wherever it drives the pad
-(`pad_level`, `:328`).
+(`pad_level`, `:332`).
 
 What the peer drives survives a guest reset (5.5): `reboot()` keeps the chip's external levels
 (`esp32/src/soc.rs:158`), and the board reports them again through `BoardModel::input_levels`
@@ -640,7 +642,7 @@ when it is attached anew.
 
 From `t` the pad sees `volts`, held until the next `adc` on that pin. Applied through the
 machine's analog source (`SocBus::analog_set(pin, AnalogSource::Const(volts))`,
-`esp32/src/soc.rs:238`), not through the board, because the trait has no analog method (plan,
+`esp32/src/soc.rs:239`), not through the board, because the trait has no analog method (plan,
 finding 10). The voltage is at the pad, before the ADC's attenuator.
 
 ### 5.13 `wait`
@@ -728,7 +730,7 @@ total length. An `eth_rx` outside the range is a protocol error, as is `eth_rx` 
 
 `eth_tx`: a frame the station sent. It is an event: it carries `seq`, sets the block point, and an
 answer stamped `t + latency` is on time (rule 2). esp32sim's relay hands over frames without their
-time (`StationLink::take_relay_frames`, `esp-soc/src/wifi.rs:861-863`), so `t` is the slice
+time (`StationLink::take_relay_frames`, `esp-soc/src/wifi.rs:987-989`), so `t` is the slice
 boundary at which the runner took them (6.1): at most one emulated millisecond after the station
 sent them, or at most `latency` while no event is unacknowledged. The runner also takes them right
 before a chip reset, so they go out before its `reset`, and at the end of the run. Frames taken at
@@ -738,11 +740,11 @@ which `stats.wifi.eth_tx_dropped` counts (5.9).
 
 `eth_rx`: from `t` the frame is for the station. It goes into the input queue (section 8) and,
 when it comes due, the runner hands it to the station's link, whose queue holds 64 frames
-(`StationLink::receive_relay_frame`, `esp-soc/src/wifi.rs:866-873`). Frames the link does not take
+(`StationLink::receive_relay_frame`, `esp-soc/src/wifi.rs:992-999`). Frames the link does not take
 wait in the runner, in order, and are offered again at every slice boundary, at most one emulated
 millisecond apart. esp32sim then puts one frame on the air for the station at most every 400 µs,
 and only when the access point has nothing of its own due: its answers and beacons go first
-(`StationLink::next_rx`, `esp-soc/src/wifi.rs:783-828`). The access point wraps a frame for the
+(`StationLink::next_rx`, `esp-soc/src/wifi.rs:876-927`). The access point wraps a frame for the
 air only while the station is associated with it (`VirtualAp::data_from_ds`,
 `esp-soc/src/wifi.rs:477-478`); one the link takes before then is lost there, and still counts in
 `stats.wifi.eth_rx`. A frame that comes due while the access point is off the air (5.16) is
@@ -768,7 +770,7 @@ with it, it drops the answers it had queued, queues a deauthentication with reas
 station is leaving" (IEEE 802.11-2020, 9.3.3.12 and Table 9-49), and stops beaconing. At every
 slice boundary the runner then checks whether anything but beacons is still in the access point's
 queue; once nothing is, the access point is detached (`StationLink::attach(None, None)`,
-`esp-soc/src/wifi.rs:586-588`): at the first boundary after esp32sim has put the deauthentication
+`esp-soc/src/wifi.rs:602-604`): at the first boundary after esp32sim has put the deauthentication
 on the air. With no station joined, it waits only for answers already queued, such as probe
 responses. Until it is detached it still answers what the station sends; a station that
 authenticates again in that window is deauthenticated again. The networks around
@@ -1158,7 +1160,7 @@ Under `--bt` esp32sim keeps its `[ble]` lines for the runner (`BleLog::keep`,
 `esp-soc/src/ble/log.rs:16`), which prints each on its stderr at the end of the slice it came in.
 Nothing of them goes on the socket, but one: a line that says esp32sim could not start the guest's
 controller (its trampoline refused or not written, `install`, `esp-soc/src/ble/vhci.rs:182-198`;
-its task not created, `:257`; on the C6, `esp32c6/src/ble.rs:197-241`) ends the run at the end of
+its task not created, `:257`; on the C6, `esp32c6/src/ble.rs:197-242`) ends the run at the end of
 that slice, with `stats` `end: bt_controller_failed` and the line as `detail` (§9). The guest's
 `esp_bt_controller_init` has returned an error by then, and the guest would go on with no
 controller.
@@ -1176,7 +1178,7 @@ controller has no pins and no line rate, so its input is not `uart_rx`: `console
 bytes a USB host sends the guest, the example's `help\n`. Its output is `console` (5.7).
 
 From `t` the bytes are the host's. The message goes into the input queue (section 8), and when it
-comes due the runner hands the whole of `data` to esp32sim's `serial_input` (`esp-soc/src/soc.rs:201`),
+comes due the runner hands the whole of `data` to esp32sim's `serial_input` (`esp-soc/src/soc.rs:203`),
 at once: no pacing, since USB has no character time the guest could see. esp32sim cuts it into USB
 packets of 64 bytes and puts the next one in the controller's RX FIFO, with its interrupt, once the
 guest has read the one before (`UsbSerialJtag::host_input`), as Arduino's HWCDC driver needs; nothing
@@ -1190,7 +1192,7 @@ On the ESP32-P4 and the ESP32-S31 `console_rx` is also UART0's input with `--con
 the default: esp32sim tells the board no UART pins on these chips, so `uart_rx` cannot reach UART0
 there, and the console's output is `console` (5.7) stamped with the end of the slice it was
 written in, as on USB. When the message comes due, the P4's runner hands `data` to esp32sim's
-`uart_input` (`esp32p4/src/soc.rs:259-265`), which puts into UART0's 128-byte RX FIFO what fits and
+`uart_input` (`esp32p4/src/soc.rs:262-268`), which puts into UART0's 128-byte RX FIFO what fits and
 releases the rest at UART0's baud rate; the S31's keeps it and puts one byte into the RX FIFO per
 character time, ten bits at UART0's baud (115200 until the guest sets one), while the FIFO has room
 and UART0 takes it, since esp32sim's own S31 `uart_input` drops what does not fit and refuses a
@@ -1482,13 +1484,13 @@ runs at about 30 wall seconds per emulated second on an M2 Pro, against 0.3 with
 - at `B`, takes the turn.
 
 `run` stops close to `max_cycles`, not a quantum past it: on the path without a cost model the
-last round is cut to the cycles left (`esp-soc/src/machine.rs:699`; "the cycle ceiling cuts the
-final round short", `:511-512`), and the idle skip is bounded by `max_cycles` too (`:608`). The
+last round is cut to the cycles left (`esp-soc/src/machine.rs:750`; "the cycle ceiling cuts the
+final round short", `:562-563`), and the idle skip is bounded by `max_cycles` too (`:659`). The
 round is counted in CPU cycles and rounded up into bus cycles (`cpu_cycles_for_bus`,
 `esp32/src/soc.rs:118-120`), so the runner gets control at some `T ≥ B` less than one CPU cycle
 later. A CPU cycle is 1 bus cycle at 240 MHz, 1.5 at 160 MHz (ESP-IDF's default for the ESP32),
 3 at 80 MHz and 6 at the 40 MHz XTAL the chip boots from (`cpu_scale_half`,
-`esp32/src/periph.rs:1121-1124`), so `T` is in the bus cycle of `B` itself at 240 MHz and up to 1, 2
+`esp32/src/periph.rs:1169-1172`), so `T` is in the bus cycle of `B` itself at 240 MHz and up to 1, 2
 or 5 bus cycles after it at the others. In nanoseconds `T − B` also holds the rounding of `B` up
 to a whole bus cycle (section 3), under 4.2 ns, so it stays below 25 ns. Three consequences, all
 hidden from the peer:
@@ -1502,7 +1504,7 @@ hidden from the peer:
 - an input stamped after `T` takes effect where the slice that ends at its cycle stops, by the
   same bound.
 
-`Machine::run_until_cycle` (`esp-soc/src/machine.rs:925-937`) stops exactly and would look like the
+`Machine::run_until_cycle` (`esp-soc/src/machine.rs:976-988`) stops exactly and would look like the
 better tool, but it schedules core 0 only, and the classic ESP32 has two cores.
 
 The slices also replace `BoardModel::next_deadline` as the way to stop for `B` while the guest
@@ -1549,7 +1551,7 @@ the runner at or before its `t` (rule 1).
 
 | How | Runner does | Exit code |
 |---|---|---|
-| `--max-seconds` reached (`Stop::Halted`, `esp-soc/src/machine.rs:592`) | sends events not yet sent, `stats` with `end: max_seconds`, closes | 0 |
+| `--max-seconds` reached (`Stop::Halted`, `esp-soc/src/machine.rs:643`) | sends events not yet sent, `stats` with `end: max_seconds`, closes | 0 |
 | `stop` from the peer | drops the events held after `B`, sends `stats` with `end: stop`, closes | 0 |
 | `SIGTERM` or `SIGINT` | ends the slice in progress (at most one emulated millisecond, or the rest of a deep sleep, a few wall microseconds), or at once if it is waiting for the peer's turn or, under `--realtime`, for wall time on its own clock (12.2). A sleep inside esp32sim's pacing comes to its end first, which is about 2 ms at most but for the board kept off from power-on (12.2); sends the events and `warn`s not yet sent, `stats` with `end: signal`, closes | 0 |
 | any other `Stop` (`esp-soc/src/soc.rs:9`: `MaxInsns`, `Breakpoint`, `Unimplemented`, `Simcall`, `Ebreak`, `Watch`, `Exceptions`, `CostModel`, `CostModelLifecycle`) | events not yet sent, `stats` with `end: emulator` and the variant, closes | 1 |
@@ -1629,11 +1631,25 @@ knows the runner died.
 
 ## 10. Relation to mikroverk/esp32sim#325
 
-The core messages are those #325 proposes: the handshake with version and chip, `uart_tx` with
+The core messages are those #325 proposed: the handshake with version and chip, `uart_tx` with
 its route, `gpio_out`, `reset`, `sync`, `uart_rx`, `gpio_in`, `release`, and `quiet_until` and
 `latency` in the peer's `wait`; times in nanoseconds; receive pacing in-process; transmit times at
-the FIFO write. If #325 lands with a different wire format, only the runner side and `BoardLink`'s
-codec change (#37). What #325 does not have:
+the FIFO write.
+
+#325 landed in mikroverk/esp32sim#388 with a wire format of its own, version 1, in esp32sim's
+command-line crate (`cli/src/socket_board.rs`, `docs/socket-board.md` at `cecd69c`), which the
+runner does not depend on ([decision](decisions/runner.md#the-esp32sim-command-line-crate-is-not-a-dependency)).
+`esp32sim --board socket:PATH` (or `tcp:HOST:PORT`) connects to a peer that listens, as the
+runner does, on the classic ESP32 alone and for the UARTs alone. esp32sim sends `hello` (`version`,
+`chip`), `uart_tx` (`t`, `t_end`, `port`, `tx`, `rx`, `baud`, `data`), `reset` (`t`, `cause`, from
+`BoardModel::guest_reset`), `sync` and `stop`; the peer sends `hello` (`version`, `name`,
+`quiet_until`, `latency`, `uarts`) and, during a sync, `uart_rx` (`t`, `pin`, `baud`, `data`,
+`bits`), `log` and `done` (`quiet_until`, `latency`). esp32sim syncs at the earlier of the peer's
+`quiet_until` and the first event since the last sync plus its `latency`, and reads the peer only
+then, up to `done`; there are no turns, `seq` or `ack`. A peer of this protocol, `BoardLink`
+included, does not work with esp32sim's socket board, nor one of esp32sim's with the runner, and
+the runner stays: it carries everything below that esp32sim's board does not. What #325 did not
+have:
 
 | Here | Why |
 |---|---|
@@ -1682,8 +1698,8 @@ Section 4.1 of the plan is superseded by this document. What changed, and why:
 10. **Slices instead of `next_deadline`** (6.1). Plan 4.2 makes `B` a term of
     `SocketBoard::next_deadline` so that an idle guest does not "jump to the next timer" past it.
     At the pin that cannot happen: the idle skip is capped at `IDLE_CHUNK`, 512 CPU cycles
-    (`esp32/src/soc.rs:24`, `esp-soc/src/machine.rs:608`), and the classic bus never defers device
-    ticks (`can_defer` keeps its default `false`, `esp-soc/src/soc.rs:170`). What does stand in the
+    (`esp32/src/soc.rs:24`, `esp-soc/src/machine.rs:659`), and the classic bus never defers device
+    ticks (`can_defer` keeps its default `false`, `esp-soc/src/soc.rs:172`). What does stand in the
     way is that board callbacks cannot reach the bus, which `uart_cfg`, the drop warnings and `adc`
     need; the run loop's slices give it to them and stop for `B` as well. For #11 this means:
     `SocketBoard` implements `uses_uart_pins`, `uart_tx` and `gpio_output_at` (recording only),
@@ -1765,15 +1781,15 @@ time need their own design" (plan, finding 11).
 ### 12.1 The runner under `--realtime`
 
 `--realtime` sets `machine.rt.enabled`, which is all esp32sim's flag of the same name does
-(`cli/src/lib.rs:958`), though only once the guest has run 2¹⁶ bus cycles (12.2), and the
+(`cli/src/lib.rs:1123`), though only once the guest has run 2¹⁶ bus cycles (12.2), and the
 runner's `hello` says `clock: wall`. esp32sim paces `run` itself (`Machine::rt_pace`,
-`esp-soc/src/machine.rs:1099-1123`): every 2¹⁶ bus cycles, 273 emulated µs, it compares emulated
+`esp-soc/src/machine.rs:1150-1175`): every 2¹⁶ bus cycles, 273 emulated µs, it compares emulated
 time since power-on with the wall time since its first such check, which takes the wall instant
 of that check as emulated time 0 (`wall_start`, set by `get_or_insert_with(Instant::now)`). It
 sleeps while emulated time is more than 2 ms ahead, lets the guest run as fast as it can while it
 is behind, and once wall time is more than 500 ms ahead it moves its anchor up to emulated time,
 skipping the lag, and counts the skip in `rt.resyncs`. Real-time pacing also turns off round
-batching and virtual quanta (`:581`, `:785`), which changes the emulator's speed and nothing the
+batching and virtual quanta (`:632`, `:836`), which changes the emulator's speed and nothing the
 guest sees.
 
 Times on the socket are emulated nanoseconds as in section 3, and every rule of section 6 holds as

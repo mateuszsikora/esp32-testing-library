@@ -53,6 +53,10 @@ for chip in esp32s3 esp32c3 esp32c6; do
 	done
 done
 CHIP_IMAGES="$CHIP_IMAGES hello_world_psram@esp32s3"
+# A SoftAP, which the harness's virtual station joins (wifi.station).
+for chip in esp32s3 esp32c3 esp32c6; do
+	CHIP_IMAGES="$CHIP_IMAGES softap@$chip"
+done
 # Bluetooth LE: ESP-IDF's Bluedroid GATT examples, which the LE peers of tests/test_ble.py drive.
 for chip in esp32s3 esp32c3; do
 	for image in gatt_server gatt_client gatt_security_server; do
@@ -173,6 +177,7 @@ project_of() {
 	sd_remount) echo "$PWD/firmware/sd_remount" ;;
 	http_server) echo "$PWD/firmware/http_server" ;;
 	uart_rate_switch) echo "$PWD/firmware/uart_rate_switch" ;;
+	softap) echo "$PWD/firmware/softap" ;;
 	esac
 }
 

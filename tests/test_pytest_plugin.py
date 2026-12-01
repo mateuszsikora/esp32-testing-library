@@ -2798,41 +2798,6 @@ def test_nvs_without_power_on_fails_teardown(fake_runner: pytest.Pytester) -> No
     )
 
 
-@pytest.mark.parametrize(
-    ("chip", "profile", "title"),
-    [
-        ("esp32s3", "esp32-s3-devkitc", "ESP32-S3"),
-        ("esp32c3", "esp32-c3-devkitm", "ESP32-C3"),
-        ("esp32c6", "esp32-c6-devkitc", "ESP32-C6"),
-    ],
-)
-def test_what_esp32sim_lacks_on_the_board_s_chip_skips_the_test_with_the_reason(
-    fake_runner: pytest.Pytester, chip: str, profile: str, title: str
-) -> None:
-    fake_build(fake_runner.path / "chip", target=chip)
-    fake_runner.makepyfile(
-        test_fake=f"""
-        import pytest
-
-        pytestmark = [pytest.mark.app_path("chip"), pytest.mark.board_profile("{profile}")]
-
-        def test_station(board, wifi):
-            wifi.station("device-ap")
-
-        def test_access_point(board, wifi):
-            wifi.access_point("home")
-        """
-    )
-    result = fake_runner.runpytest_subprocess("-p", "no:cacheprovider", "-rA", "-k", "station")
-    result.assert_outcomes(skipped=1)
-    result.stdout.fnmatch_lines(
-        [
-            f"SKIPPED [[]1[]] test_fake.py:5: esp32sim: wifi on {chip}: esp32sim has no virtual"
-            f" station for a SoftAP on the {title} (#229, G4)"
-        ]
-    )
-
-
 def test_an_sd_card_on_a_chip_without_gp_spi_rx_dma_skips_the_test(
     fake_runner: pytest.Pytester, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -2893,3 +2858,6 @@ def test_the_serial_backend_refuses_a_board_with_another_chip(
 
 def test_every_chip_but_the_classic_one_has_its_esp32sim_gaps_decided() -> None:
     assert set(esp32sim.CHIP_GAPS) == set(boards.CHIPS) - {"esp32"}
+    # the S3, C3 and C6 have esp32sim's virtual station and access point (#229, G4 closed)
+    for chip in ("esp32s3", "esp32c3", "esp32c6"):
+        assert set(esp32sim.CHIP_GAPS[chip]) == {"sd_card"}, chip

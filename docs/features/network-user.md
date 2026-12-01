@@ -2259,9 +2259,10 @@ lease = board.wait_until(fresh, within=seconds(4))
 
 Not yet: renewal at T1. At expiry the host loses its connections and acquires a fresh lease;
 it never uses the expired address. There are no conflict probes or gratuitous ARP announcements.
-There are no keep-alive frames: an idle ESP-IDF AP may disassociate the host after about 300 s,
-and esp32sim rejoins. Explicit station leave/rejoin, simultaneous virtual AP and station, other
-chips, WPA3-SAE, required PMF and hidden SSIDs are not supported. Renewal needs a client state
+esp32sim's station sends the access point a keep-alive, a null data frame, once it has sent
+nothing for 8 s, so an idle station is not disassociated as inactive (ESP-IDF's SoftAP takes 10 s
+as its shortest inactive time). Explicit station leave/rejoin, simultaneous virtual AP and station, the ESP32-P4 and
+the ESP32-S31, WPA3-SAE, required PMF and hidden SSIDs are not supported. Renewal needs a client state
 machine; the radio features need esp32sim support. See the
 [decision](../decisions/harness.md#a-test-joins-the-devices-access-point-through-esp32sims-virtual-station-with-the-harness-as-the-host-behind-it).
 

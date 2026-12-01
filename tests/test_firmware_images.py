@@ -83,6 +83,7 @@ CHIP_IMAGES = [
         "nmea_reader",
         "nvs_reader",
         "http_request",
+        "softap",
     )
 ] + [("hello_world_psram", "esp32s3")]
 CHIP_IMAGES += [

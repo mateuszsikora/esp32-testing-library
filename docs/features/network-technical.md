@@ -1469,8 +1469,8 @@ The station appends each acknowledged `HostLease` to its private `_leases` list,
 A saved view sees later acknowledgements. `next_lease()` captures the history's length at the call
 and returns the record at that index once it arrives. `find_lease()` returns the first lease. `Internet._station(member, dhcp)` returns the `Station`, or
 raises the `ValueError` naming `network.<member>` behind another link, with the pointer to
-`network.dhcp.<dhcp>` behind an access point. There is no renewal/rebinding, conflict detection, or
-idle keep-alive. `tests/test_net_station.py` exercises the host against handmade packets;
+`network.dhcp.<dhcp>` behind an access point. There is no renewal/rebinding or conflict detection; the
+idle keep-alive is esp32sim's station's own (a null data frame after 8 s without sending). `tests/test_net_station.py` exercises the host against handmade packets;
 `tests/test_arduino_softap.py` runs the actual Arduino DHCP server and HTTP endpoint.
 
 Station lifecycle is driven by protocol v2 `wifi_link` events, using the emulated slice-boundary time. The DHCP transaction ID advances on every acquisition and survives network stop/reset. Disconnected stations have no DHCP or ARP deadline and ignore incoming Ethernet. Link loss resets the IP transports and path queues. Lease history remains available, but only `lease` denotes the current lease.
