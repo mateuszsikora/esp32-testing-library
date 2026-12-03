@@ -187,6 +187,35 @@ def test_http_client_gets_status_and_posts_json(
     assert board.link.warnings == [] and board.link.error is None
 
 
+def test_http_client_puts_and_deletes(board: Esp32Sim, wifi: Wifi, console: Console) -> None:
+    network = listening(board, wifi, console)
+    client = network.http_client
+    payload = {"id": 7, "rate": 5}
+    put = client.request("PUT", "/echo", json=payload)
+    echo = board.wait_until(put.response, within=seconds(5))
+    assert echo.status == 200 and echo.json() == {
+        "echo": payload,
+        "bytes": len(json.dumps(payload)),
+    }
+    deleted = client.request("DELETE", "/echo", headers={"Authorization": "x"})
+    empty = board.wait_until(deleted.response, within=seconds(5))
+    assert empty.status == 204 and empty.body == b""
+    refused = client.request("DELETE", "/echo")
+    unauthorized = board.wait_until(refused.response, within=seconds(5))
+    assert unauthorized.status == 401
+    assert unauthorized.headers["www-authenticate"] == "Bearer"
+    assert unauthorized.json() == {"error": "unauthorized"}
+    assert [e.method for e in client.exchanges] == ["PUT", "DELETE", "DELETE"]
+    assert console.lines(r"^http_server: PUT /echo -> 200$")
+    assert console.lines(r"^http_server: DELETE /echo -> 204$")
+    assert console.lines(r"^http_server: DELETE /echo -> 401$")
+    report = board.report()
+    assert "http client: device:80/1 PUT /echo requested" in report
+    assert "PUT /echo → 200" in report
+    assert "DELETE /echo → 204" in report and "DELETE /echo → 401" in report
+    assert board.link.warnings == [] and board.link.error is None
+
+
 def test_a_get_sent_at_the_lease_is_answered_once_its_syn_goes_again(
     board: Esp32Sim, wifi: Wifi
 ) -> None:

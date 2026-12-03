@@ -47,7 +47,7 @@ whatever `FIRMWARE_OUT` the shell exports, because the tests read the images the
 | `pppos_client` | esp-protocols `modem-v1.4.1`, unchanged except sdkconfig: PPP and plain MQTT on the LilyGO modem route ([below](#pppos_client)) |
 | `mqtt_session` | `firmware/mqtt_session`: esp-mqtt with CleanSession=0, a 60 s keepalive and a retained Will over the LilyGO modem route, which prints Session Present and each message's DUP, and publishes a QoS 1 backlog on command ([below](#mqtt_session)) |
 | `http_request` | ESP-IDF's `examples/protocols/http_request`, unmodified, with its default `sdkconfig`, for target `esp32`: joins a Wi-Fi access point and fetches `http://example.com/` over and over ([below](#http_request)) |
-| `http_server` | `firmware/http_server`, this repository's own project, for target `esp32`: a Wi-Fi station that serves `GET /status` and `POST /echo` as JSON on port 80 with ESP-IDF's `esp_http_server`, for a test that opens the connection ([below](#http_server)) |
+| `http_server` | `firmware/http_server`, this repository's own project, for target `esp32`: a Wi-Fi station that serves `GET /status`, `POST /echo`, `PUT /echo` and `DELETE /echo` as JSON on port 80 with ESP-IDF's `esp_http_server`, for a test that opens the connection ([below](#http_server)) |
 | `persistence` | `firmware/persistence`: counts its boots in NVS, RTC memory, RAM and on an SD card, prints them with its reset reason and the `note` a test wrote in NVS, and restarts itself once ([below](#persistence)) |
 | `ota_state` | `firmware/ota_state`: copies its app to the next OTA slot, boots it, marks it valid, then does it again and rolls back, reporting its state at each step ([below](#ota_state)) |
 | `timer_wake` | `firmware/timer_wake`: sleeps in deep sleep twice with a 2 s timer wake, counting its boots in RTC memory ([below](#timer_wake)) |
@@ -918,16 +918,21 @@ prints `http_server: listening on port 80`; a later address does not start it ag
 | `POST /echo` with a JSON body | `200 OK`, `{"echo":<the body, parsed>,"bytes":<its length>}` |
 | `POST /echo` with a body that is not JSON | `400 Bad Request`, `{"error":"invalid JSON"}` |
 | `POST /echo` with a body over 2048 bytes | `413 Content Too Large`, `{"error":"body over 2048 bytes"}` |
+| `PUT /echo` | as `POST /echo` |
+| `DELETE /echo` with an `Authorization` header | `204 No Content`, no body |
+| `DELETE /echo` without an `Authorization` header | `401 Unauthorized`, `WWW-Authenticate: Bearer`, `{"error":"unauthorized"}` |
 
-Every response is `application/json`. The connection stays open for the next request, unless the
-request has `Connection: close`: then the response carries it too, and the server closes the
-connection after it. Each response prints `http_server: <method> <uri> -> <status>`, as
-`http_server: GET /status -> 200`. Any other path gets `esp_http_server`'s own `404`.
+Every response is `application/json`, the 204 too (with `Content-Length: 0`). The connection stays
+open for the next request, unless the request has `Connection: close`: then the response carries it
+too, and the server closes the connection after it. Each response prints
+`http_server: <method> <uri> -> <status>`, as `http_server: GET /status -> 200` or
+`http_server: DELETE /echo -> 204`. Any other path gets `esp_http_server`'s own `404`.
 
 `tests/test_http_server.py` runs it with the `wifi` fixture and is its client
 ([network](network-user.md#open-a-tcp-connection-to-the-device)): a `GET` closed on request, two
-`POST`s on one connection, a body over 2048 bytes, a refused port, connecting before the lease, and
-connecting again after a reset and a power cycle.
+`POST`s on one connection, a body over 2048 bytes, a refused port, connecting before the lease,
+connecting again after a reset and a power cycle, and with `network.http_client` a `GET`, a `POST`,
+a `PUT` and a `DELETE` with and without `Authorization`.
 `tests/test_firmware_images.py::test_http_server_is_a_wifi_station_with_esp_http_server` checks the
 build's flash layout.
 

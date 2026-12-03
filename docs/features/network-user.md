@@ -2160,10 +2160,32 @@ response = board.wait_until(echo.response, within=seconds(5))
 assert response.json()["echo"] == {"id": 7}
 ```
 
-`get(path, *, port=80, headers=None)` and
-`post(path, body=None, *, json=None, port=80, headers=None)` return an exchange. `body` is bytes or
-UTF-8 text; `json` serializes a Python value and defaults Content-Type to `application/json`.
-Passing both a body and a non-None JSON value raises `ValueError`. `json=None` means no JSON body;
+`request(method, path, body=None, *, json=None, port=80, headers=None)` sends any method and
+returns an exchange; `get(path, *, port=80, headers=None)` is `request("GET", path, ...)` and
+`post(path, body=None, *, json=None, port=80, headers=None)` is `request("POST", path, ...)`. A REST
+API's other methods go through `request`:
+
+```python
+put = network.http_client.request("PUT", "/echo", json={"id": 7})
+assert board.wait_until(put.response, within=seconds(5)).json()["echo"] == {"id": 7}
+delete = network.http_client.request("DELETE", "/echo", headers={"Authorization": "x"})
+response = board.wait_until(delete.response, within=seconds(5))
+assert response.status == 204 and response.body == b""
+```
+
+The method is an RFC 9110 token and is sent as given: methods are case-sensitive, so `"put"` is not
+`"PUT"`. Anything else raises `ValueError: http_client.request: invalid method 'GET /'` before a
+connection is opened. `CONNECT` is refused the same way, with `http_client.request: CONNECT opens a
+tunnel, which the client does not support`. `OPTIONS *` cannot be sent either, as the path must
+start with `/`; `OPTIONS` with a path, as a browser's preflight sends it, can. A response to `HEAD`
+has no body: it ends at its head whatever its Content-Length or Transfer-Encoding announce, and
+keeps those headers, so `response.headers["content-length"]` is the size the device would have sent.
+
+`body` is bytes or UTF-8 text, with any method; `json` serializes a Python value and defaults
+Content-Type to `application/json`. Passing both a body and a non-None JSON value raises
+`ValueError: http_client.request takes body or json, not both` (`http_client.post …` from
+`post`), and another type of body `TypeError: http_client.request body must be bytes or str`.
+Every request carries a Content-Length, `0` without a body. `json=None` means no JSON body;
 use `body="null"` with a JSON Content-Type to send JSON null. Paths start with `/`, may include a
 query, and must be ASCII with no whitespace or fragment (percent-encode such characters).
 Headers are a dictionary. Host defaults to the device address and port. The client controls
@@ -2176,8 +2198,9 @@ the underlying TCP connection. `network.http_client.exchanges` retains requests 
 
 Each request opens its own connection and sends `Connection: close`. Content-Length,
 read-to-close and chunked response bodies are supported; chunk extensions and trailers are
-accepted, but trailers are not added to response headers. Up to 16 informational responses are skipped;
-204 and 304 have no body. Explicit keep-alive responses and protocol switching are refused.
+accepted, but trailers are not added to response headers. Up to 16 informational responses are
+skipped; 204, 304 and a response to `HEAD` have no body. Explicit keep-alive responses and protocol
+switching are refused.
 There is no TLS, connection reuse or redirect following. Malformed or truncated responses raise
 `ValueError` from the condition with the reason; refused, reset, lost or timed-out connections raise
 `ConnectionEnded`, as `HTTP GET /status: TCP 10.64.0.1:49152 → 10.64.0.2:80: timed out before
@@ -2189,8 +2212,9 @@ separators, decoded bodies to 1 MiB. Limits are independent of TCP packet bounda
 
 The transcript and report's network section include request and result events such as
 `http client: device:80/1 GET /status requested` and
-`http client: device:80/1 GET /status → 200`, plus the TCP stream bytes and failures. Results are
-recorded on receipt even when the test never polls the condition.
+`http client: device:80/1 GET /status → 200`, with the method as sent (`PUT /echo requested`),
+plus the TCP stream bytes and failures. Results are recorded on receipt even when the test never
+polls the condition.
 
 ## Joining the device's own access point
 

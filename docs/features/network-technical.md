@@ -1413,16 +1413,32 @@ timed-out wait names the SYNs that got no answer. A connection whose `state` is 
 `reset`, `lost`, `closed` or `timed out` before the response completed caches `ConnectionEnded`
 (`<connection name>: <state> before HTTP response completed`).
 
-The parser accepts HTTP/1.0 and HTTP/1.1 responses to HTTP/1.1 requests, skips informational
-heads except 101, validates status/header syntax and framing, decodes chunked bodies (including
-extensions and validated, discarded trailers), and uses peer FIN for unframed bodies. A reset
-is not an EOF. Content-Length together with Transfer-Encoding is rejected. A completed framed
-response remains readable after later connection loss. Request validation and header encoding
-happen before connecting. No host sockets or wall clock are used.
+`HttpClient.request(method, path, ...)` is the one public way in: it checks the method against
+the RFC 9110 token pattern `_TOKEN`, the same one header names use, and refuses `CONNECT`, both
+before anything else, then hands the call to `_send`. `get` calls `request("GET", ...)`; `post`
+calls `_send` directly, naming itself, so its body messages keep saying `http_client.post`. `_send`
+builds the body from `body` or `json` for any method, and `_request` validates the path and the
+headers, opens the connection and writes the request line with the method as given. The method
+reaches `HttpExchange.method`, the `requested` and `→` events and `_ResponseParser`.
+
+The parser accepts HTTP/1.0 and HTTP/1.1 responses to HTTP/1.1 requests, skips informational heads
+except 101, validates status/header syntax and framing, decodes chunked bodies (including extensions
+and validated, discarded trailers), and uses peer FIN for unframed bodies. A reset is not an EOF. A
+final response to `HEAD` completes at its head, before Content-Length and Transfer-Encoding are read
+(RFC 9112 §6.3, rule 1), so neither a mismatch nor an unsupported coding there fails it; its headers
+stay in `ClientResponse.headers`. 204 and 304 end there too, after the framing headers are checked.
+Content-Length together with Transfer-Encoding is rejected. A completed framed response remains
+readable after later connection loss. Request validation and header encoding happen before
+connecting. No host sockets or wall clock are used.
 
 `tests/test_net_http_client.py` covers framing at every byte boundary, malformed and truncated
-responses, request validation, JSON, transport failure and report events. `tests/test_http_server.py`
-validates GET `/status` and POST `/echo` through the access point on the ESP-IDF image;
+responses, request validation, JSON, transport failure and report events; the request bytes of
+`get` and `post`, byte for byte; `request` with PUT, DELETE, PATCH and a lowercase method; an
+invalid method and `CONNECT` refused before a connection is opened; the body messages naming
+`request` or `post`; and a response to `HEAD` that ends at its head with a Content-Length, with
+chunked framing, with neither and after a 100. `tests/test_http_server.py` validates GET
+`/status`, POST `/echo`, `request("PUT", "/echo")` and `request("DELETE", "/echo")` (204 with an
+`Authorization` header, 401 without) through the access point on the ESP-IDF image;
 `tests/test_arduino_shell.py` uses the client for Arduino WebServer's `/status`.
 
 The response parser retains its framing state, receive-buffer offset, delimiter search offset

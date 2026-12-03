@@ -1,9 +1,11 @@
 /* A Wi-Fi station that serves HTTP on port 80 with ESP-IDF's esp_http_server, for a test that
  * opens the connection: `GET /status` answers JSON with the requests served and the uptime,
- * `POST /echo` parses a JSON body and answers it back. It joins `myssid` with `mypassword`, the
- * defaults of ESP-IDF's examples, over WPA2, joins again whenever it loses the access point, and
- * starts the server once, at its first address. A request that asks for `Connection: close` gets
- * it: the server closes the connection after the response. */
+ * `POST /echo` and `PUT /echo` parse a JSON body and answer it back, and `DELETE /echo` answers
+ * `204 No Content` with no body, or `401 Unauthorized` with a JSON body when the request has no
+ * `Authorization` header. It joins `myssid` with `mypassword`, the defaults of ESP-IDF's
+ * examples, over WPA2, joins again whenever it loses the access point, and starts the server
+ * once, at its first address. A request that asks for `Connection: close` gets it: the server
+ * closes the connection after the response. */
 #include <stdio.h>
 #include <string.h>
 #include <strings.h>
@@ -23,6 +25,7 @@
 static httpd_handle_t server;
 static int served;
 
+/* Sends `json`, or no body when it is NULL, as application/json either way. */
 static esp_err_t respond(httpd_req_t *req, const char *status, const char *json) {
     char connection[16] = "";
     bool close = httpd_req_get_hdr_value_str(req, "Connection", connection, sizeof connection) ==
@@ -32,9 +35,8 @@ static esp_err_t respond(httpd_req_t *req, const char *status, const char *json)
     httpd_resp_set_status(req, status);
     httpd_resp_set_type(req, "application/json");
     if (close) httpd_resp_set_hdr(req, "Connection", "close");
-    esp_err_t err = httpd_resp_sendstr(req, json);
-    printf("http_server: %s %s -> %.3s\n", req->method == HTTP_GET ? "GET" : "POST", req->uri,
-           status);
+    esp_err_t err = json != NULL ? httpd_resp_sendstr(req, json) : httpd_resp_send(req, NULL, 0);
+    printf("http_server: %s %s -> %.3s\n", http_method_str(req->method), req->uri, status);
     if (close) httpd_sess_trigger_close(req->handle, httpd_req_to_sockfd(req));
     return err;
 }
@@ -71,13 +73,25 @@ static esp_err_t echo(httpd_req_t *req) {
     return err;
 }
 
+static esp_err_t forget(httpd_req_t *req) {
+    if (httpd_req_get_hdr_value_len(req, "Authorization") == 0) {
+        httpd_resp_set_hdr(req, "WWW-Authenticate", "Bearer");
+        return respond(req, "401 Unauthorized", "{\"error\":\"unauthorized\"}");
+    }
+    return respond(req, "204 No Content", NULL);
+}
+
 static void start_server(void) {
     httpd_config_t config = HTTPD_DEFAULT_CONFIG();
     ESP_ERROR_CHECK(httpd_start(&server, &config));
     httpd_uri_t get = {.uri = "/status", .method = HTTP_GET, .handler = status};
     httpd_uri_t post = {.uri = "/echo", .method = HTTP_POST, .handler = echo};
+    httpd_uri_t put = {.uri = "/echo", .method = HTTP_PUT, .handler = echo};
+    httpd_uri_t delete = {.uri = "/echo", .method = HTTP_DELETE, .handler = forget};
     ESP_ERROR_CHECK(httpd_register_uri_handler(server, &get));
     ESP_ERROR_CHECK(httpd_register_uri_handler(server, &post));
+    ESP_ERROR_CHECK(httpd_register_uri_handler(server, &put));
+    ESP_ERROR_CHECK(httpd_register_uri_handler(server, &delete));
     printf("http_server: listening on port %d\n", config.server_port);
 }
 
