@@ -222,3 +222,109 @@ def test_many_small_chunks_do_not_stall_network_callbacks(client: ClientFixture)
         connection.on_data(wire[offset : offset + 1460])
     response = exchange.response()
     assert response is not None and response.body == b"x" * 32000
+
+
+def test_get_and_post_send_the_bytes_they_always_sent(client: ClientFixture) -> None:
+    http, _, sent, _ = client
+    http.get("/status", headers={"Accept": "application/json"})
+    http.post("/echo", json={"id": 7})
+    http.post("/echo", "plain")
+    assert sent == [
+        b"GET /status HTTP/1.1\r\nHost: 10.64.0.2:80\r\nAccept: application/json\r\n"
+        b"Connection: close\r\nContent-Length: 0\r\n\r\n",
+        b"POST /echo HTTP/1.1\r\nHost: 10.64.0.2:80\r\nContent-Type: application/json\r\n"
+        b'Connection: close\r\nContent-Length: 9\r\n\r\n{"id": 7}',
+        b"POST /echo HTTP/1.1\r\nHost: 10.64.0.2:80\r\n"
+        b"Connection: close\r\nContent-Length: 5\r\n\r\nplain",
+    ]
+
+
+def test_request_sends_any_method_as_post_sends_its_body(client: ClientFixture) -> None:
+    http, connection, sent, network = client
+    put = http.request("PUT", "/config", json={"rate": 5})
+    assert sent[-1] == (
+        b"PUT /config HTTP/1.1\r\nHost: 10.64.0.2:80\r\nContent-Type: application/json\r\n"
+        b'Connection: close\r\nContent-Length: 11\r\n\r\n{"rate": 5}'
+    )
+    assert put.method == "PUT" and http.exchanges == [put]
+    http.request("DELETE", "/config", headers={"Authorization": "x"})
+    http.request("PATCH", "/config", b"\x00\x01", headers={"Content-Type": "x/y"})
+    http.request("purge", "/cache", "text")
+    assert sent[1:] == [
+        b"DELETE /config HTTP/1.1\r\nHost: 10.64.0.2:80\r\nAuthorization: x\r\n"
+        b"Connection: close\r\nContent-Length: 0\r\n\r\n",
+        b"PATCH /config HTTP/1.1\r\nHost: 10.64.0.2:80\r\nContent-Type: x/y\r\n"
+        b"Connection: close\r\nContent-Length: 2\r\n\r\n\x00\x01",
+        # Methods are case-sensitive: sent as given.
+        b"purge /cache HTTP/1.1\r\nHost: 10.64.0.2:80\r\n"
+        b"Connection: close\r\nContent-Length: 4\r\n\r\ntext",
+    ]
+    assert [e.method for e in http.exchanges] == ["PUT", "DELETE", "PATCH", "purge"]
+    # Every exchange reads the one connection of the fixture: answer them all at once.
+    connection.on_data(b"HTTP/1.1 204 No Content\r\n\r\n")
+    response = put.response()
+    assert response is not None and response.status == 204 and response.body == b""
+    report = "\n".join(network.report())
+    assert "http client: device:80/1 PUT /config requested" in report
+    assert "http client: device:80/1 PUT /config → 204" in report
+    assert "http client: device:80/1 DELETE /config requested" in report
+    assert network.transcript()["events"] == network.events
+
+
+@pytest.mark.parametrize(
+    ("method", "error"),
+    [
+        ("", "http_client.request: invalid method ''"),
+        ("GET /", "http_client.request: invalid method 'GET /'"),
+        ("PÓST", "http_client.request: invalid method 'PÓST'"),
+        ("GET\r\n", "http_client.request: invalid method 'GET\\r\\n'"),
+        (
+            "CONNECT",
+            "http_client.request: CONNECT opens a tunnel, which the client does not support",
+        ),
+    ],
+)
+def test_request_refuses_a_method_before_connecting(
+    client: ClientFixture, method: str, error: str
+) -> None:
+    http, _, sent, _ = client
+    opened: list[int] = []
+    http._connect = lambda port: opened.append(port)  # type: ignore[assignment,return-value]
+    with pytest.raises(ValueError) as refused:
+        http.request(method, "/")
+    assert str(refused.value) == error
+    assert not opened and not sent and not http.exchanges
+
+
+def test_request_names_itself_in_its_body_messages(client: ClientFixture) -> None:
+    http, _, sent, _ = client
+    with pytest.raises(ValueError, match=r"^http_client\.request takes body or json, not both$"):
+        http.request("PUT", "/", "body", json={})
+    with pytest.raises(TypeError, match=r"^http_client\.request body must be bytes or str$"):
+        http.request("PUT", "/", 5)  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match=r"^http_client\.post takes body or json, not both$"):
+        http.post("/", "body", json={})
+    with pytest.raises(TypeError, match=r"^http_client\.post body must be bytes or str$"):
+        http.post("/", 5)  # type: ignore[arg-type]
+    assert not sent
+
+
+@pytest.mark.parametrize(
+    "head",
+    [
+        b"HTTP/1.1 200 OK\r\nContent-Length: 1234\r\n\r\n",
+        b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n",
+        b"HTTP/1.1 200 OK\r\n\r\n",
+        b"HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 1234\r\n\r\n",
+    ],
+)
+def test_a_response_to_head_ends_at_its_head(client: ClientFixture, head: bytes) -> None:
+    http, connection, sent, network = client
+    exchange = http.request("HEAD", "/firmware.bin")
+    assert sent[0].startswith(b"HEAD /firmware.bin HTTP/1.1\r\n")
+    connection.on_data(head)
+    response = exchange.response()
+    assert response is not None and response.status == 200 and response.body == b""
+    if b"1234" in head:
+        assert response.headers["content-length"] == "1234"
+    assert "http client: device:80/1 HEAD /firmware.bin → 200" in "\n".join(network.report())

@@ -772,23 +772,28 @@ Wi-Fi options in `config/sdkconfig.json`. `tests/test_http_request.py` and
 
 `firmware/http_server/main/main.c`, one file; `main/CMakeLists.txt` asks for `esp_wifi`,
 `esp_netif`, `esp_event`, `esp_timer`, `nvs_flash`, `esp_http_server` and `json` (cJSON), and the
-project has no `sdkconfig.defaults`. `app_main` initialises NVS (erasing it when it has no free pages
-or a new version), the default event loop and the Wi-Fi station netif, registers `on_event` for
-every `WIFI_EVENT` and for `IP_EVENT_STA_GOT_IP`, and starts the station with `SSID` `myssid`,
+project has no `sdkconfig.defaults`. `app_main` initialises NVS (erasing it when it has no free
+pages or a new version), the default event loop and the Wi-Fi station netif, registers `on_event`
+for every `WIFI_EVENT` and for `IP_EVENT_STA_GOT_IP`, and starts the station with `SSID` `myssid`,
 `PASSWORD` `mypassword` and an auth mode threshold of `WIFI_AUTH_WPA2_PSK`. `on_event` calls
 `esp_wifi_connect()` at `WIFI_EVENT_STA_START` and after every `WIFI_EVENT_STA_DISCONNECTED`, and at
-the first `IP_EVENT_STA_GOT_IP` calls `start_server`, which registers `/status` (`HTTP_GET`) and
-`/echo` (`HTTP_POST`) on `HTTPD_DEFAULT_CONFIG()`: port 80, seven sockets, no LRU purge and no TCP
-keep-alive, so the device sends nothing the test did not ask for.
+the first `IP_EVENT_STA_GOT_IP` calls `start_server`, which registers `/status` (`HTTP_GET`),
+`/echo` with `HTTP_POST` and `HTTP_PUT` (both `echo`) and `/echo` with `HTTP_DELETE` (`forget`),
+four of the default eight URI handlers, on `HTTPD_DEFAULT_CONFIG()`: port 80, seven sockets, no LRU
+purge and no TCP keep-alive, so the device sends nothing the test did not ask for.
 
 `respond` counts the request in `served`, sets the status and `application/json`, and when the
-request's `Connection` header is `close` (case-insensitive, read into 16 bytes) sets the same
-header and, after `httpd_resp_sendstr`, calls `httpd_sess_trigger_close`, which closes the socket
-once the handler returns. `echo` refuses a `content_len` over `MAX_BODY` (2048) before reading,
-then reads the body with `httpd_req_recv` until it has `content_len` bytes, retrying on
-`HTTPD_SOCK_ERR_TIMEOUT`, parses it with `cJSON_ParseWithLength` and answers it inside a new object
-printed unformatted. `uptime_ms` is `esp_timer_get_time() / 1000`, which is emulated time in the
-emulator.
+request's `Connection` header is `close` (case-insensitive, read into 16 bytes) sets the same header
+and, after `httpd_resp_sendstr` (`httpd_resp_send` with no body when the JSON is `NULL`), calls
+`httpd_sess_trigger_close`, which closes the socket once the handler returns. It prints the method
+with `http_method_str`. `forget` answers `204 No Content` with no body when
+`httpd_req_get_hdr_value_len(req, "Authorization")` is not 0, and otherwise sets
+`WWW-Authenticate: Bearer`, which RFC 9110 requires of a 401, and answers `401 Unauthorized` with
+`{"error":"unauthorized"}`; it does not read the header's value. `echo` refuses a `content_len` over
+`MAX_BODY` (2048) before reading, then reads the body with `httpd_req_recv` until it has
+`content_len` bytes, retrying on `HTTPD_SOCK_ERR_TIMEOUT`, parses it with `cJSON_ParseWithLength`
+and answers it inside a new object printed unformatted. `uptime_ms` is
+`esp_timer_get_time() / 1000`, which is emulated time in the emulator.
 
 `tests/test_firmware_images.py::test_http_server_is_a_wifi_station_with_esp_http_server` checks
 target `esp32`, the flash files `0x1000` `bootloader/bootloader.bin`, `0x8000`

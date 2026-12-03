@@ -49,7 +49,8 @@ def _fields(lines: list[str]) -> dict[str, str]:
 class _ResponseParser:
     """Consume the TCP receive buffer by offset; never copy or revisit its consumed prefix."""
 
-    def __init__(self) -> None:
+    def __init__(self, method: str) -> None:
+        self._method = method
         self._offset = 0
         self._scan = 0
         self._state = "head"
@@ -99,6 +100,11 @@ class _ResponseParser:
         headers = self._headers
         if "keep-alive" in {v.strip().lower() for v in headers.get("connection", "").split(",")}:
             raise ValueError("keep-alive is unsupported; expected Connection: close")
+        if self._method == "HEAD":
+            # RFC 9112 §6.3 rule 1: the head ends it, whatever its framing headers announce.
+            self._state = "length"
+            self._size = 0
+            return
         length = headers.get("content-length")
         transfer = headers.get("transfer-encoding")
         if length is not None and transfer is not None:
@@ -183,7 +189,7 @@ class HttpExchange:
     ) -> None:
         self.connection, self.method, self.path = connection, method, path
         self._log = log
-        self._parser = _ResponseParser()
+        self._parser = _ResponseParser(method)
         self._result: ClientResponse | None = None
         self._error: ValueError | ConnectionEnded | None = None
         # A wait that times out before the device answered the connection's SYN says so.
@@ -225,10 +231,28 @@ class HttpClient:
     def exchanges(self) -> Sequence[HttpExchange]:
         return History(self._exchanges)
 
+    def request(
+        self,
+        method: str,
+        path: str,
+        body: bytes | str | None = None,
+        *,
+        json: object = None,
+        port: int = 80,
+        headers: dict[str, str] | None = None,
+    ) -> HttpExchange:
+        if not isinstance(method, str) or not _TOKEN.fullmatch(method):
+            raise ValueError(f"http_client.request: invalid method {method!r}")
+        if method == "CONNECT":
+            raise ValueError(
+                "http_client.request: CONNECT opens a tunnel, which the client does not support"
+            )
+        return self._send("request", method, path, body, json, port, headers)
+
     def get(
         self, path: str, *, port: int = 80, headers: dict[str, str] | None = None
     ) -> HttpExchange:
-        return self._request("GET", path, b"", port, headers)
+        return self.request("GET", path, port=port, headers=headers)
 
     def post(
         self,
@@ -239,17 +263,30 @@ class HttpClient:
         port: int = 80,
         headers: dict[str, str] | None = None,
     ) -> HttpExchange:
+        return self._send("post", "POST", path, body, json, port, headers)
+
+    def _send(
+        self,
+        caller: str,
+        method: str,
+        path: str,
+        body: bytes | str | None,
+        json: object,
+        port: int,
+        headers: dict[str, str] | None,
+    ) -> HttpExchange:
+        """Build the body as `caller` (the public method's name, for its messages) takes it."""
         fields = dict(headers or {})
         if json is not None:
             if body is not None:
-                raise ValueError("http_client.post takes body or json, not both")
+                raise ValueError(f"http_client.{caller} takes body or json, not both")
             body = jsonlib.dumps(json, ensure_ascii=False).encode()
             if not any(k.lower() == "content-type" for k in fields):
                 fields["Content-Type"] = "application/json"
         if body is not None and not isinstance(body, (str, bytes)):
-            raise TypeError("http_client.post body must be bytes or str")
+            raise TypeError(f"http_client.{caller} body must be bytes or str")
         data = body.encode() if isinstance(body, str) else body or b""
-        return self._request("POST", path, data, port, fields)
+        return self._request(method, path, data, port, fields)
 
     def _request(
         self, method: str, path: str, body: bytes, port: int, headers: dict[str, str] | None

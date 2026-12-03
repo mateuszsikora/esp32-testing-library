@@ -3321,10 +3321,10 @@ from a handler.
 
 ## The HTTP client opens one plain connection per request
 
-Status: decided (#197)
+Status: decided (#197), methods amended (#376)
 
 `network.http_client` sits beside `network.http` and uses the TCP client to call a device's
-server. GET and POST return an exchange with a response condition; receipt records the result
+server. Each request returns an exchange with a response condition; receipt records the result
 in the existing network transcript and report even when that condition is never polled.
 Responses support Content-Length, EOF framing and chunked transfer because ESP-IDF and Arduino
 servers use them. The request always sends `Connection: close`.
@@ -3333,6 +3333,21 @@ servers use them. The request always sends `Connection: close`.
 keep-alive requests/responses and HTTPS targets are refused. Raw `network.connect` remains
 available for tests of persistent TCP connections. Redirects are left to the test so each
 exchange describes exactly the requested path.
+
+Since #376 `request(method, path, body=None, *, json=None, port=80, headers=None)` sends any
+method that is an RFC 9110 token, as given, with a body or `json` as `post` takes them, and `get`
+and `post` are its shorthands, with their signatures, messages and request bytes unchanged. A
+firmware's REST API takes `PUT`, `DELETE`, `PATCH` and a browser's `OPTIONS` preflight, and a test
+of those had to write the request over `network.connect` and parse the answer itself, outside the
+exchange history and the report. A response to `HEAD` ends at its head, as RFC 9112 §6.3 says,
+whatever its framing headers announce.
+
+**Rejected** for #376: a shorthand per verb (`put`, `delete`, `patch`, `options`), because one
+`request` covers every method and the list would never be complete, while `get` and `post` keep
+the two common cases short; upper-casing the method, because methods are case-sensitive (RFC 9110
+§9.1) and a test may mean a lowercase one; `CONNECT`, refused before a connection is opened,
+because its 2xx answer opens a tunnel that has no framing the parser can end; and `OPTIONS *`,
+which the path rule already refuses, until a firmware's test needs it.
 
 ## A Wi-Fi tap, signal changes and the esp32tl command's Wi-Fi are postponed
 

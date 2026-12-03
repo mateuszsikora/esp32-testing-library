@@ -2266,7 +2266,10 @@ responses complete only after their framed body, and unframed responses complete
 peer FIN. A malformed or truncated response fails its condition instead of returning a partial
 body; transport loss does not count as EOF. Metadata limits exclude their separators even
 when a separator arrives in several packets. Chunked decoding consumes each chunk once, so
-many small chunks do not stall network callbacks through repeated decoding.
+many small chunks do not stall network callbacks through repeated decoding. A final response to
+`HEAD` completes at its head whatever its Content-Length or Transfer-Encoding say, with an empty
+body and its headers kept. `http_client.request` sends its method as given, and refuses a method
+that is not a token, and `CONNECT`, before it opens a connection.
 `tests/test_net_http_client.py` enforces this.
 
 
