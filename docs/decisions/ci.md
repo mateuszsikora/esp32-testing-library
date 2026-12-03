@@ -133,7 +133,7 @@ the same question with an action the job already uses, while `gh cache list` wou
 
 ## A build job looks its key up once more 30 seconds after a miss
 
-Status: decided (3 December 2026)
+Status: decided (#384)
 
 A first miss is looked up once more after 30 seconds, and only the second miss fails the job
 (`.github/actions/check-cache-kept/action.yml`). This refines [the check
