@@ -328,3 +328,122 @@ def test_a_response_to_head_ends_at_its_head(client: ClientFixture, head: bytes)
     if b"1234" in head:
         assert response.headers["content-length"] == "1234"
     assert "http client: device:80/1 HEAD /firmware.bin → 200" in "\n".join(network.report())
+
+
+LENGTH = b'HTTP/1.1 429 Too Many Requests\r\nContent-Length: 18\r\n\r\n{"error":"locked"}'
+CHUNKED = (
+    b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"
+    b"5\r\nhello\r\n6\r\n world\r\n0\r\nX-T: v\r\n\r\n"
+)
+CONTINUE = b"HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"
+STATUS = "'HTTP/1.1 429 Too Many Requests'"
+HEAD, BODY = "head", "body"
+
+
+# Every cut at which the parser's progress changes: in the status line, at its CRLF, before the
+# blank line, at the start, middle and end of a body, of a chunk's size line, data and CRLF, and of
+# the trailers.
+@pytest.mark.parametrize(
+    ("wire", "cut", "part", "progress"),
+    [
+        (LENGTH, 0, HEAD, "no response bytes"),
+        (LENGTH, 1, HEAD, "1 byte of the head, no blank line yet"),
+        (LENGTH, 30, HEAD, "30 bytes of the head, no blank line yet"),
+        (LENGTH, 31, HEAD, "31 bytes of the head, no blank line yet"),
+        (LENGTH, 32, HEAD, f"32 bytes of the head, status line {STATUS}, no blank line yet"),
+        (LENGTH, 53, HEAD, f"53 bytes of the head, status line {STATUS}, no blank line yet"),
+        (LENGTH, 54, BODY, "429 with Content-Length 18, 0 body bytes"),
+        (LENGTH, 55, BODY, "429 with Content-Length 18, 1 body byte"),
+        (LENGTH, 71, BODY, "429 with Content-Length 18, 17 body bytes"),
+        (CHUNKED, 47, BODY, "200 chunked, 0 chunks, 0 body bytes so far"),
+        (CHUNKED, 49, BODY, "200 chunked, 0 chunks, 0 body bytes so far"),
+        (CHUNKED, 50, BODY, "200 chunked, 0 chunks, 0 body bytes so far"),
+        (CHUNKED, 51, BODY, "200 chunked, 0 chunks, 1 body byte so far"),
+        (CHUNKED, 55, BODY, "200 chunked, 0 chunks, 5 body bytes so far"),
+        (CHUNKED, 56, BODY, "200 chunked, 0 chunks, 5 body bytes so far"),
+        (CHUNKED, 57, BODY, "200 chunked, 1 chunk, 5 body bytes so far"),
+        (CHUNKED, 68, BODY, "200 chunked, 2 chunks, 11 body bytes so far"),
+        (CHUNKED, 70, BODY, "200 chunked, 2 chunks, 11 body bytes so far"),
+        (CHUNKED, 71, BODY, "200 chunked, 2 chunks, 11 body bytes, trailers incomplete"),
+        (CHUNKED, 79, BODY, "200 chunked, 2 chunks, 11 body bytes, trailers incomplete"),
+        (
+            CONTINUE,
+            25,
+            HEAD,
+            "after 1 informational response, 0 bytes of the head, no blank line yet",
+        ),
+        (
+            CONTINUE,
+            42,
+            HEAD,
+            "after 1 informational response, 17 bytes of the head, status line"
+            " 'HTTP/1.1 200 OK', no blank line yet",
+        ),
+    ],
+)
+@pytest.mark.parametrize("end", ["reset", "fin"])
+def test_an_early_end_names_how_far_the_response_got(
+    client: ClientFixture, wire: bytes, cut: int, part: str, progress: str, end: str
+) -> None:
+    http, connection, _, network = client
+    exchange = http.get("/")
+    connection.on_data(wire[:cut])
+    assert exchange.response() is None
+    if end == "reset":
+        connection.on_end("reset")
+        expected = (
+            f"HTTP GET /: {connection.name}: reset before HTTP response completed: {progress}"
+        )
+        error: type[Exception] = ConnectionEnded
+    else:
+        connection.on_close()
+        expected = f"HTTP GET /: connection closed before the response {part} completed: {progress}"
+        error = ValueError
+    with pytest.raises(error) as raised:
+        exchange.response()
+    assert type(raised.value) is error and str(raised.value) == expected
+    assert f"http client: device:80/1 {expected}" in "\n".join(network.report())
+
+
+def test_an_unframed_body_cut_by_a_reset_names_its_length(client: ClientFixture) -> None:
+    # A FIN ends such a body, so only a reset, a loss or a timeout cuts it short.
+    http, connection, _, _ = client
+    exchange = http.get("/")
+    connection.on_data(b"HTTP/1.1 200 OK\r\n\r\npartial")
+    connection.on_end("reset")
+    with pytest.raises(ConnectionEnded, match=r": 200 with no Content-Length, 7 body bytes$"):
+        exchange.response()
+
+
+@pytest.mark.parametrize("kind", ["refused", "lost"])
+def test_an_end_before_any_byte_says_so(client: ClientFixture, kind: str) -> None:
+    http, connection, _, _ = client
+    exchange = http.get("/")
+    connection.on_end(kind)
+    with pytest.raises(ConnectionEnded) as error:
+        exchange.response()
+    assert str(error.value).endswith(f": {kind} before HTTP response completed: no response bytes")
+
+
+def test_a_long_status_line_is_quoted_to_80_characters(client: ClientFixture) -> None:
+    http, connection, _, _ = client
+    exchange = http.get("/")
+    status = "HTTP/1.1 200 " + "x" * 100
+    connection.on_data(status.encode() + b"\r\n")
+    connection.on_end("reset")
+    with pytest.raises(ConnectionEnded) as error:
+        exchange.response()
+    assert str(error.value).endswith(
+        f": 115 bytes of the head, status line {status[:80]!r}, no blank line yet"
+    )
+
+
+def test_a_complete_response_followed_by_a_reset_still_completes(client: ClientFixture) -> None:
+    http, connection, _, _ = client
+    exchange = http.get("/")
+    connection.on_data(LENGTH)
+    connection.on_end("reset")
+    response = exchange.response()
+    assert (
+        response is not None and response.status == 429 and response.json() == {"error": "locked"}
+    )

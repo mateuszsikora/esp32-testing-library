@@ -6053,3 +6053,27 @@ need each chip's RTC register map in the runner, and no test has needed it yet.
 
 **Postponed:** a kind for the second stage, causes 7 and 8. No test has needed a hang inside the
 panic handler yet; the protocol already carries the cause, so it is a row in the kind table.
+
+## An HTTP response cut short names how far it got, and is never returned
+
+Status: decided (#377)
+
+When the connection of an `http_client` exchange ends before its response is complete, the
+`ConnectionEnded` of a refusal, reset, loss, close or timeout and the `ValueError` of a FIN keep the
+start they had (`<connection>: <state> before HTTP response completed`, `connection closed before
+the response <head|body> completed`) and add, after a colon, what the parser had: no bytes, how many
+bytes of the head and its status line once that line's CRLF has arrived, the status and the
+`Content-Length` with the body bytes, or the chunks and the body bytes of a chunked body. A firmware
+that closes with request bytes still unread in its socket makes lwIP send a RST and drop the rest of
+its response; the test author then learns from the error that a `429` was on its way, without
+decoding the TCP transcript. The bytes themselves stay in `exchange.connection.received`.
+
+**Rejected:** accepting a response that lacks its blank line or part of its body. What arrived is
+not what the firmware meant to send, and a test that passed on it would pass on a firmware whose
+client on hardware sees an error.
+
+**Rejected:** completing the response from `Content-Length`, or with the header fields and body
+the device would have sent. esp32tl would make up bytes the device never sent.
+
+**Rejected:** hiding the RST, by answering the device's close as if it had been a FIN. The RST is
+what the firmware's lwIP sends, and a test that never saw it would not catch the firmware's close.

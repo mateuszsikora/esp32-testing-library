@@ -2196,25 +2196,84 @@ The response has integer `status`, `headers` with lowercase keys (repeated value
 `, `), bytes `body`, UTF-8 `text` with replacement, and `json()`. `exchange.connection` exposes
 the underlying TCP connection. `network.http_client.exchanges` retains requests in call order.
 
-Each request opens its own connection and sends `Connection: close`. Content-Length,
-read-to-close and chunked response bodies are supported; chunk extensions and trailers are
-accepted, but trailers are not added to response headers. Up to 16 informational responses are
-skipped; 204, 304 and a response to `HEAD` have no body. Explicit keep-alive responses and protocol
-switching are refused.
-There is no TLS, connection reuse or redirect following. Malformed or truncated responses raise
-`ValueError` from the condition with the reason; refused, reset, lost or timed-out connections raise
-`ConnectionEnded`, as `HTTP GET /status: TCP 10.64.0.1:49152 → 10.64.0.2:80: timed out before
-HTTP response completed`. A wait on `exchange.response` that times out before the device answered
-the connection's SYN says so, as the [TCP conditions](#open-a-tcp-connection-to-the-device) do:
-`HTTP GET /status response did not happen within 0.5 s: the SYN at 1.032 s has had no answer in
-0.5 s (no SYN-ACK, no RST); waited from …`. Heads, chunk size lines and trailers are limited to 64 KiB excluding their terminating
-separators, decoded bodies to 1 MiB. Limits are independent of TCP packet boundaries.
+Each request opens its own connection and sends `Connection: close`. Content-Length, read-to-close
+and chunked response bodies are supported; chunk extensions and trailers are accepted, but trailers
+are not added to response headers. Up to 16 informational responses are skipped; 204, 304 and a response to
+`HEAD` have no body. Explicit keep-alive responses and protocol switching are refused. There is no TLS, connection
+reuse or redirect following. Malformed or truncated responses raise `ValueError` from the condition
+with the reason; refused, reset, lost or timed-out connections raise `ConnectionEnded`, as `HTTP GET
+/status: TCP 10.64.0.1:49152 → 10.64.0.2:80: timed out before HTTP response completed: no response
+bytes`. Both errors end with [how far the response got](#a-response-the-device-cuts-off). A wait on
+`exchange.response` that times out before the device answered the connection's SYN says so, as the
+[TCP conditions](#open-a-tcp-connection-to-the-device) do: `HTTP GET /status response did not happen
+within 0.5 s: the SYN at 1.032 s has had no answer in 0.5 s (no SYN-ACK, no RST); waited from …`.
+Heads, chunk size lines and trailers are limited to 64 KiB excluding their terminating separators,
+decoded bodies to 1 MiB. Limits are independent of TCP packet boundaries.
 
 The transcript and report's network section include request and result events such as
 `http client: device:80/1 GET /status requested` and
 `http client: device:80/1 GET /status → 200`, with the method as sent (`PUT /echo requested`),
 plus the TCP stream bytes and failures. Results are recorded on receipt even when the test never
 polls the condition.
+
+### A response the device cuts off
+
+When the connection ends before the response is complete, the error says how far the response got,
+after the reason: a FIN raises `ValueError` starting `connection closed before the response head
+completed` or `… body completed`; a refusal, a reset, a loss, a close or a timeout raises
+`ConnectionEnded` starting `<connection>: <state> before HTTP response completed`. The end is one
+of:
+
+| What had arrived | The end of the message |
+|---|---|
+| Nothing | `no response bytes` |
+| Part of the head | `84 bytes of the head, status line 'HTTP/1.1 429 Too Many Requests', no blank line yet`; the status line only once its CRLF has arrived, quoted to its first 80 characters; `after 1 informational response, ` in front when a `100 Continue` came first |
+| Part of a body with a `Content-Length` | `429 with Content-Length 18, 5 body bytes` |
+| Part of a body with neither (a FIN ends it; a reset, a loss or a timeout cuts it short) | `200 with no Content-Length, 7 body bytes` |
+| Part of a chunked body | `200 chunked, 2 chunks, 11 body bytes so far`, the complete chunks and the body bytes with the chunk in progress; `200 chunked, 2 chunks, 11 body bytes, trailers incomplete` after the last chunk |
+
+The partial response is never returned: `exchange.connection.received` holds the device's bytes as
+they arrived, and esp32tl does not complete them from `Content-Length` or accept a head without its
+blank line.
+
+The usual cause of a reset in the middle of a response is the firmware's own close. A handler of
+ESP-IDF's `esp_http_server` that answers before reading the request's body and then returns anything
+but `ESP_OK` has the server close the socket without `httpd_req_delete`, which would have read and
+discarded the rest of the body. lwIP's close, with request bytes the server has not taken from the
+socket, sends a RST and drops what is still queued to send (`tcp_close_shutdown` in
+`src/core/tcp.c`: "Not all data received by application, send RST to tell the remote side about
+this"). The server, not the handler, decides which bytes those are: it reads the request's head from
+the socket in blocks of 128 bytes (`PARSER_BLOCK_SIZE`) and keeps what a block took past the blank
+line for the handler. A request whose body ended within the block that ended its head (with a head
+under 128 bytes, a request of 128 bytes or fewer sent in one piece, as `http_client` sends it) has
+nothing left in lwIP: its close is a FIN after the whole response, even with the body unread by the
+handler. A request with bytes past that block leaves them in lwIP, and gets the RST.
+`httpd_resp_send` writes the status line, `Content-Type` and `Content-Length` in its first send and
+every other header field in sends of their own, which wait behind the first until the test
+acknowledges it, so the test gets the first send and then the RST. `firmware/http_server`'s `POST
+/refuse` does this, and `tests/test_http_server.py`, whose request is 336 bytes with a 219-byte
+body, sees:
+
+```text
+HTTP POST /refuse: TCP 10.64.0.1:49152 → 10.64.0.2:80: reset before HTTP response completed: 84
+bytes of the head, status line 'HTTP/1.1 429 Too Many Requests', no blank line yet
+```
+
+(one line), with `connection.received` ending in `Content-Length: 18\r\n` and the event `net: TCP
+10.64.0.1:49152 → 10.64.0.2:80 reset by the device` in the transcript. The same request with no
+body, or with an 8-byte body in a 123-byte request, leaves nothing in lwIP, and gets the whole 429.
+On a real chip the same code runs, and the
+handler closes long before the test's acknowledgement can arrive, so the same cut is expected
+there; this has not been measured.
+
+The firmware keeps the whole response in two ways. It can read the body, bounded, before it
+answers. Or it can answer, call `httpd_sess_trigger_close` and return `ESP_OK`, as `POST /echo`
+of `firmware/http_server` does for a body over 2048 bytes: `httpd_req_delete` then reads and
+discards the rest of the body, at most `Content-Length` bytes, before the socket closes with a FIN
+after the whole response. A body that stops arriving for longer than the server's
+`recv_wait_timeout` ends that read early; the socket then closes with nothing unread in lwIP, so
+with a FIN after the whole response, and body bytes that arrive after the close get a RST. This
+last case is read from the sources, not measured.
 
 ## Joining the device's own access point
 

@@ -1,11 +1,12 @@
 /* A Wi-Fi station that serves HTTP on port 80 with ESP-IDF's esp_http_server, for a test that
  * opens the connection: `GET /status` answers JSON with the requests served and the uptime,
- * `POST /echo` and `PUT /echo` parse a JSON body and answer it back, and `DELETE /echo` answers
+ * `POST /echo` and `PUT /echo` parse a JSON body and answer it back, `DELETE /echo` answers
  * `204 No Content` with no body, or `401 Unauthorized` with a JSON body when the request has no
- * `Authorization` header. It joins `myssid` with `mypassword`, the defaults of ESP-IDF's
- * examples, over WPA2, joins again whenever it loses the access point, and starts the server
- * once, at its first address. A request that asks for `Connection: close` gets it: the server
- * closes the connection after the response. */
+ * `Authorization` header, and `POST /refuse` answers 429 without reading the body and returns
+ * ESP_FAIL, as a handler that refuses a request during a lockout does. It joins `myssid` with
+ * `mypassword`, the defaults of ESP-IDF's examples, over WPA2, joins again whenever it loses the
+ * access point, and starts the server once, at its first address. A request that asks for
+ * `Connection: close` gets it: the server closes the connection after the response. */
 #include <stdio.h>
 #include <string.h>
 #include <strings.h>
@@ -81,6 +82,26 @@ static esp_err_t forget(httpd_req_t *req) {
     return respond(req, "204 No Content", NULL);
 }
 
+/* Refuses the request before reading its body, and returns ESP_FAIL: esp_http_server then closes
+ * the socket without httpd_req_delete, which would have read and discarded the rest of the body.
+ * The server reads the request's head in blocks of 128 bytes (PARSER_BLOCK_SIZE), so what lwIP
+ * still holds is what the request has past its first 128 bytes, or past the block that ended its
+ * head. When that is not nothing, lwIP's close sends a RST and drops the part of the response
+ * still queued: the client gets the first send, the status line and the first header fields, and
+ * the RST. A request without a body, or short enough that its body came in the same block as its
+ * head, has nothing left in lwIP, and the close is a FIN after the whole response. */
+static esp_err_t refuse(httpd_req_t *req) {
+    served++;
+    httpd_resp_set_status(req, "429 Too Many Requests");
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_set_hdr(req, "Retry-After", "30");
+    httpd_resp_set_hdr(req, "Connection", "close");
+    httpd_resp_sendstr(req, "{\"error\":\"locked\"}");
+    printf("http_server: POST %s -> 429, %d body bytes, none read by the handler\n", req->uri,
+           (int)req->content_len);
+    return ESP_FAIL;
+}
+
 static void start_server(void) {
     httpd_config_t config = HTTPD_DEFAULT_CONFIG();
     ESP_ERROR_CHECK(httpd_start(&server, &config));
@@ -88,10 +109,12 @@ static void start_server(void) {
     httpd_uri_t post = {.uri = "/echo", .method = HTTP_POST, .handler = echo};
     httpd_uri_t put = {.uri = "/echo", .method = HTTP_PUT, .handler = echo};
     httpd_uri_t delete = {.uri = "/echo", .method = HTTP_DELETE, .handler = forget};
+    httpd_uri_t locked = {.uri = "/refuse", .method = HTTP_POST, .handler = refuse};
     ESP_ERROR_CHECK(httpd_register_uri_handler(server, &get));
     ESP_ERROR_CHECK(httpd_register_uri_handler(server, &post));
     ESP_ERROR_CHECK(httpd_register_uri_handler(server, &put));
     ESP_ERROR_CHECK(httpd_register_uri_handler(server, &delete));
+    ESP_ERROR_CHECK(httpd_register_uri_handler(server, &locked));
     printf("http_server: listening on port %d\n", config.server_port);
 }
 
