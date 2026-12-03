@@ -2198,12 +2198,13 @@ the underlying TCP connection. `network.http_client.exchanges` retains requests 
 
 Each request opens its own connection and sends `Connection: close`. Content-Length, read-to-close
 and chunked response bodies are supported; chunk extensions and trailers are accepted, but trailers
-are not added to response headers. Up to 16 informational responses are skipped; 204, 304 and a response to
-`HEAD` have no body. Explicit keep-alive responses and protocol switching are refused. There is no TLS, connection
-reuse or redirect following. Malformed or truncated responses raise `ValueError` from the condition
-with the reason; refused, reset, lost or timed-out connections raise `ConnectionEnded`, as `HTTP GET
-/status: TCP 10.64.0.1:49152 → 10.64.0.2:80: timed out before HTTP response completed: no response
-bytes`. Both errors end with [how far the response got](#a-response-the-device-cuts-off). A wait on
+are not added to response headers. Up to 16 informational responses are skipped; 204, 304 and a
+response to `HEAD` have no body. Explicit keep-alive responses and protocol switching are refused.
+There is no TLS, connection reuse or redirect following. A malformed response raises `ValueError`
+from the condition with the reason only. A response cut short by a FIN raises `ValueError` too, and
+refused, reset, lost or timed-out connections raise `ConnectionEnded`, as `HTTP GET /status: TCP
+10.64.0.1:49152 → 10.64.0.2:80: timed out before HTTP response completed: no response bytes`; these
+two end with [how far the response got](#a-response-the-device-cuts-off). A wait on
 `exchange.response` that times out before the device answered the connection's SYN says so, as the
 [TCP conditions](#open-a-tcp-connection-to-the-device) do: `HTTP GET /status response did not happen
 within 0.5 s: the SYN at 1.032 s has had no answer in 0.5 s (no SYN-ACK, no RST); waited from …`.

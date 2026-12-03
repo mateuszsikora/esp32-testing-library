@@ -921,7 +921,7 @@ prints `http_server: listening on port 80`; a later address does not start it ag
 | `PUT /echo` | as `POST /echo` |
 | `DELETE /echo` with an `Authorization` header | `204 No Content`, no body |
 | `DELETE /echo` without an `Authorization` header | `401 Unauthorized`, `WWW-Authenticate: Bearer`, `{"error":"unauthorized"}` |
-| `POST /refuse` | `429 Too Many Requests`, `Retry-After: 30`, `Connection: close`, `{"error":"locked"}`, without reading the body; a request over 128 bytes, sent in one piece as `http_client` sends it, gets a reset after the response's first segment |
+| `POST /refuse` | `429 Too Many Requests`, `Retry-After: 30`, `Connection: close`, `{"error":"locked"}`, without reading the body; a request with bytes past the 128-byte block that completes its head, sent in one piece as `http_client` sends it, gets a reset after the response's first segment |
 
 Every response is `application/json`, the 204 too (with `Content-Length: 0`). The connection stays
 open for the next request, unless the request has `Connection: close`: then the response carries it
@@ -929,18 +929,18 @@ too, and the server closes the connection after it. Each response prints
 `http_server: <method> <uri> -> <status>`, as `http_server: GET /status -> 200` or
 `http_server: DELETE /echo -> 204`. Any other path gets `esp_http_server`'s own `404`.
 
-`POST /refuse` stands for a handler that refuses a request, during a lockout say, before reading
-its body and returns `ESP_FAIL`. It prints `http_server: POST /refuse -> 429, <n> body bytes, none
-read by the handler`, `<n>` the request's `Content-Length`, then ESP-IDF's `W (…) httpd_uri:
-httpd_uri: uri handler execution failed`. The server then closes the socket without draining the
-body. It has read the request's head in blocks of 128 bytes, so when the request is longer than
-that block, request bytes are still in lwIP, and lwIP's close sends a RST and drops the rest of the
-response: the test gets the status line, `Content-Type` and `Content-Length`, then the RST.
-`tests/test_http_server.py` sends a 336-byte request with a 219-byte body for that. With no body,
-or with a body short enough to come in the block that ended the head (an 8-byte body in a 123-byte
-request in the test), the whole 429 arrives. [A response the device cuts
-off](network-user.md#a-response-the-device-cuts-off) says why and what a firmware can do instead;
-`POST /echo`'s 413 is the other way, and arrives whole.
+`POST /refuse` stands for a handler that refuses a request, during a lockout say, before reading its
+body and returns `ESP_FAIL`. It prints `http_server: POST /refuse -> 429, <n> body bytes, none read
+by the handler`, `<n>` the request's `Content-Length`, then ESP-IDF's `W (…) httpd_uri: httpd_uri:
+uri handler execution failed`. The server then closes the socket without draining the body. It has
+read the request's head in blocks of 128 bytes, so when the request has bytes past the block that
+completes its head, those bytes are still in lwIP, and lwIP's close sends a RST and drops the rest
+of the response: the test gets the status line, `Content-Type` and `Content-Length`, then the RST.
+`tests/test_http_server.py` sends a 336-byte request with a 219-byte body for that. With no body
+(however many blocks its head takes), or with a body short enough to come in the block that
+completes the head (an 8-byte body in a 123-byte request in the test), the whole 429 arrives. [A
+response the device cuts off](network-user.md#a-response-the-device-cuts-off) says why and what a
+firmware can do instead; `POST /echo`'s 413 is the other way, and arrives whole.
 
 `tests/test_http_server.py` runs it with the `wifi` fixture and is its client
 ([network](network-user.md#open-a-tcp-connection-to-the-device)): a `GET` closed on request, two
