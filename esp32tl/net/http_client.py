@@ -46,6 +46,10 @@ def _fields(lines: list[str]) -> dict[str, str]:
     return fields
 
 
+def _count(n: int, what: str) -> str:
+    return f"{n} {what}" if n == 1 else f"{n} {what}s"
+
+
 class _ResponseParser:
     """Consume the TCP receive buffer by offset; never copy or revisit its consumed prefix."""
 
@@ -59,6 +63,7 @@ class _ResponseParser:
         self._headers: dict[str, str] = {}
         self._size = 0
         self._body = bytearray()
+        self._chunks = 0
 
     def _advance(self, offset: int, state: str) -> None:
         self._offset = self._scan = offset
@@ -166,6 +171,7 @@ class _ResponseParser:
                 if data[end : end + 2] != b"\r\n":
                     raise ValueError("chunk data is missing its terminating CRLF")
                 self._body.extend(data[self._offset : end])
+                self._chunks += 1
                 self._advance(end + 2, "chunk size")
             else:  # trailers, including the empty trailer section
                 if data[self._offset : self._offset + 2] == b"\r\n":
@@ -177,8 +183,37 @@ class _ResponseParser:
                 return self._response(bytes(self._body))
         if closed:
             part = "head" if self._state == "head" else "body"
-            raise ValueError(f"connection closed before the response {part} completed")
+            raise ValueError(
+                f"connection closed before the response {part} completed: {self.progress(data)}"
+            )
         return None
+
+    def progress(self, data: bytearray) -> str:
+        """How far an incomplete response got, for the error of a connection that ended first."""
+        if not data:
+            return "no response bytes"
+        pending = len(data) - self._offset
+        if self._state == "head":
+            # After a 100 Continue, the head that counts is the one that follows it.
+            skipped = self._informational
+            text = f"after {_count(skipped, 'informational response')}, " if skipped else ""
+            text += f"{_count(pending, 'byte')} of the head"
+            line = data.find(b"\r\n", self._offset)
+            if line >= 0:
+                status = data[self._offset : line].decode("latin-1")
+                text += f", status line {status[:80]!r}"
+            return text + ", no blank line yet"
+        if self._state == "length":
+            return (
+                f"{self._status} with Content-Length {self._size}, {_count(pending, 'body byte')}"
+            )
+        if self._state == "close":
+            return f"{self._status} with no Content-Length, {_count(pending, 'body byte')}"
+        chunked = f"{self._status} chunked, {_count(self._chunks, 'chunk')}"
+        if self._state == "trailers":
+            return f"{chunked}, {_count(len(self._body), 'body byte')}, trailers incomplete"
+        partial = min(pending, self._size) if self._state == "chunk data" else 0
+        return f"{chunked}, {_count(len(self._body) + partial, 'body byte')} so far"
 
 
 class HttpExchange:
@@ -210,7 +245,10 @@ class HttpExchange:
                 )
                 c.close()
             elif c.state in ("refused", "reset", "lost", "closed", "timed out"):
-                raise ConnectionEnded(f"{c.name}: {c.state} before HTTP response completed")
+                raise ConnectionEnded(
+                    f"{c.name}: {c.state} before HTTP response completed:"
+                    f" {self._parser.progress(c._received)}"
+                )
         except (ValueError, ConnectionEnded) as error:
             self._error = type(error)(f"HTTP {self.method} {self.path}: {error}")
             self._log(f"http client: {c.identity} {self._error}")

@@ -79,7 +79,9 @@ def test_a_server_that_listens_after_its_address_is_waited_for_with_accepting(
     board.power_on()
     board.wait_until(lease, within=seconds(30))
     get = network.http_client.get("/status")
-    with pytest.raises(ConnectionEnded, match=r": refused before HTTP response completed$"):
+    with pytest.raises(
+        ConnectionEnded, match=r": refused before HTTP response completed: no response bytes$"
+    ):
         board.wait_until(get.response, within=seconds(3))
     assert len(get.connection.syns) == 2
     connection = board.wait_until(network.accepting(80), within=seconds(3))

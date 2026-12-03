@@ -772,15 +772,19 @@ Wi-Fi options in `config/sdkconfig.json`. `tests/test_http_request.py` and
 
 `firmware/http_server/main/main.c`, one file; `main/CMakeLists.txt` asks for `esp_wifi`,
 `esp_netif`, `esp_event`, `esp_timer`, `nvs_flash`, `esp_http_server` and `json` (cJSON), and the
-project has no `sdkconfig.defaults`. `app_main` initialises NVS (erasing it when it has no free
-pages or a new version), the default event loop and the Wi-Fi station netif, registers `on_event`
-for every `WIFI_EVENT` and for `IP_EVENT_STA_GOT_IP`, and starts the station with `SSID` `myssid`,
-`PASSWORD` `mypassword` and an auth mode threshold of `WIFI_AUTH_WPA2_PSK`. `on_event` calls
-`esp_wifi_connect()` at `WIFI_EVENT_STA_START` and after every `WIFI_EVENT_STA_DISCONNECTED`, and at
-the first `IP_EVENT_STA_GOT_IP` calls `start_server`, which registers `/status` (`HTTP_GET`),
-`/echo` with `HTTP_POST` and `HTTP_PUT` (both `echo`) and `/echo` with `HTTP_DELETE` (`forget`),
-four of the default eight URI handlers, on `HTTPD_DEFAULT_CONFIG()`: port 80, seven sockets, no LRU
-purge and no TCP keep-alive, so the device sends nothing the test did not ask for.
+project has no `sdkconfig.defaults`. Its `CMakeLists.txt` sets `PROJECT_VER` to `1`, so the boot
+prints `App version:      1` whatever the checkout: from `git describe`, the version would be a
+commit hash in CI and `1` in a worktree whose `.git` the container cannot read, and its length moves
+the times `tests/test_http_server.py` quotes by a millisecond. `app_main` initialises NVS (erasing
+it when it has no free pages or a new version), the default event loop and the Wi-Fi station netif,
+registers `on_event` for every `WIFI_EVENT` and for `IP_EVENT_STA_GOT_IP`, and starts the station
+with `SSID` `myssid`, `PASSWORD` `mypassword` and an auth mode threshold of `WIFI_AUTH_WPA2_PSK`.
+`on_event` calls `esp_wifi_connect()` at `WIFI_EVENT_STA_START` and after every
+`WIFI_EVENT_STA_DISCONNECTED`, and at the first `IP_EVENT_STA_GOT_IP` calls `start_server`, which
+registers `/status` (`HTTP_GET`), `/echo` with `HTTP_POST` and `HTTP_PUT` (both `echo`), `/echo`
+with `HTTP_DELETE` (`forget`) and `/refuse` with `HTTP_POST` (`refuse`), five of the default eight
+URI handlers, on `HTTPD_DEFAULT_CONFIG()`: port 80, seven sockets, no LRU purge and no TCP
+keep-alive, so the device sends nothing the test did not ask for.
 
 `respond` counts the request in `served`, sets the status and `application/json`, and when the
 request's `Connection` header is `close` (case-insensitive, read into 16 bytes) sets the same header
@@ -794,6 +798,22 @@ with `http_method_str`. `forget` answers `204 No Content` with no body when
 `content_len` bytes, retrying on `HTTPD_SOCK_ERR_TIMEOUT`, parses it with `cJSON_ParseWithLength`
 and answers it inside a new object printed unformatted. `uptime_ms` is
 `esp_timer_get_time() / 1000`, which is emulated time in the emulator.
+
+`refuse` does not go through `respond`: it counts the request, sets `429 Too Many Requests`,
+`application/json`, `Retry-After: 30` and `Connection: close`, sends `{"error":"locked"}` with
+`httpd_resp_sendstr` without reading the body, prints the body's `content_len` as the bytes the
+handler did not read and returns `ESP_FAIL`. ESP-IDF v5.3.6 then closes the session without
+`httpd_req_delete` (`httpd_uri.c`, `httpd_sess.c`), so the body is never drained. The server has
+taken the head from the socket in `read_block`s of `PARSER_BLOCK_SIZE` (128) bytes
+(`esp_httpd_priv.h`, `httpd_parse.c`), keeping what a block took past the blank line in
+`pending_data`; lwIP's window opens by what the socket copied, so only the request's bytes past
+those blocks count as unread. When there are some, lwIP's `tcp_close_shutdown` (`tcp.c`), with
+`rcv_wnd` short of its maximum, sends a RST and purges the queued sends; when there are none (a
+request of 128 bytes or fewer sent in one piece, as
+`test_a_refusal_with_nothing_left_unread_arrives_whole`'s 123-byte one), the close is a FIN after
+the whole response. `httpd_resp_send` sent the status line, `Content-Type` and `Content-Length`
+first and the other header fields in sends of their own, which Nagle holds behind the unacknowledged
+first: those 84 bytes are what the test receives.
 
 `tests/test_firmware_images.py::test_http_server_is_a_wifi_station_with_esp_http_server` checks
 target `esp32`, the flash files `0x1000` `bootloader/bootloader.bin`, `0x8000`

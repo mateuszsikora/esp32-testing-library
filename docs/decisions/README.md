@@ -385,6 +385,7 @@ guide](../guides/documentation.md#decisions-docsdecisionsdomainmd) says how to a
 | [A card image maps names to blocks, and the card reports no file events](harness.md#a-card-image-maps-names-to-blocks-and-the-card-reports-no-file-events) | `harness.md` | decided (#337) |
 | [A refused PPP negotiation ends the call as a mode change of its own](harness.md#a-refused-ppp-negotiation-ends-the-call-as-a-mode-change-of-its-own) | `harness.md` | decided (#345) |
 | [A test resets the chip warm by naming the event, not the cause](harness.md#a-test-resets-the-chip-warm-by-naming-the-event-not-the-cause) | `harness.md` | decided (#358) |
+| [An HTTP response cut short names how far it got, and is never returned](harness.md#an-http-response-cut-short-names-how-far-it-got-and-is-never-returned) | `harness.md` | decided (#377) |
 
 ## The runner crate and esp32sim
 

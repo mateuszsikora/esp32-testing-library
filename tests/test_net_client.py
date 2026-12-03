@@ -790,7 +790,7 @@ def test_a_http_response_waited_for_before_the_syn_is_answered_says_so(device: D
         exchange.response()
     assert str(error.value) == (
         "HTTP GET /status: TCP 10.64.0.1:49152 → 10.64.0.2:80: timed out before HTTP response"
-        " completed"
+        " completed: no response bytes"
     )
 
 

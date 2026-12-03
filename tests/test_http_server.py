@@ -279,3 +279,59 @@ def test_a_syn_to_a_port_nobody_listens_on_is_refused_once_the_device_has_its_ad
     refused = board.wait_until(connection.refused, within=seconds(3))
     # Dropped before the address, as on port 80; a RST once the device has it.
     assert len(connection.syns) == 2 and refused > connection.syns[1]
+
+
+REFUSAL = (
+    b"HTTP/1.1 429 Too Many Requests\r\nContent-Type: application/json\r\nContent-Length: 18\r\n"
+    b"Retry-After: 30\r\nConnection: close\r\n\r\n"
+    b'{"error":"locked"}'
+)
+
+
+def test_a_response_cut_off_by_the_devices_reset_names_how_far_it_got(
+    board: Esp32Sim, wifi: Wifi, console: Console
+) -> None:
+    # POST /refuse answers 429 without reading the body and returns ESP_FAIL: esp_http_server
+    # closes the socket with request bytes still in lwIP, and lwIP's close sends a RST and drops
+    # the part of the response still queued behind the first send. The server reads the head in
+    # 128-byte blocks, so the request goes far past 128 bytes: 336 of them, a 219-byte body.
+    # What docs/features/network-user.md quotes.
+    network = listening(board, wifi, console)
+    post = network.http_client.post("/refuse", json={"pin": "9999", "note": "x" * 192})
+    with pytest.raises(ConnectionEnded) as error:
+        board.wait_until(post.response, within=seconds(5))
+    received = post.connection.received
+    # The first send of httpd_resp_send: the status line, Content-Type and Content-Length.
+    assert received == (
+        b"HTTP/1.1 429 Too Many Requests\r\nContent-Type: application/json\r\n"
+        b"Content-Length: 18\r\n"
+    )
+    assert REFUSAL.startswith(received) and len(received) < len(REFUSAL)
+    assert str(error.value) == (
+        "HTTP POST /refuse: TCP 10.64.0.1:49152 → 10.64.0.2:80: reset before HTTP response"
+        " completed: 84 bytes of the head, status line 'HTTP/1.1 429 Too Many Requests', no blank"
+        " line yet"
+    )
+    assert post.connection.state == "reset"
+    assert "net: TCP 10.64.0.1:49152 → 10.64.0.2:80 reset by the device" in [
+        e.get("event") for e in network.events
+    ]
+    assert console.lines(
+        r"^http_server: POST /refuse -> 429, 219 body bytes, none read by the handler$"
+    )
+
+
+def test_a_refusal_with_nothing_left_unread_arrives_whole(
+    board: Esp32Sim, wifi: Wifi, console: Console
+) -> None:
+    network = listening(board, wifi, console)
+    # No body; and a body of 8 bytes in a 123-byte request, which the server's first 128-byte
+    # read of the head takes whole. Each on a connection of its own.
+    for body, length in [(None, 0), ({"p": 1}, 8)]:
+        post = network.http_client.post("/refuse", json=body)
+        response = board.wait_until(post.response, within=seconds(5))
+        assert post.connection.received == REFUSAL
+        assert response.status == 429 and response.headers["retry-after"] == "30"
+        assert response.json() == {"error": "locked"}
+        assert console.lines(rf"^http_server: POST /refuse -> 429, {length} body bytes, none read")
+    assert board.link.warnings == [] and board.link.error is None

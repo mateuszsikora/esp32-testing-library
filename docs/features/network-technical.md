@@ -1411,7 +1411,17 @@ or error, logs once, and closes its end on completion or parsing failure. Its `r
 cached outcome; polling has no network effects. Its `waiting` is the connection's `unanswered`, so a
 timed-out wait names the SYNs that got no answer. A connection whose `state` is `refused`,
 `reset`, `lost`, `closed` or `timed out` before the response completed caches `ConnectionEnded`
-(`<connection name>: <state> before HTTP response completed`).
+(`<connection name>: <state> before HTTP response completed: <progress>`); a FIN before a framed
+response completed fails the parse with `ValueError` (`connection closed before the response
+<head|body> completed: <progress>`). `_ResponseParser.progress(data)` builds `<progress>` from the
+parser's state after it has consumed all it can of the receive buffer: `no response bytes` for an
+empty buffer; in `head`, the bytes after the current head's start (`self._offset`), the status line
+once a CRLF follows it (`repr` of its first 80 characters) and the count of informational responses
+skipped; in `length`, the status, `self._size` and the bytes after the head; in `close`, the
+status and those bytes; in `chunk size` and `chunk data`, the status, `self._chunks` (chunks whose
+data and CRLF have been consumed) and the decoded body plus the part of the chunk in progress that
+has arrived; in `trailers`, the same with `trailers incomplete`. The partial response itself is
+never returned ([decision](../decisions/harness.md#an-http-response-cut-short-names-how-far-it-got-and-is-never-returned)).
 
 `HttpClient.request(method, path, ...)` is the one public way in: it checks the method against
 the RFC 9110 token pattern `_TOKEN`, the same one header names use, and refuses `CONNECT`, both
@@ -1438,7 +1448,8 @@ invalid method and `CONNECT` refused before a connection is opened; the body mes
 `request` or `post`; and a response to `HEAD` that ends at its head with a Content-Length, with
 chunked framing, with neither and after a 100. `tests/test_http_server.py` validates GET
 `/status`, POST `/echo`, `request("PUT", "/echo")` and `request("DELETE", "/echo")` (204 with an
-`Authorization` header, 401 without) through the access point on the ESP-IDF image;
+`Authorization` header, 401 without), and the reset that cuts off POST `/refuse`'s 429, through the
+access point on the ESP-IDF image;
 `tests/test_arduino_shell.py` uses the client for Arduino WebServer's `/status`.
 
 The response parser retains its framing state, receive-buffer offset, delimiter search offset

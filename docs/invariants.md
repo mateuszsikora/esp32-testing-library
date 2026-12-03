@@ -2261,16 +2261,20 @@ leader; its zombie state must not turn successful cleanup into a macOS permissio
 
 ## HTTP client framing
 
-A device HTTP response is independent of TCP packet boundaries: Content-Length and chunked
-responses complete only after their framed body, and unframed responses complete only at a
-peer FIN. A malformed or truncated response fails its condition instead of returning a partial
-body; transport loss does not count as EOF. Metadata limits exclude their separators even
-when a separator arrives in several packets. Chunked decoding consumes each chunk once, so
-many small chunks do not stall network callbacks through repeated decoding. A final response to
-`HEAD` completes at its head whatever its Content-Length or Transfer-Encoding say, with an empty
-body and its headers kept. `http_client.request` sends its method as given, and refuses a method
-that is not a token, and `CONNECT`, before it opens a connection.
-`tests/test_net_http_client.py` enforces this.
+A device HTTP response is independent of TCP packet boundaries: Content-Length and chunked responses
+complete only after their framed body, and unframed responses complete only at a peer FIN. A
+malformed or truncated response fails its condition instead of returning a partial body; transport
+loss does not count as EOF. Metadata limits exclude their separators even when a separator arrives
+in several packets. Chunked decoding consumes each chunk once, so many small chunks do not stall
+network callbacks through repeated decoding. A final response to `HEAD` completes at its head
+whatever its Content-Length or Transfer-Encoding say, with an empty body and its headers kept.
+`http_client.request` sends its method as given, and refuses a method that is not a token, and
+`CONNECT`, before it opens a connection. A connection that ends before the response completed keeps
+its error's start (`<connection>: <state> before HTTP response completed`, or `connection closed
+before the response <head|body> completed` for a FIN) and adds how far the response got: `no
+response bytes`, the head's bytes and its status line once the line's CRLF has arrived, the status
+with `Content-Length` and the body bytes, or the chunks and body bytes of a chunked body; the
+partial response is never returned. `tests/test_net_http_client.py` enforces this.
 
 
 Both platform test callers must use the shared test workflow with their matching native build

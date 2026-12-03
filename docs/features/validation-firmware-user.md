@@ -47,7 +47,7 @@ whatever `FIRMWARE_OUT` the shell exports, because the tests read the images the
 | `pppos_client` | esp-protocols `modem-v1.4.1`, unchanged except sdkconfig: PPP and plain MQTT on the LilyGO modem route ([below](#pppos_client)) |
 | `mqtt_session` | `firmware/mqtt_session`: esp-mqtt with CleanSession=0, a 60 s keepalive and a retained Will over the LilyGO modem route, which prints Session Present and each message's DUP, and publishes a QoS 1 backlog on command ([below](#mqtt_session)) |
 | `http_request` | ESP-IDF's `examples/protocols/http_request`, unmodified, with its default `sdkconfig`, for target `esp32`: joins a Wi-Fi access point and fetches `http://example.com/` over and over ([below](#http_request)) |
-| `http_server` | `firmware/http_server`, this repository's own project, for target `esp32`: a Wi-Fi station that serves `GET /status`, `POST /echo`, `PUT /echo` and `DELETE /echo` as JSON on port 80 with ESP-IDF's `esp_http_server`, for a test that opens the connection ([below](#http_server)) |
+| `http_server` | `firmware/http_server`, this repository's own project, for target `esp32`: a Wi-Fi station that serves `GET /status`, `POST /echo`, `PUT /echo`, `DELETE /echo` and `POST /refuse` as JSON on port 80 with ESP-IDF's `esp_http_server`, for a test that opens the connection ([below](#http_server)) |
 | `persistence` | `firmware/persistence`: counts its boots in NVS, RTC memory, RAM and on an SD card, prints them with its reset reason and the `note` a test wrote in NVS, and restarts itself once ([below](#persistence)) |
 | `ota_state` | `firmware/ota_state`: copies its app to the next OTA slot, boots it, marks it valid, then does it again and rolls back, reporting its state at each step ([below](#ota_state)) |
 | `timer_wake` | `firmware/timer_wake`: sleeps in deep sleep twice with a 2 s timer wake, counting its boots in RTC memory ([below](#timer_wake)) |
@@ -921,6 +921,7 @@ prints `http_server: listening on port 80`; a later address does not start it ag
 | `PUT /echo` | as `POST /echo` |
 | `DELETE /echo` with an `Authorization` header | `204 No Content`, no body |
 | `DELETE /echo` without an `Authorization` header | `401 Unauthorized`, `WWW-Authenticate: Bearer`, `{"error":"unauthorized"}` |
+| `POST /refuse` | `429 Too Many Requests`, `Retry-After: 30`, `Connection: close`, `{"error":"locked"}`, without reading the body; a request with bytes past the 128-byte block that completes its head, sent in one piece as `http_client` sends it, gets a reset after the response's first segment |
 
 Every response is `application/json`, the 204 too (with `Content-Length: 0`). The connection stays
 open for the next request, unless the request has `Connection: close`: then the response carries it
@@ -928,11 +929,25 @@ too, and the server closes the connection after it. Each response prints
 `http_server: <method> <uri> -> <status>`, as `http_server: GET /status -> 200` or
 `http_server: DELETE /echo -> 204`. Any other path gets `esp_http_server`'s own `404`.
 
+`POST /refuse` stands for a handler that refuses a request, during a lockout say, before reading its
+body and returns `ESP_FAIL`. It prints `http_server: POST /refuse -> 429, <n> body bytes, none read
+by the handler`, `<n>` the request's `Content-Length`, then ESP-IDF's `W (…) httpd_uri: httpd_uri:
+uri handler execution failed`. The server then closes the socket without draining the body. It has
+read the request's head in blocks of 128 bytes, so when the request has bytes past the block that
+completes its head, those bytes are still in lwIP, and lwIP's close sends a RST and drops the rest
+of the response: the test gets the status line, `Content-Type` and `Content-Length`, then the RST.
+`tests/test_http_server.py` sends a 336-byte request with a 219-byte body for that. With no body
+(however many blocks its head takes), or with a body short enough to come in the block that
+completes the head (an 8-byte body in a 123-byte request in the test), the whole 429 arrives. [A
+response the device cuts off](network-user.md#a-response-the-device-cuts-off) says why and what a
+firmware can do instead; `POST /echo`'s 413 is the other way, and arrives whole.
+
 `tests/test_http_server.py` runs it with the `wifi` fixture and is its client
 ([network](network-user.md#open-a-tcp-connection-to-the-device)): a `GET` closed on request, two
 `POST`s on one connection, a body over 2048 bytes, a refused port, connecting before the lease,
-connecting again after a reset and a power cycle, and with `network.http_client` a `GET`, a `POST`,
-a `PUT` and a `DELETE` with and without `Authorization`.
+connecting again after a reset and a power cycle, with `network.http_client` a `GET`, a `POST`, a
+`PUT` and a `DELETE` with and without `Authorization`, and `POST /refuse` with a long body, a short
+one and none.
 `tests/test_firmware_images.py::test_http_server_is_a_wifi_station_with_esp_http_server` checks the
 build's flash layout.
 
