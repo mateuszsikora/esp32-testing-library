@@ -154,7 +154,7 @@ def test_build_refuses_an_unknown_image(tmp_path: Path) -> None:
         " hello_world console_repl nmea_reader gpio_echo sdspi sd_remount modem_at"
         " modem_recovery nvs_reader"
         " pppos_client mqtt_session http_request http_server persistence ota_state timer_wake"
-        " reset_reasons deep_sleep"
+        " reset_reasons i2c_devices deep_sleep"
         " bt_spp_initiator bt_spp_ota bt_spp_initiator_psram hello_world_8mb uart_rate_switch"
         " bt_spp_ota_v2\n"
     )
@@ -278,6 +278,7 @@ def test_local_build_runs_idf_py_and_records_how(tmp_path: Path, local_idf: dict
         "ota_state": str(ROOT / "firmware" / "ota_state"),
         "timer_wake": str(ROOT / "firmware" / "timer_wake"),
         "reset_reasons": str(ROOT / "firmware" / "reset_reasons"),
+        "i2c_devices": str(ROOT / "firmware" / "i2c_devices"),
         "deep_sleep": f"{tmp_path}/idf/examples/system/deep_sleep",
         "bt_spp_initiator": (
             f"{tmp_path}/idf/examples/bluetooth/bluedroid/classic_bt/bt_spp_initiator"
@@ -479,6 +480,8 @@ def test_chip_images_build_their_projects_for_the_chip(
     resets = str(ROOT / "firmware" / "reset_reasons")
     chips = ("esp32s3", "esp32c3", "esp32c6", "esp32p4", "esp32s31")
     entries += [("reset_reasons", chip, resets) for chip in chips]
+    i2c = str(ROOT / "firmware" / "i2c_devices")
+    entries += [("i2c_devices", chip, i2c) for chip in ("esp32s3", "esp32c3", "esp32c6")]
     expected = []
     for image, chip, project in entries:
         build = out / image / f"build-{chip}"

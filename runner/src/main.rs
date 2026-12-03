@@ -59,6 +59,7 @@
 mod chip;
 mod cli;
 mod hci;
+mod i2c;
 mod parent;
 mod protocol;
 mod sd_card;
@@ -160,13 +161,26 @@ fn go<T: Target>(opts: &cli::Opts) -> ExitCode {
         Some(Err(message)) => return fail(&message),
         None => None,
     };
+    let devices = match i2c_devices(&opts.i2c) {
+        Ok(devices) => devices,
+        Err(message) => return fail(&message),
+    };
     let hci = (!opts.bt.is_empty()).then(hci::Shared::default);
-    let (mut m, rom, images) = match setup::<T>(opts, shared.clone(), card.clone(), hci.clone()) {
+    let board = shared.clone().map(|shared| {
+        let board = socket_board::SocketBoard::new(shared, card.clone());
+        match &devices {
+            Some(devices) => board.with_i2c(devices.clone(), opts.chip.i2c_buses),
+            None => board,
+        }
+    });
+    let (mut m, rom, images) = match setup::<T>(opts, board, card.clone(), hci.clone()) {
         Ok(loaded) => loaded,
         Err(message) => return fail(&message),
     };
     if let (Some(board), Some(shared)) = (&opts.board, shared) {
-        return run_with_board(opts, board, shared, card, hci.zip(images), &mut m, &rom);
+        let bt = hci.zip(images);
+        let carried = Carried { card, i2c: devices };
+        return run_with_board(opts, board, shared, carried, bt, &mut m, &rom);
     }
     let wall = std::time::Instant::now();
     let stop = chip::run_free(&mut m);
@@ -201,12 +215,19 @@ fn fail(message: &str) -> ExitCode {
     ExitCode::from(2)
 }
 
+/// What the socket board carries besides the peer's pins: the SD card slot of `--sd-spi` and the
+/// devices of `--i2c-device`.
+struct Carried {
+    card: Option<sd_card::Shared>,
+    i2c: Option<i2c::Shared>,
+}
+
 /// The run with a peer on the socket: connect, then the session of `docs/protocol.md`.
 fn run_with_board<T: Target>(
     opts: &cli::Opts,
     board: &cli::Board,
     shared: socket_board::Shared,
-    card: Option<sd_card::Shared>,
+    Carried { card, i2c }: Carried,
     bt: Option<(hci::Shared, hci::Images)>,
     m: &mut T,
     rom: &[u8],
@@ -261,6 +282,7 @@ fn run_with_board<T: Target>(
             wifi: opts.wifi.as_ref(),
             rom,
             card: card.clone(),
+            i2c,
             realtime: opts.realtime,
             flash_out: opts.flash_out.as_deref(),
             hci: bt.as_ref().map(|(hci, _)| hci.clone()),
@@ -314,6 +336,32 @@ fn run_with_board<T: Target>(
 /// `--max-seconds` in bus cycles.
 fn end_cycle(opts: &cli::Opts) -> u64 {
     (opts.max_seconds * opts.chip.cpu_hz as f64) as u64
+}
+
+/// The devices of `--i2c-device`, each holding its contents file from byte 0; `None` without
+/// any.
+fn i2c_devices(specs: &[i2c::Spec]) -> Result<Option<i2c::Shared>, String> {
+    if specs.is_empty() {
+        return Ok(None);
+    }
+    let mut devices = i2c::Devices::default();
+    for spec in specs {
+        let contents = match &spec.contents {
+            Some(path) => read(path)?,
+            None => Vec::new(),
+        };
+        let device = i2c::Device::new(spec, &contents)?;
+        eprintln!(
+            "esp32tl-runner: I2C device {spec}: {} bytes, a {}-byte register pointer{}",
+            device.size(),
+            spec.pointer,
+            spec.contents
+                .as_ref()
+                .map_or(String::new(), |path| format!(", from {}", path.display()))
+        );
+        devices.devices.push(device);
+    }
+    Ok(Some(std::rc::Rc::new(std::cell::RefCell::new(devices))))
 }
 
 /// The SD card slot of `--sd-spi`, with a card writing through to `image` in it when `--sd-rw`
@@ -373,12 +421,13 @@ fn report_card(card: Option<&sd_card::Shared>) {
 }
 
 /// The machine with its ROM and flash loaded, at the reset vector, and the ROM's ELF, which a
-/// power-on reset loads again. With `shared`, the socket board is on its pins; with `card`, the
-/// SD card slot, on the socket board or on a board of its own; with `hci`, the forwarder of
+/// power-on reset loads again. With `socket`, the socket board is on its pins, with the SD card
+/// slot and the I2C devices it carries; with `card` and no `socket`, the SD card slot, on a board
+/// of its own; with `hci`, the forwarder of
 /// `--bt` is the guest's Bluetooth controller, and the `--bt` ELFs come back with it.
 fn setup<T: Target>(
     opts: &cli::Opts,
-    shared: Option<socket_board::Shared>,
+    socket: Option<socket_board::SocketBoard>,
     card: Option<sd_card::Shared>,
     hci: Option<hci::Shared>,
 ) -> Result<(T, Vec<u8>, Option<hci::Images>), String> {
@@ -387,8 +436,8 @@ fn setup<T: Target>(
         m.set_psram_size(opts.psram_mb << 20)?;
     }
     // without a board or a card, esp32sim's `--board none`
-    let board: Option<Box<dyn esp_soc::board::BoardModel>> = match (shared, card) {
-        (Some(shared), card) => Some(Box::new(socket_board::SocketBoard::new(shared, card))),
+    let board: Option<Box<dyn esp_soc::board::BoardModel>> = match (socket, card) {
+        (Some(socket), _) => Some(Box::new(socket)),
         (None, Some(card)) => Some(Box::new(sd_card::CardBoard(card))),
         (None, None) => None,
     };

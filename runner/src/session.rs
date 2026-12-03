@@ -34,6 +34,12 @@
 //! time comes, at a slice boundary, between two of the chip's SPI transactions; the runner says
 //! what the slot holds then (`sd_card_ack`).
 //!
+//! With `--i2c-device` the peer's `i2c_set` changes a device's bytes when it comes due, at a slice
+//! boundary: between two of the chip's I2C transactions on the classic ESP32, possibly between two
+//! bytes of one on the chips whose controller clocks bytes on ticks; what the guest wrote to the devices
+//! and read from them comes back through the board's log (`i2c_write`, `i2c_read`). The devices
+//! hold their declared bytes again when the supply goes off.
+//!
 //! With `--flash-out` the peer's `flash_dump` writes the whole flash to a file in the turn it comes
 //! in, which goes on, and so does the end of the run, however it ends (protocol 5.21).
 //!
@@ -45,6 +51,7 @@
 //! against a scripted guest and a fake peer.
 use crate::cli;
 use crate::hci;
+use crate::i2c;
 use crate::protocol::{
     self, Incoming, Stats, Warn, WarnKind, WifiStats, char_ns, cycles, ns, ns_up,
 };
@@ -346,6 +353,9 @@ pub struct Options<'a> {
     /// `--sd-spi`: the SD card slot, which the peer's `sd_card` empties and fills, and whose card
     /// loses its power with the board's.
     pub card: Option<sd_card::Shared>,
+    /// `--i2c-device`: the board's I2C devices, which the peer's `i2c_set` changes, and which go
+    /// back to their declared bytes when the supply goes off.
+    pub i2c: Option<i2c::Shared>,
     /// `--realtime`: the run is paced to wall time.
     pub realtime: bool,
     /// `--flash-out`: where `flash_dump` and the end of the run write the flash.
@@ -451,9 +461,8 @@ enum Item {
 impl Item {
     fn cycle(&self) -> u64 {
         match self {
-            Item::Board(Recorded::Sd(sd_card::Faulted { cycle, .. }))
-            | Item::Board(Recorded::UartTx { cycle, .. } | Recorded::Gpio { cycle, .. })
-            | Item::Reset { cycle, .. }
+            Item::Board(recorded) => recorded.cycle(),
+            Item::Reset { cycle, .. }
             | Item::Routes { cycle, .. }
             | Item::WifiLink { cycle, .. }
             | Item::Eth { cycle, .. }
@@ -520,6 +529,13 @@ enum Input {
     SdFault(sd_card::Fault),
     SdClear(Option<Vec<u64>>),
     SdCard(Option<String>),
+    I2cSet {
+        sda: u8,
+        scl: u8,
+        address: u8,
+        register: usize,
+        data: Vec<u8>,
+    },
 }
 
 struct Paced {
@@ -702,6 +718,7 @@ impl<'a, G: Guest, L: Link> Session<'a, G, L> {
                 Stop::SwReset => {
                     // what the guest did before the reset goes out before it, a sleep that began
                     // in this slice and that the reset wakes from among it
+                    self.end_i2c();
                     self.collect();
                     self.watch_sleep(self.guest.cycles());
                     self.count_wifi_drops();
@@ -984,6 +1001,7 @@ impl<'a, G: Guest, L: Link> Session<'a, G, L> {
     fn power_on_reset(&mut self) {
         if !std::mem::replace(&mut self.off, false) {
             // what the guest did before the reset goes out before it
+            self.end_i2c();
             self.collect();
             self.count_wifi_drops();
         }
@@ -1006,6 +1024,7 @@ impl<'a, G: Guest, L: Link> Session<'a, G, L> {
     /// back.
     fn warm_reset(&mut self, cause: u32, hint: u32) {
         // what the guest did before the reset goes out before it
+        self.end_i2c();
         self.collect();
         self.count_wifi_drops();
         self.guest.request_reset(cause, hint);
@@ -1015,8 +1034,10 @@ impl<'a, G: Guest, L: Link> Session<'a, G, L> {
     }
 
     /// The board's supply goes off: the guest stops where it is, no pad is driven and no UART
-    /// routed, the SD card loses its power, and the station leaves the air without a word.
+    /// routed, the SD card loses its power, the I2C devices hold their declared bytes again, and
+    /// the station leaves the air without a word.
     fn power_off(&mut self) {
+        self.end_i2c();
         self.collect();
         self.count_wifi_drops();
         self.off = true;
@@ -1027,6 +1048,11 @@ impl<'a, G: Guest, L: Link> Session<'a, G, L> {
         );
         if let Some(card) = &self.opts.card {
             card.borrow_mut().power_off();
+        }
+        if let Some(devices) = &self.opts.i2c {
+            for device in &mut devices.borrow_mut().devices {
+                device.power_off();
+            }
         }
         if self.opts.wifi.is_some() {
             self.leaving = false;
@@ -1138,11 +1164,28 @@ impl<'a, G: Guest, L: Link> Session<'a, G, L> {
         route.tx_pins & self.watch != 0 || route.rx_pin.is_some_and(|p| self.watched(p))
     }
 
+    /// Ends the I2C transfers under way, as a reset or the supply going off does, at the bus's
+    /// current cycle, into the board's log: they go out before the reset.
+    fn end_i2c(&mut self) {
+        if let Some(devices) = &self.opts.i2c {
+            let ended = {
+                let mut devices = devices.borrow_mut();
+                devices.now = devices.now.max(self.guest.cycles());
+                devices.end_all()
+            };
+            self.shared.borrow_mut().i2c(ended);
+        }
+    }
+
     /// Takes what the board recorded, with the H4 packets the guest's host sent merged in by
     /// their cycles, then the frames the station sent, which the relay holds without their time:
     /// they are stamped with the cycle they are taken at.
     fn collect(&mut self) {
-        let log = std::mem::take(&mut self.shared.borrow_mut().log);
+        let log = {
+            let mut shared = self.shared.borrow_mut();
+            shared.taken_at = self.guest.cycles();
+            std::mem::take(&mut shared.log)
+        };
         let mut items: Vec<Item> = log.into_iter().map(Item::Board).collect();
         if let Some(hci) = &self.opts.hci {
             let packets = std::mem::take(&mut hci.borrow_mut().tx);
@@ -1278,6 +1321,11 @@ impl<'a, G: Guest, L: Link> Session<'a, G, L> {
                 Item::Board(Recorded::Sd(faulted)) => {
                     self.close_open()?;
                     self.send(&protocol::sd_op(t, &faulted))?;
+                }
+                // not an event: the device has answered already
+                Item::Board(Recorded::I2c(transfer)) => {
+                    self.close_open()?;
+                    self.send(&protocol::i2c_transfer(t, &transfer))?;
                 }
                 Item::SdCard { image, error, .. } => {
                     // not an event: nothing answers it
@@ -1559,6 +1607,51 @@ impl<'a, G: Guest, L: Link> Session<'a, G, L> {
                     }
                     inputs.push((t, Input::SdCard(image)));
                 }
+                Incoming::I2cSet {
+                    t,
+                    sda,
+                    scl,
+                    address,
+                    register,
+                    data,
+                } => {
+                    check(t, Vec::new())?;
+                    let Some(devices) = &self.opts.i2c else {
+                        return Err(protocol_error("i2c_set without --i2c-device", &line));
+                    };
+                    let mut devices = devices.borrow_mut();
+                    let Some(device) = devices.find(sda, scl, address) else {
+                        return Err(protocol_error(
+                            &format!(
+                                "i2c_set: no device at {address:#04x} on SDA GPIO {sda}, SCL GPIO \
+                                 {scl}"
+                            ),
+                            &line,
+                        ));
+                    };
+                    let register = register as usize;
+                    if register + data.len() > device.size() {
+                        return Err(protocol_error(
+                            &format!(
+                                "i2c_set: register {register} and {} bytes run past the device's \
+                                 {} bytes",
+                                data.len(),
+                                device.size()
+                            ),
+                            &line,
+                        ));
+                    }
+                    inputs.push((
+                        t,
+                        Input::I2cSet {
+                            sda,
+                            scl,
+                            address,
+                            register,
+                            data,
+                        },
+                    ));
+                }
                 Incoming::FlashDump => {
                     let Some(path) = self.opts.flash_out else {
                         return Err(protocol_error("flash_dump without --flash-out", &line));
@@ -1763,6 +1856,21 @@ impl<'a, G: Guest, L: Link> Session<'a, G, L> {
                     }
                 }
                 Input::SdCard(image) => self.change_card(now, image),
+                // at the slice boundary: a transaction under way on the S3, C3 or C6 has its bytes
+                // from here on (take_turn checked the device and the range)
+                Input::I2cSet {
+                    sda,
+                    scl,
+                    address,
+                    register,
+                    data,
+                } => {
+                    if let Some(devices) = &self.opts.i2c
+                        && let Some(device) = devices.borrow_mut().find(sda, scl, address)
+                    {
+                        let _ = device.set(register, &data);
+                    }
+                }
             }
         }
         if gpio {

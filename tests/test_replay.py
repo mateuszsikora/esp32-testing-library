@@ -242,6 +242,7 @@ def test_unseen_requests_are_in_the_backend_report_and_json_properties(tmp_path:
         "console", Wire(None, 3, 115200), clock=CLOCK, directory=tmp_path
     )
     backend._uarts = {"uart.gnss": gnss}
+    backend._i2c = {}
     backend.app = Build(tmp_path, ESP_IDF, (), None, None, None, "esp32")
     backend._app_sha256 = None
     backend._sd_card = None

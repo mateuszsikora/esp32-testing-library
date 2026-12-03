@@ -2,6 +2,7 @@
 //! the same in both; what goes over `--board socket:PATH` is not esp32sim's own socket board's
 //! (protocol §10).
 use crate::chip::Profile;
+use crate::i2c;
 use crate::sd_card::Wiring;
 use esp_soc::wifi::{ApConfig, BeaconAp, sta::StaConfig};
 use std::path::PathBuf;
@@ -41,6 +42,12 @@ usage: esp32tl-runner --chip CHIP --flash-at OFFSET=FILE... --max-seconds S [opt
                         put one in or take it out while the guest runs
   --sd-rw IMAGE         an SD card holding IMAGE, a whole number of 512 KiB units, in the
                         slot of --sd-spi from power-on; the guest's writes go into the file
+  --i2c-device sda=N,scl=N,address=A,pointer=P[,contents=FILE]   a register device at the
+                        7-bit address A (0x08 to 0x77, decimal or 0x hex) on the I2C bus
+                        of these GPIOs, with a P-byte register pointer (0, 1 or 2: 256,
+                        256 or 65536 bytes) holding FILE from byte 0, zeros without it;
+                        the peer sees its writes and reads (i2c_write, i2c_read) and
+                        changes its bytes (i2c_set); repeatable, needs --board
   --wifi ssid=…,psk=…,chan=…,bssid=…   esp32sim's virtual access point, every key
                         optional; the network behind it is the peer's, over the
                         socket (eth_tx, eth_rx): needs --board
@@ -124,6 +131,8 @@ pub struct Opts {
     pub parent_fd: Option<i32>,
     /// `--sd-spi`, and the image of `--sd-rw`.
     pub sd_card: Option<(Option<PathBuf>, Wiring)>,
+    /// `--i2c-device`, in the order given.
+    pub i2c: Vec<i2c::Spec>,
     /// `--wifi` with `--wifi-nearby`, or `--wifi-sta`.
     pub wifi: Option<Wifi>,
     /// `--realtime`.
@@ -199,6 +208,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Opts, Error> {
         peer_timeout: Some(Duration::from_secs(60)),
         parent_fd: None,
         sd_card: None,
+        i2c: Vec::new(),
         wifi: None,
         realtime: false,
         flash_out: None,
@@ -206,6 +216,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Opts, Error> {
         no_bt: None,
     };
     let mut sd_image = None;
+    let mut i2c_specs = Vec::new();
     let mut wifi = None;
     let mut station = None;
     let mut nearby = Vec::new();
@@ -297,6 +308,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Opts, Error> {
             }
             "--sd-rw" => sd_image = Some(PathBuf::from(value()?)),
             "--sd-spi" => sd_spec = Some(value()?),
+            "--i2c-device" => i2c_specs.push(value()?),
             "--wifi" => {
                 let spec = value()?;
                 access_point(&spec)?;
@@ -355,6 +367,24 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Opts, Error> {
         (None, None) => None,
         (Some(_), None) => return Err(usage("--sd-rw needs --sd-spi: the card's pins")),
     };
+    for spec in &i2c_specs {
+        let device = i2c_device(spec, opts.chip)?;
+        if let Some(twin) = opts
+            .i2c
+            .iter()
+            .find(|d| (d.sda, d.scl, d.address) == (device.sda, device.scl, device.address))
+        {
+            return Err(usage(format!(
+                "--i2c-device {spec}: there is a device at {twin} already"
+            )));
+        }
+        opts.i2c.push(device);
+    }
+    if !opts.i2c.is_empty() && opts.board.is_none() {
+        return Err(usage(
+            "--i2c-device puts a device for the peer on the board's I2C bus: it needs --board",
+        ));
+    }
     if station.is_some() {
         if wifi.is_some() {
             return Err(usage(
@@ -492,6 +522,12 @@ fn unsupported(opts: &Opts) -> Result<(), Error> {
             "tells the board no SPI pins in esp32sim",
         ),
         (
+            "--i2c-device",
+            !opts.i2c.is_empty() && chip.i2c_buses == 0,
+            "tells its I2C controllers no pins in esp32sim, so no device on the board's pins \
+             would answer",
+        ),
+        (
             "--console-port usb",
             opts.console_port == ConsolePort::Usb && !chip.usb_serial_jtag,
             "has no USB-Serial/JTAG controller",
@@ -576,6 +612,79 @@ fn wiring(spec: &str, chip: &Profile) -> Result<Wiring, Error> {
         mosi,
         miso,
         cs,
+    })
+}
+
+/// `sda=N,scl=N,address=A,pointer=P[,contents=FILE]`, in any order: two distinct GPIOs of `chip`
+/// that it can drive, a 7-bit address that is not reserved, decimal or hex with `0x`, and a
+/// pointer of 0, 1 or 2 bytes. `contents` is the last key, so that its path may hold commas.
+fn i2c_device(spec: &str, chip: &Profile) -> Result<i2c::Spec, Error> {
+    let bad = |why: String| usage(format!("--i2c-device {spec}: {why}"));
+    let expected = || bad("expected sda=N,scl=N,address=A,pointer=P[,contents=FILE]".into());
+    let (keys, contents) = match spec.split_once(",contents=") {
+        Some((keys, path)) if !path.is_empty() => (keys, Some(PathBuf::from(path))),
+        Some(_) => return Err(bad("contents names no file".into())),
+        None => (spec, None),
+    };
+    let mut values: [Option<u32>; 4] = [None; 4];
+    for part in keys.split(',') {
+        let (name, value) = part.split_once('=').ok_or_else(expected)?;
+        let at = ["sda", "scl", "address", "pointer"]
+            .iter()
+            .position(|&n| n == name)
+            .ok_or_else(|| {
+                bad(format!(
+                    "{name:?} is not sda, scl, address, pointer or contents"
+                ))
+            })?;
+        let number = match value.strip_prefix("0x") {
+            Some(hex) => u32::from_str_radix(hex, 16),
+            None => value.parse::<u32>(),
+        }
+        .map_err(|_| bad(format!("{name} {value:?} is not a number")))?;
+        if values[at].replace(number).is_some() {
+            return Err(bad(format!("{name} is given twice")));
+        }
+    }
+    let [Some(sda), Some(scl), Some(address), Some(pointer)] = values else {
+        return Err(expected());
+    };
+    let gpio = |name: &str, pin: u32| -> Result<u8, Error> {
+        let pin = u8::try_from(pin)
+            .ok()
+            .filter(|&p| p < 64 && chip.gpios & 1 << p != 0)
+            .ok_or_else(|| bad(format!("{name} {pin} is not a GPIO of {}", chip.title)))?;
+        if chip.input_only & 1 << pin != 0 {
+            return Err(bad(format!(
+                "GPIO {pin} is input only, and the chip drives {name} low"
+            )));
+        }
+        Ok(pin)
+    };
+    let (sda, scl) = (gpio("sda", sda)?, gpio("scl", scl)?);
+    if sda == scl {
+        return Err(bad("sda and scl must differ".into()));
+    }
+    let address = u8::try_from(address)
+        .ok()
+        .filter(|a| (i2c::ADDRESS_MIN..=i2c::ADDRESS_MAX).contains(a))
+        .ok_or_else(|| {
+            bad(format!(
+                "address {address:#x} is not a 7-bit address from {:#04x} to {:#04x}",
+                i2c::ADDRESS_MIN,
+                i2c::ADDRESS_MAX
+            ))
+        })?;
+    let pointer = u8::try_from(pointer)
+        .ok()
+        .filter(|&p| p <= 2)
+        .ok_or_else(|| bad(format!("pointer {pointer} is not 0, 1 or 2 bytes")))?;
+    Ok(i2c::Spec {
+        sda,
+        scl,
+        address,
+        pointer,
+        contents,
     })
 }
 

@@ -386,6 +386,7 @@ guide](../guides/documentation.md#decisions-docsdecisionsdomainmd) says how to a
 | [A refused PPP negotiation ends the call as a mode change of its own](harness.md#a-refused-ppp-negotiation-ends-the-call-as-a-mode-change-of-its-own) | `harness.md` | decided (#345) |
 | [A test resets the chip warm by naming the event, not the cause](harness.md#a-test-resets-the-chip-warm-by-naming-the-event-not-the-cause) | `harness.md` | decided (#358) |
 | [An HTTP response cut short names how far it got, and is never returned](harness.md#an-http-response-cut-short-names-how-far-it-got-and-is-never-returned) | `harness.md` | decided (#377) |
+| [A test puts register devices on a profile's I2C bus and writes a part's behaviour on top](harness.md#a-test-puts-register-devices-on-a-profiles-i2c-bus-and-writes-a-parts-behaviour-on-top) | `harness.md` | decided (#378) |
 
 ## The runner crate and esp32sim
 
@@ -462,3 +463,4 @@ guide](../guides/documentation.md#decisions-docsdecisionsdomainmd) says how to a
 | [The classic RTC watchdog probe leaves reset modelling to esp32sim](runner.md#the-classic-rtc-watchdog-probe-leaves-reset-modelling-to-esp32sim) | `runner.md` | decided (#317) |
 | [The Bluetooth hooks follow the app the bootloader started, by its ELF's SHA-256](runner.md#the-bluetooth-hooks-follow-the-app-the-bootloader-started-by-its-elfs-sha-256) | `runner.md` | decided (#347) |
 | [A Bluetooth controller esp32sim cannot start ends the run](runner.md#a-bluetooth-controller-esp32sim-cannot-start-ends-the-run) | `runner.md` | decided (#355) |
+| [The I2C devices sit in the runner, on its command line, and their transfers are not events](runner.md#the-i2c-devices-sit-in-the-runner-on-its-command-line-and-their-transfers-are-not-events) | `runner.md` | decided (#378) |

@@ -37,6 +37,11 @@ SD_COUNT_MAX = 2**63 - 1
 # What an `sd_fault` applies to and what it does (5.20).
 SD_OPS = ("read", "write", "erase")
 SD_ACTIONS = ("error", "delay", "observe")
+# The 7-bit addresses an I2C device may have (5.27): the others are reserved (UM10204, 3.1.12).
+I2C_ADDRESS_MIN = 0x08
+I2C_ADDRESS_MAX = 0x77
+# The most bytes one `i2c_set` carries, the most a device holds (5.27).
+I2C_SET_MAX = 1 << 16
 # What a deep sleep can have armed to wake it, by ESP-IDF's names, in the order `sleep` gives them
 # (5.26).
 WAKES = ("ext0", "ext1", "timer", "touch", "ulp")
@@ -166,6 +171,35 @@ class SdOp:
     action: str
     delay: int | None
     written: bool
+
+
+@dataclass(frozen=True)
+class I2cWriteOp:
+    """The guest wrote `data` to the I2C device at `address` on the bus of `sda` and `scl`, from
+    `register` on, `None` for a device without a register pointer; reported once the write ended,
+    at `t` (5.27). Not an event: the device answered already."""
+
+    TYPE: ClassVar[str] = "i2c_write"
+    t: int
+    sda: int
+    scl: int
+    address: int
+    register: int | None
+    data: bytes
+
+
+@dataclass(frozen=True)
+class I2cReadOp:
+    """The guest read `data` from the I2C device at `address` on the bus of `sda` and `scl`, from
+    `register` on, as `I2cWriteOp` (5.27)."""
+
+    TYPE: ClassVar[str] = "i2c_read"
+    t: int
+    sda: int
+    scl: int
+    address: int
+    register: int | None
+    data: bytes
 
 
 @dataclass(frozen=True)
@@ -432,6 +466,20 @@ class SdCardChange:
 
 
 @dataclass(frozen=True)
+class I2cSet:
+    """From `t` the I2C device at `address` on the bus of `sda` and `scl` holds `data` from
+    `register` on (5.27)."""
+
+    TYPE: ClassVar[str] = "i2c_set"
+    t: int
+    sda: int
+    scl: int
+    address: int
+    register: int
+    data: bytes
+
+
+@dataclass(frozen=True)
 class FlashDump:
     """The whole flash into the file of `--flash-out`, now, in this turn (5.21): the runner answers
     with `flash_dump_ack`, and the turn goes on."""
@@ -475,6 +523,8 @@ RunnerMessage = (
     | Warn
     | SdCardAck
     | SdOp
+    | I2cWriteOp
+    | I2cReadOp
     | FlashDumpAck
     | FlashWriteAck
     | Uptime
@@ -495,6 +545,7 @@ Input = (
     | SdCardChange
     | SdFault
     | SdClear
+    | I2cSet
 )
 HarnessMessage = HarnessHello | Input | FlashDump | FlashWrite | Wait | Stop
 Message = RunnerMessage | HarnessMessage
@@ -794,6 +845,44 @@ def _sd_op(f: Fields) -> SdOp:
     )
 
 
+def _i2c(f: Fields, kind: type[I2cWriteOp] | type[I2cReadOp]) -> I2cWriteOp | I2cReadOp:
+    data = f.data("data")
+    if not data:
+        raise ProtocolError("no byte in data")
+    register = f.opt_integer("register")
+    if register is not None and register >= I2C_SET_MAX:
+        raise ProtocolError(f"register is {register}, over 65535")
+    return kind(
+        f.integer("t"),
+        f.integer("sda"),
+        f.integer("scl"),
+        _address(f),
+        register,
+        data,
+    )
+
+
+def _address(f: Fields) -> int:
+    address = f.integer("address")
+    if address > 0x7F:
+        raise ProtocolError(f"address is {address}, not a 7-bit address")
+    return address
+
+
+def _i2c_set(f: Fields) -> I2cSet:
+    """An `i2c_set`, checked as the runner checks it without the device."""
+    register = f.integer("register")
+    if register >= I2C_SET_MAX:
+        raise ProtocolError(f"register is {register}, over 65535")
+    data = f.data("data")
+    if not 1 <= len(data) <= I2C_SET_MAX:
+        raise ProtocolError(f"{len(data)} bytes of data; one sets 1 to {I2C_SET_MAX}")
+    for name in ("sda", "scl"):
+        if f.integer(name) > 63:
+            raise ProtocolError(f"{name} is {f.integer(name)}, not a GPIO number")
+    return I2cSet(f.integer("t"), f.integer("sda"), f.integer("scl"), _address(f), register, data)
+
+
 def _chip_reset(f: Fields) -> ChipReset:
     """A `chip_reset`, checked as the runner checks it without the chip: a `hint` only with a
     `cause`, no cause 1, and both 32-bit."""
@@ -894,6 +983,8 @@ DECODERS: dict[Sender, dict[str, Callable[[Fields], Message]]] = {
             f.opt_integer("bytes"),
         ),
         "sd_op": _sd_op,
+        "i2c_write": lambda f: _i2c(f, I2cWriteOp),
+        "i2c_read": lambda f: _i2c(f, I2cReadOp),
         "sd_card_ack": lambda f: SdCardAck(
             f.integer("t"), f.opt_string("image"), f.opt_string("error")
         ),
@@ -920,6 +1011,7 @@ DECODERS: dict[Sender, dict[str, Callable[[Fields], Message]]] = {
         "sd_fault": _sd_fault,
         "sd_clear": lambda f: SdClear(f.integer("t"), f.opt_integers("ids")),
         "sd_card": lambda f: SdCardChange(f.integer("t"), f.opt_string("image")),
+        "i2c_set": _i2c_set,
         "wait": lambda f: Wait(
             f.integer("ack"), f.opt_integer("quiet_until"), f.opt_integer("latency")
         ),

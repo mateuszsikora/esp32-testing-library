@@ -10,6 +10,7 @@ from esp32tl import boards
 from esp32tl.backends import SERVICES
 from esp32tl.boards import (
     BoardProfile,
+    I2cRoute,
     LineRoute,
     ProfileError,
     SdCardRoute,
@@ -52,8 +53,17 @@ def test_esp32_devkitc_routes_the_gnss_on_uart1_gpio_4_and_5() -> None:
         lines={},
         # ESP-IDF's sdspi example's defaults for the ESP32
         sd_card=SdCardRoute(sclk=14, mosi=15, miso=2, cs=13),
+        # firmware/i2c_devices's defaults
+        i2c={"main": I2cRoute(sda=21, scl=22)},
     )
-    assert profile.interfaces == ["console", "uart.gnss", "sd_card", "wifi", "bluetooth"]
+    assert profile.interfaces == [
+        "console",
+        "uart.gnss",
+        "sd_card",
+        "i2c.main",
+        "wifi",
+        "bluetooth",
+    ]
 
 
 def test_the_lilygo_profile_holds_the_specification_and_lilygo_s_documentation() -> None:
@@ -145,6 +155,7 @@ ri = { pin = 33, pull = "down" }
 """
 
 SD_CARD = "\n[sd_card]\nsclk = 14\nmosi = 15\nmiso = 2\ncs = 13\n"
+I2C = "\n[i2c.main]\nsda = 21\nscl = 22\n"
 
 
 @pytest.mark.parametrize(
@@ -233,6 +244,26 @@ SD_CARD = "\n[sd_card]\nsclk = 14\nmosi = 15\nmiso = 2\ncs = 13\n"
             GOOD + SD_CARD.replace("miso = 2", "miso = 13"),
             "x.toml: sd_card.cs: GPIO 13 is sd_card.miso already",
         ),
+        ("name = 'x'\nchip = 'esp32'\ni2c = 1", "x.toml: i2c: is not a table"),
+        (GOOD + I2C.replace("scl = 22\n", ""), "x.toml: i2c.main: missing scl"),
+        (GOOD + I2C + "speed = 400\n", "x.toml: i2c.main: unknown key speed"),
+        (GOOD + I2C.replace("sda = 21", "sda = 36"), "x.toml: i2c.main.sda: GPIO 36 is input only"),
+        (
+            GOOD + I2C.replace("[i2c.main]", "[i2c.Main]"),
+            "x.toml: i2c.Main: a role is lowercase letters, digits and _",
+        ),
+        (
+            GOOD + I2C.replace("scl = 22", "scl = 21"),
+            "x.toml: i2c.main.scl: GPIO 21 is i2c.main.sda already",
+        ),
+        (
+            GOOD + I2C.replace("sda = 21", "sda = 12"),
+            "x.toml: i2c.main.sda: GPIO 12 is lines.modem.pwrkey already",
+        ),
+        (
+            GOOD + I2C + "[i2c.other]\nsda = 22\nscl = 23\n",
+            "x.toml: i2c.other.sda: GPIO 22 is i2c.main.scl already",
+        ),
         ("name = 'x'\nchip = ", "x.toml: Invalid value (at end of document)"),
     ],
 )
@@ -283,6 +314,8 @@ def test_the_declaration_is_the_specification_s_table() -> None:
             "uart": Capability(("model", "replay", "real"), tap=True),
             # the runner's card model, holding an image file
             "sd_card": Capability(("model",)),
+            # register devices in the runner, on the bus's pins
+            "i2c": Capability(("model",)),
             # esp32sim's access point, with the simulated network behind it
             "wifi": Capability(("model",)),
             # the guest's controller in the harness, on the air with the test's devices, and the
@@ -362,7 +395,7 @@ def test_the_first_request_a_backend_cannot_give_is_the_reason() -> None:
             DEVKITC,
             Request("uart.modem", source="model"),
             "the board profile esp32-devkitc has no uart.modem;"
-            " its interfaces are console, uart.gnss, sd_card, wifi, bluetooth",
+            " its interfaces are console, uart.gnss, sd_card, i2c.main, wifi, bluetooth",
         ),
         (
             boards.profile("gps-alarm-clock"),
@@ -413,7 +446,7 @@ def test_a_request_no_backend_can_give_is_an_error_not_a_skip(
         (
             "[serial]\nuarts = { tap = true }",
             "c.toml: serial.uarts: no such kind of interface;"
-            " the kinds are console, uart, lines, sd_card, wifi, bluetooth",
+            " the kinds are console, uart, lines, sd_card, i2c, wifi, bluetooth",
         ),
         (
             "[serial]\nuart = { sources = ['modle'] }",
@@ -512,15 +545,15 @@ def test_gpio_34_drives_on_the_s3_where_the_classic_esp32_has_it_input_only(
 
 
 @pytest.mark.parametrize(
-    ("name", "chip", "console", "psram"),
+    ("name", "chip", "console", "psram", "i2c"),
     [
-        ("esp32-s3-devkitc", "esp32s3", (43, 44), 8),
-        ("esp32-c3-devkitm", "esp32c3", (21, 20), 0),
-        ("esp32-c6-devkitc", "esp32c6", (16, 17), 0),
+        ("esp32-s3-devkitc", "esp32s3", (43, 44), 8, I2cRoute(sda=8, scl=9)),
+        ("esp32-c3-devkitm", "esp32c3", (21, 20), 0, I2cRoute(sda=1, scl=3)),
+        ("esp32-c6-devkitc", "esp32c6", (16, 17), 0, I2cRoute(sda=2, scl=3)),
     ],
 )
-def test_each_chip_s_devkit_routes_the_gnss_and_the_echo_lines(
-    name: str, chip: str, console: tuple[int, int], psram: int
+def test_each_chip_s_devkit_routes_the_gnss_the_echo_lines_and_the_i2c_bus(
+    name: str, chip: str, console: tuple[int, int], psram: int, i2c: I2cRoute
 ) -> None:
     profile = boards.profile(name)
     assert (profile.chip, profile.psram_mb) == (chip, psram)
@@ -529,7 +562,15 @@ def test_each_chip_s_devkit_routes_the_gnss_and_the_echo_lines(
     assert profile.lines["echo"]["out"].pin == 7
     the_chip = boards.CHIPS[chip]
     assert (the_chip.console_pin("tx"), the_chip.console_pin("rx")) == console
-    assert profile.interfaces == ["console", "uart.gnss", "lines.echo", "wifi", "bluetooth"]
+    assert profile.i2c == {"main": i2c}
+    assert profile.interfaces == [
+        "console",
+        "uart.gnss",
+        "lines.echo",
+        "i2c.main",
+        "wifi",
+        "bluetooth",
+    ]
 
 
 @pytest.mark.parametrize(

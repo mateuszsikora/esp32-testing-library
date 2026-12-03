@@ -1544,3 +1544,53 @@ the firmware would go on without a controller the test asked for.
 without a controller, and the test would read what it does then as its behaviour. **Rejected:**
 scanning `dut.log` for `[ble]` lines at teardown, because the test would fail only after the wait
 it was in had timed out, and the wait's message would not say why.
+
+## The I2C devices sit in the runner, on its command line, and their transfers are not events
+
+Status: decided (#378)
+
+Nothing answered on a board's I2C buses: `SocketBoard` gave esp32sim no `i2c_devices`, so every
+address of every transaction got a NACK, and a firmware whose display, touch screen or sensor sits
+behind an I2C part failed at start-up. The runner now carries register devices on the chip's buses
+(`runner/src/i2c.rs`): each answers the guest's transactions at once from its bytes, inside the
+transaction, and the peer only hears what happened and changes the bytes between transactions
+([protocol 5.27](../protocol.md#527-i2c_set-i2c_write-and-i2c_read-ext-378)).
+
+- **Declared on the command line, `--i2c-device`, not by a message before `power`.** esp32sim asks
+  the board for its devices when the board is installed, before the handshake, and again at every
+  `reboot()` (`attach_board_devices`); a device the peer named in turn 0 would reach the chip only
+  at its first reset. The harness knows its devices before power-on and refuses them after, as it
+  knows the SD card's pins (`--sd-spi`). The declared bytes come in a file, `contents=`, because a
+  16-bit device's 65,536 bytes as hex, 131,072 characters, would pass Linux's limit of 128 KiB per
+  argument (`MAX_ARG_STRLEN`), and as base64 would take two thirds of it.
+- **A proxy per controller, one device behind them.** esp32sim attaches a device to one controller
+  and matches it by its pins; on the classic ESP32 and the S3 the firmware may route either of the
+  two controllers to the bus. The runner gives each controller a proxy of every device, and the
+  proxies share the device, so its bytes are the same whichever controller the firmware uses and
+  after every reset, when esp32sim takes new proxies.
+- **`i2c_write` and `i2c_read` are not events.** The device has answered by the time the runner
+  reports a transfer, so there is nothing for the peer to answer, and an event would set a block
+  point: a firmware that polls a register every 20 ms would cost a turn every 20 ms. As `sd_op`
+  (5.20), they come in `t` order before the `sync` of the turn their `t` falls before, and the test
+  that waits for one sees it at its next turn, with its exact time.
+- **Power.** A device holds its declared bytes again, its pointer at 0, when the supply goes off,
+  as a part on the board's supply would; an EN pulse or a warm reset resets the chip alone and
+  leaves the device as it is. The transfer under way at a reset or at the switch goes out before
+  the `reset`.
+- **The ESP32-P4 and the ESP32-S31 refuse `--i2c-device`.** esp32sim sets no pins on their I2C
+  controllers (`esp32p4/src/periph.rs`, `esp32s31/src/bus.rs` hold `I2c` controllers but call no
+  `set_pins`), so a device with pins never answers there; a device without pins would answer every
+  controller whatever its pins, which is not the board. The refusal names the reason; whether to
+  ask esp32sim for the pins is the user's to decide (#229), and upstream is not asked until it is
+  proven needed.
+
+**Rejected:** a round trip to the peer for every byte or transaction, with the test's Python
+answering. The runner would stop the guest inside a transaction for each turn, every transfer would
+cost a turn of the socket, and a firmware polling a sensor would crawl; a register file answers what
+a test needs first, and the test writes a part's behaviour on top of it between transactions.
+**Rejected:** esp32sim's own part models (GT911, FT5x06, BMP280, TCA9554 and the rest of
+`esp-soc/src/devices/` and `esp32s3/src/i2c.rs`) exposed by name. Each has inputs of its own,
+touches, temperatures, ports, that would need a message each, they are board presets rather than
+parts a profile places, and the part a consumer's board carries (a CH422G expander) is not among
+them. **Rejected:** a `--i2c-device` without pins, which esp32sim would accept on the P4 and the S31
+too: it would answer on any pins the firmware chose, a NACK a real board gives would never come.

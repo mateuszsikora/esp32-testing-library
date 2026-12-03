@@ -70,6 +70,7 @@ order of [Schema](#schema). File access, UTF-8 decoding and TOML parsing errors 
 | `[uart.<role>]` | table | no | One per UART route; keys below |
 | `[lines.<role>]` | table | no | One per set of GPIO lines; keys below |
 | `[sd_card]` | table | no | The board's SD card slot, wired for SPI mode; keys below |
+| `[i2c.<bus>]` | table | no | One per I2C bus; keys below |
 
 No other key is allowed, at any level. A role, and a line's name, matches `[a-z][a-z0-9_]*`.
 
@@ -86,13 +87,19 @@ No other key is allowed, at any level. A role, and a line's name, matches `[a-z]
 them: `sclk`, `mosi` and `cs` can drive an output (not in `Chip.input_only`), `miso` is any GPIO
 of `Chip.gpios`. A board has one slot at most, and the interface is `sd_card`, with no role.
 
+`[i2c.<bus>]` takes exactly `sda` and `scl`, the bus's data and clock GPIOs as the chip sees
+them, both able to drive an output, since the chip pulls them low: in `Chip.gpios` and not in
+`Chip.input_only`. A bus's name is a role, and its interface is `i2c.<bus>`; `BoardProfile.i2c` maps
+the names to `I2cRoute`s.
+
 `[lines.<role>]` maps a line's name to its GPIO, either as an integer (`pwrkey = 4`) or as a table
 `{ pin = 33, pull = "down" }`, where `pull` is `up` or `down` and may be left out. A bare integer
 says nothing about the board's pull. On `esp32sim` a pull is a level the harness drives on the line
 while the test does not, which the firmware's own output wins over.
 
 Across the profile, no two routes share a `port`, and no GPIO serves two uses (a route's `tx` and
-`rx`, a line, a pin of the slot). The `console` interface is not in the file, because every board has it, but it
+`rx`, a line, a pin of the slot, a bus's `sda` or `scl`: `x.toml: i2c.main.scl: GPIO 21 is
+i2c.main.sda already`). The `console` interface is not in the file, because every board has it, but it
 takes its share: UART0 and its IO MUX pins, `CONSOLE_PORT` and the chip's `Chip.console_pins`,
 on the classic ESP32 GPIO 1 (`console.tx`) and GPIO 3 (`console.rx`). With `console =
 "usb-serial-jtag"` it takes neither, and takes the controller's USB pads instead,
@@ -165,15 +172,15 @@ The physical 8 MB PSRAM remains represented by `psram_mb = 4`, the runner's supp
 ### The capability declaration: `esp32tl/boards/capabilities.toml`
 
 One table per backend, keyed by the backend's name in `SERVICES`; in it, one inline table per
-interface kind, where the kind of `uart.gnss` is `uart` and that of `console`, `sd_card`, `wifi`
-or `bluetooth` is the interface itself:
+interface kind, where the kind of `uart.gnss` is `uart`, that of `i2c.main` is `i2c`, and that of
+`console`, `sd_card`, `wifi` or `bluetooth` is the interface itself:
 
 | Key | Type | Default |
 |---|---|---|
 | `sources` | list of `SOURCES`: `model`, `replay`, `real` | `[]` |
 | `tap` | boolean | `false` |
 
-A kind is one of `KINDS`: `console`, `uart`, `lines`, `sd_card`, `wifi`, `bluetooth`. A kind a
+A kind is one of `KINDS`: `console`, `uart`, `lines`, `sd_card`, `i2c`, `wifi`, `bluetooth`. A kind a
 backend does not list is `Capability()`: no source, no tap. The file declares `esp32sim` and
 `serial`:
 
@@ -182,6 +189,7 @@ backend does not list is `Capability()`: no source, no tap. The file declares `e
 console = { tap = true }
 uart = { sources = ["model", "replay", "real"], tap = true }
 sd_card = { sources = ["model"] }
+i2c = { sources = ["model"] }
 wifi = { sources = ["model"] }
 bluetooth = { sources = ["model"], tap = true }
 
@@ -194,6 +202,9 @@ wifi = { sources = ["real"] }
 
 The `model` on `sd_card` is the runner's card model holding an image file
 ([runner-technical.md](runner-technical.md#the-sd-card)); on `serial` it is the card in the slot.
+The `model` on `i2c` is the runner's register devices on the bus's pins (`--i2c-device`,
+[runner-technical.md](runner-technical.md#i2c-devices)), which `board.i2c(bus).device` asks for;
+`serial` lists no `i2c`, so there a device skips.
 The `model` on `wifi` is esp32sim's access point (`--wifi`) with the harness's network behind it;
 `wifi.access_point` and `wifi.nearby` ask for it, so on `serial` they skip. The `model` on
 `bluetooth` is the firmware's controller in the harness, behind the runner's `--bt`
@@ -237,9 +248,10 @@ here.
 | `boards.load(path)` | function | The profile in any file, checked against [Schema](#schema) |
 | `boards.names()` | function | The shipped profiles' names, sorted |
 | `boards.DEFAULT_PROFILE` | `str` | `"esp32-devkitc"` |
-| `BoardProfile` | frozen dataclass | `name`, `chip`, `flash_mb: int \| None`, `psram_mb: int \| None`, `uart: Mapping[str, UartRoute]`, `lines: Mapping[str, Mapping[str, LineRoute]]`, `sd_card: SdCardRoute \| None = None`; property `interfaces`: `["console", "uart.<role>", ..., "lines.<role>", ..., "sd_card", "wifi", "bluetooth"]`, in file order, `sd_card` only with a slot, `wifi` and `bluetooth` always: every chip of `CHIPS` has them. Not hashable: its mappings are not |
+| `BoardProfile` | frozen dataclass | `name`, `chip`, `flash_mb: int \| None`, `psram_mb: int \| None`, `uart: Mapping[str, UartRoute]`, `lines: Mapping[str, Mapping[str, LineRoute]]`, `sd_card: SdCardRoute \| None = None`, `console`, `i2c: Mapping[str, I2cRoute]` (empty by default); property `interfaces`: `["console", "uart.<role>", ..., "lines.<role>", ..., "sd_card", "i2c.<bus>", ..., "wifi", "bluetooth"]`, in file order, `sd_card` only with a slot, `wifi` and `bluetooth` always: every chip of `CHIPS` has them. Not hashable: its mappings are not |
 | `UartRoute` | frozen dataclass | `port`, `tx`, `rx`, `baud` |
 | `SdCardRoute` | frozen dataclass | `sclk`, `mosi`, `miso`, `cs` |
+| `I2cRoute` | frozen dataclass | `sda`, `scl` |
 | `LineRoute` | frozen dataclass | `pin`, `pull: "up" \| "down" \| None = None`, `active`, `on_ms`, `off_ms`, `pulse_ms` (each `int \| None = None`); [pulse schema](#pulse-timing-on-a-line) |
 | `capabilities.declared()` | function, cached | The shipped declaration: backend name, then kind, then `Capability` |
 | `capabilities.load(path)` | function | A declaration in any file |
@@ -300,7 +312,7 @@ The esp32sim backend refuses a loaded profile whose `flash_mb` the runner does n
 
 Declaration errors, `CapabilityError` from `capabilities.load`, are `<file>: <backend>[.<kind>]:
 is not a table`, `...: unknown key <key>`, `...: no such kind of interface; the kinds are console,
-uart, lines, sd_card, wifi, bluetooth`, `....sources: is not a list of names`, `....sources: 'modle' is not one of model,
+uart, lines, sd_card, i2c, wifi, bluetooth`, `....sources: is not a list of names`, `....sources: 'modle' is not one of model,
 replay, real` and `....tap: is not true or false`. The request errors of `check` and the skip reasons of `refusal`
 are listed in [board-profiles-user.md](board-profiles-user.md#when-no-backend-can-give-it) and
 [above it](board-profiles-user.md#when-a-backend-cannot-give-it).
@@ -327,7 +339,9 @@ are listed in [board-profiles-user.md](board-profiles-user.md#when-no-backend-ca
   pads refused with a USB console, on the S3, C3 and C6, and taken with a UART0 one.
 - `test_a_profile_takes_the_pads_and_uarts_of_its_chip`: the S3's, the C3's and the C6's pads,
   UARTs and console pins; `test_gpio_34_drives_on_the_s3_where_the_classic_esp32_has_it_input_only`;
-  `test_each_chip_s_devkit_routes_the_gnss_and_the_echo_lines`: the three devkit profiles.
+  `test_each_chip_s_devkit_routes_the_gnss_the_echo_lines_and_the_i2c_bus`: the three devkit
+  profiles. The `[i2c.<bus>]` errors (a missing or unknown key, an input-only pin, a bad name, a pin
+  two uses share) are among `test_a_profile_that_breaks_the_schema_is_refused_with_the_key`'s.
 - `test_every_backend_has_a_declaration`: every key of `SERVICES` is declared.
   `test_the_declaration_is_the_specification_s_table`: the declaration as a whole.
 - `test_a_backend_refuses_what_it_does_not_declare`, `test_the_first_request_a_backend_cannot_give_is_the_reason`,

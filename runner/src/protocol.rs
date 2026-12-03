@@ -1,6 +1,7 @@
 //! The link protocol's wire format (`docs/protocol.md`, version 2): time in nanoseconds, base64,
 //! the messages the peer sends and the lines the runner writes. JSON is parsed with esp32sim's own
 //! parser (`esp_soc::json`, which its Cooja NDJSON link uses), so the runner adds no JSON crate.
+use crate::i2c::Transfer;
 use crate::sd_card::{Action, Fault, Faulted, Op};
 use esp_soc::json::{Json, parse_json};
 use esp_soc::uart::UartRoute;
@@ -28,6 +29,9 @@ pub const HCI_MAX: usize = 496;
 /// The longest delay an `sd_fault` may give (5.20): 10 emulated seconds, twice ESP-IDF's longest
 /// SD timeout, its 5 s for a write.
 pub const SD_DELAY_MAX: u64 = 10_000_000_000;
+
+/// The most bytes one `i2c_set` carries (5.27): a device's 65536, the most a device holds.
+pub const I2C_SET_MAX: usize = 1 << 16;
 
 /// The bus clock of the chip this run emulates (`chip::Profile::cpu_hz`).
 fn cpu_hz() -> u128 {
@@ -178,6 +182,16 @@ pub enum Incoming {
         t: u64,
         image: Option<String>,
     },
+    /// `data` into the cells of the I2C device at `address` on the bus of `sda` and `scl`, from
+    /// `register` on (5.27).
+    I2cSet {
+        t: u64,
+        sda: u8,
+        scl: u8,
+        address: u8,
+        register: u32,
+        data: Vec<u8>,
+    },
     /// The whole flash into the file of `--flash-out`, now, in this turn (5.21).
     FlashDump,
     /// The bytes of the file `path` into the flash at `offset`, now, in this turn, with the
@@ -290,6 +304,7 @@ pub fn parse(line: &str) -> Result<Incoming, String> {
             t: field("t").time()?,
             image: field("image").optional_string()?,
         },
+        "i2c_set" => i2c_set(&field)?,
         "flash_dump" => Incoming::FlashDump,
         "flash_write" => Incoming::FlashWrite {
             offset: field("offset").time()?,
@@ -324,6 +339,34 @@ fn chip_reset<'a>(field: &impl Fn(&'static str) -> Field<'a>) -> Result<Incoming
             hint: hint.unwrap_or(0),
         }),
     }
+}
+
+/// An `i2c_set`, checked as far as it can be without the device (5.27): whether there is one
+/// there, and whether the bytes fit it, is the session's to check.
+fn i2c_set<'a>(field: &impl Fn(&'static str) -> Field<'a>) -> Result<Incoming, String> {
+    let address = field("address");
+    let register = field("register");
+    let data = unbase64(&field("data").string()?).map_err(|e| format!("i2c_set: {e}"))?;
+    if !(1..=I2C_SET_MAX).contains(&data.len()) {
+        return Err(format!(
+            "i2c_set: {} bytes of data; one sets 1 to {I2C_SET_MAX}",
+            data.len()
+        ));
+    }
+    Ok(Incoming::I2cSet {
+        t: field("t").time()?,
+        sda: field("sda").pin()?,
+        scl: field("scl").pin()?,
+        address: u8::try_from(address.int()?)
+            .ok()
+            .filter(|&a| a < 0x80)
+            .ok_or_else(|| address.error("is not a 7-bit address"))?,
+        register: u32::try_from(register.int()?)
+            .ok()
+            .filter(|&r| r < 1 << 16)
+            .ok_or_else(|| register.error("is not a register from 0 to 65535"))?,
+        data,
+    })
 }
 
 /// The rule of an `sd_fault`, checked as far as it can be without the card (5.20).
@@ -587,6 +630,21 @@ pub fn sd_op(t: u64, f: &Faulted) -> String {
         f.blocks.0,
         f.blocks.1,
         f.written
+    )
+}
+
+/// A write or a read of one of the board's I2C devices, once it ended (5.27): `i2c_write` with
+/// the data the guest wrote after the pointer, `i2c_read` with the bytes it read. Not an event:
+/// the device has answered already.
+pub fn i2c_transfer(t: u64, x: &Transfer) -> String {
+    format!(
+        r#"{{"type":"{}","t":{t},"sda":{},"scl":{},"address":{},"register":{},"data":"{}"}}"#,
+        if x.read { "i2c_read" } else { "i2c_write" },
+        x.sda,
+        x.scl,
+        x.address,
+        opt(x.register),
+        base64(&x.data)
     )
 }
 

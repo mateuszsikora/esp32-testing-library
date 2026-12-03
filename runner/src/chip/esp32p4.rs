@@ -29,6 +29,7 @@ pub const PROFILE: Profile = Profile {
     uarts: 2,
     uart_pins: false,
     sd_spi: false,
+    i2c_buses: 0,
     wifi_station: false,
     wifi: false,
     no_wifi: "has no Wi-Fi in esp32sim",

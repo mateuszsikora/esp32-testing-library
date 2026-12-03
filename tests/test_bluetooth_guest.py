@@ -951,6 +951,7 @@ def backend_with(bt: Bluetooth) -> Esp32Sim:
     backend.process = cast(Any, object())
     backend._supply = True
     backend._uarts = {}
+    backend._i2c = {}
     # No access point: the supply and the reset tell no network.
     backend._wifi = Wifi(now=lambda: 0)
     backend.log = RunLog()

@@ -24,6 +24,7 @@ fn minimal_command_line() {
             peer_timeout: Some(Duration::from_secs(60)),
             parent_fd: None,
             sd_card: None,
+            i2c: Vec::new(),
             wifi: None,
             realtime: false,
             flash_out: None,
@@ -579,5 +580,123 @@ fn no_bt_names_the_application_elf_needs_a_board_and_excludes_bt() {
                 "--no-bt: {chip} has no Bluetooth in esp32sim"
             )))
         );
+    }
+}
+
+#[test]
+fn an_i2c_device_takes_its_keys_in_any_order_and_its_address_in_decimal_or_hex() {
+    let opts = parse_str(&format!(
+        "{MINIMAL} --board socket:/tmp/s --i2c-device pointer=1,address=0x20,scl=22,sda=21 \
+         --i2c-device sda=21,scl=22,address=81,pointer=2,contents=/tmp/eeprom,a.bin"
+    ))
+    .unwrap();
+    assert_eq!(
+        opts.i2c,
+        [
+            i2c::Spec {
+                sda: 21,
+                scl: 22,
+                address: 0x20,
+                pointer: 1,
+                contents: None,
+            },
+            i2c::Spec {
+                sda: 21,
+                scl: 22,
+                address: 81,
+                pointer: 2,
+                contents: Some("/tmp/eeprom,a.bin".into()),
+            },
+        ]
+    );
+}
+
+#[test]
+fn i2c_device_usage_errors() {
+    let board = "--board socket:/tmp/s";
+    for (args, message) in [
+        (
+            "--i2c-device sda=21,scl=22,address=0x20,pointer=0".to_string(),
+            "--i2c-device puts a device for the peer on the board's I2C bus: it needs --board",
+        ),
+        (
+            format!("{board} --i2c-device sda=21,scl=22,address=0x20"),
+            "--i2c-device sda=21,scl=22,address=0x20: expected \
+             sda=N,scl=N,address=A,pointer=P[,contents=FILE]",
+        ),
+        (
+            format!("{board} --i2c-device sda=21,scl=22,address=0x20,pointer=3"),
+            "--i2c-device sda=21,scl=22,address=0x20,pointer=3: pointer 3 is not 0, 1 or 2 bytes",
+        ),
+        (
+            format!("{board} --i2c-device sda=21,scl=22,address=0x78,pointer=1"),
+            "--i2c-device sda=21,scl=22,address=0x78,pointer=1: address 0x78 is not a 7-bit \
+             address from 0x08 to 0x77",
+        ),
+        (
+            format!("{board} --i2c-device sda=21,scl=21,address=0x20,pointer=1"),
+            "--i2c-device sda=21,scl=21,address=0x20,pointer=1: sda and scl must differ",
+        ),
+        (
+            format!("{board} --i2c-device sda=36,scl=22,address=0x20,pointer=1"),
+            "--i2c-device sda=36,scl=22,address=0x20,pointer=1: GPIO 36 is input only, and the \
+             chip drives sda low",
+        ),
+        (
+            format!("{board} --i2c-device sda=24,scl=22,address=0x20,pointer=1"),
+            "--i2c-device sda=24,scl=22,address=0x20,pointer=1: sda 24 is not a GPIO of the \
+             classic ESP32",
+        ),
+        (
+            format!("{board} --i2c-device sda=21,scl=22,adr=0x20,pointer=1"),
+            "--i2c-device sda=21,scl=22,adr=0x20,pointer=1: \"adr\" is not sda, scl, address, \
+             pointer or contents",
+        ),
+        (
+            format!("{board} --i2c-device sda=21,scl=22,address=x,pointer=1"),
+            "--i2c-device sda=21,scl=22,address=x,pointer=1: address \"x\" is not a number",
+        ),
+        (
+            format!("{board} --i2c-device sda=21,scl=22,address=0x20,pointer=1,contents="),
+            "--i2c-device sda=21,scl=22,address=0x20,pointer=1,contents=: contents names no file",
+        ),
+        (
+            format!(
+                "{board} --i2c-device sda=21,scl=22,address=0x20,pointer=1 \
+                 --i2c-device sda=21,scl=22,address=32,pointer=0"
+            ),
+            "--i2c-device sda=21,scl=22,address=32,pointer=0: there is a device at 0x20 on SDA \
+             GPIO 21, SCL GPIO 22 already",
+        ),
+    ] {
+        assert_eq!(
+            parse_str(&format!("{MINIMAL} {args}")),
+            Err(Error::Usage(message.into())),
+            "{args}"
+        );
+    }
+}
+
+#[test]
+fn i2c_devices_are_refused_where_esp32sim_matches_none_by_its_pins() {
+    for chip in ["esp32p4", "esp32s31"] {
+        let line = format!(
+            "--chip {chip} --flash-at 0x2000=b.bin --max-seconds 3 --board socket:/tmp/s \
+             --i2c-device sda=7,scl=8,address=0x20,pointer=1"
+        );
+        assert_eq!(
+            parse_str(&line),
+            Err(Error::Usage(format!(
+                "--i2c-device: {chip} tells its I2C controllers no pins in esp32sim, so no \
+                 device on the board's pins would answer"
+            ))),
+        );
+    }
+    for chip in ["esp32s3", "esp32c3", "esp32c6"] {
+        let line = format!(
+            "--chip {chip} --flash-at 0x0=b.bin --max-seconds 3 --board socket:/tmp/s \
+             --i2c-device sda=8,scl=9,address=0x20,pointer=1"
+        );
+        assert_eq!(parse_str(&line).unwrap().i2c.len(), 1, "{chip}");
     }
 }

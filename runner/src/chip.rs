@@ -43,6 +43,12 @@ pub struct Profile {
     /// Whether `--sd-spi`, an SD card slot on the board's SPI pins, is there: esp32sim tells
     /// the board the pins of each SPI transaction (`spi_transfer_pins`).
     pub sd_spi: bool,
+    /// How many of the chip's I2C controllers match the board's devices by their pins, the buses
+    /// `--i2c-device` puts each device on: esp32sim sets a controller's SDA and SCL from the GPIO
+    /// matrix as a transaction starts on the classic ESP32 and the ESP32-S3 (two controllers), the
+    /// ESP32-C3 and the ESP32-C6 (one); on the ESP32-P4 and the ESP32-S31 it does not, and a
+    /// device with pins would never answer there, so `--i2c-device` is refused.
+    pub i2c_buses: u8,
     /// Whether `--wifi-sta`, a virtual station joining the guest's access point, is there.
     pub wifi_station: bool,
     /// Whether `--wifi`, a virtual access point, is there.

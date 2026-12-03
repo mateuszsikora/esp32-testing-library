@@ -52,6 +52,7 @@ whatever `FIRMWARE_OUT` the shell exports, because the tests read the images the
 | `ota_state` | `firmware/ota_state`: copies its app to the next OTA slot, boots it, marks it valid, then does it again and rolls back, reporting its state at each step ([below](#ota_state)) |
 | `timer_wake` | `firmware/timer_wake`: sleeps in deep sleep twice with a 2 s timer wake, counting its boots in RTC memory ([below](#timer_wake)) |
 | `reset_reasons` | `firmware/reset_reasons`: prints `esp_reset_reason()` by name at each boot and resets the next way, through `esp_restart()`, a panic, a task watchdog's panic and a 100 ms deep sleep ([below](#reset_reasons)) |
+| `i2c_devices` | `firmware/i2c_devices`: talks to four addresses of one I2C bus with ESP-IDF's `i2c_master`, an expander's port, an EEPROM, a part with 8-bit registers and an address nobody answers, prints each result, then answers changes of a register ([below](#i2c_devices)) |
 | `deep_sleep` | ESP-IDF's `examples/system/deep_sleep`, unmodified, with its own `sdkconfig.defaults`, for target `esp32`: sleeps 20 s at a time with a timer wake, and reports after each wake how long it slept ([below](#deep_sleep)) |
 | `bt_spp_initiator` | ESP-IDF's `examples/bluetooth/bluedroid/classic_bt/bt_spp_initiator`, unmodified, with its own `sdkconfig.defaults`, for target `esp32`: finds a device named `ESP_SPP_ACCEPTOR` over Bluetooth Classic, pairs with it, opens SPP and writes to it without end ([below](#bt_spp_initiator)) |
 | `bt_spp_initiator_psram` | The same example, unmodified, with `firmware/bt_spp_initiator_psram/sdkconfig.defaults` after its own: PSRAM on, and Bluedroid's buffers taken from it first; on a profile with `psram_mb = 4` it does what the plain image does ([below](#bt_spp_initiator_psram)) |
@@ -93,11 +94,13 @@ profile:
 | `console_repl_usb` | the three, `esp32p4`, `esp32s31` | Not built for the classic ESP32, which has no USB-Serial/JTAG controller: `firmware/console_repl_usb`, `console_repl` with its console on the chip's USB-Serial/JTAG controller ([below](#console_repl_usb)) |
 | `hello_world`, `console_repl`, `gpio_echo`, `nvs_reader` | `esp32p4`, `esp32s31` | As for the three; the P4's are built for chip revision v3.0 and later, ESP-IDF's default |
 | `reset_reasons` | the three, `esp32p4`, `esp32s31` | Nothing; the deep sleep of its fourth boot does not wake on any of the five, which esp32sim does not model there, so `tests/test_chips.py` runs it to the sleep ([below](#reset_reasons)) |
+| `i2c_devices` | the three | Its default bus, the `[i2c.main]` of the chip's devkit profile: SDA GPIO 8 and SCL GPIO 9 on the S3, 1 and 3 on the C3, 2 and 3 on the C6. Not for the P4 and the S31, which match no I2C device by its pins in esp32sim ([below](#i2c_devices)) |
 | `hello_world_rev1` | `esp32p4` | ESP-IDF's `hello_world` with `firmware/hello_world_rev1/sdkconfig.defaults`: `CONFIG_ESP32P4_SELECTS_REV_LESS_V3=y` and `CONFIG_ESP32P4_REV_MIN_100=y`, for P4 revisions below v3.0 (v0.x, v1.x), which the runner runs on esp32sim's rev < 3 model |
 
 The images that need what esp32sim does not model on these chips, a wake from deep sleep
 (`timer_wake`, `deep_sleep`, `persistence`), an SD card over SPI (`sdspi`, `sd_remount`) or Bluetooth Classic
-(`bt_spp_initiator`), are not built for them, nor, for the P4 and the S31, those that need a UART
+(`bt_spp_initiator`), are not built for them, nor, for the P4 and the S31, I2C devices
+(`i2c_devices`) and those that need a UART
 route (`nmea_reader`), Wi-Fi (`http_request`) or Bluetooth (`gatt_server`, `gatt_client`,
 `gatt_security_server`)
 ([issue #229](https://github.com/mateuszsikora/esp32-testing-library/issues/229)). `reset_reasons`
@@ -349,6 +352,35 @@ the fourth boot does what ESP-IDF does when one fires with `trigger_panic`, the 
 `ESP_RST_TASK_WDT` and then the panic. The five boots take about 0.3 s of the board's time.
 `tests/test_reset_reasons.py` runs it, and `tests/test_chips.py` runs the image of each other chip
 to its sleep, through the first four boots.
+
+## `i2c_devices`
+
+`i2c_devices` checks the register devices a test puts on a board's I2C bus
+([pytest plugin](pytest-plugin-user.md#i2c-devices)) against ESP-IDF's own driver. Build it with
+`firmware/build.sh i2c_devices`, and for the S3, the C3 and the C6 with
+`firmware/build.sh --chips i2c_devices@esp32s3` and the like; `make firmware` and `make test`
+include them. It takes its bus's pins from sdkconfig (Kconfig menu `i2c_devices`), by default the
+`[i2c.main]` bus of the chip's devkit profile, SDA GPIO 21 and SCL GPIO 22 on the classic ESP32,
+with the chip's pull-ups on. At each boot it prints:
+
+```text
+i2c_devices: SDA GPIO21 SCL GPIO22
+expander 0x20: write 5a: ESP_OK
+eeprom 0x50: read 0x0100: 01 02 03 04: ESP_OK
+regs 0x68: write 0x10: aa bb: ESP_OK
+nobody 0x33: read: ESP_ERR_INVALID_STATE
+regs 0x68: 0x00 = 00
+```
+
+one line per transfer, with the bytes it read and `esp_err_to_name` of what the driver returned:
+one byte to 0x20, a device without a register pointer; a 16-bit register address, 0x0100, then
+four bytes read from 0x50; two bytes at 8-bit register 0x10 of 0x68; and a read of 0x33, which
+nothing answers. The bytes in the example are those of the devices `tests/test_i2c_firmware.py`
+declares. It then reads register 0x00 of 0x68 every 20 ms; when it reads a value it has not printed
+yet, it prints it as in the last line and writes the value plus one into register 0x01, as a part's
+command register and its acknowledgement. A transfer that fails in the loop prints
+`regs 0x68: read 0x00: ESP_ERR_...`. `tests/test_i2c_firmware.py` runs it on the classic ESP32, the
+S3, the C3 and the C6.
 
 ## `deep_sleep`
 

@@ -22,3 +22,9 @@ baud = 9600
 [lines.echo]
 in = { pin = 6, pull = "down" }
 out = 7
+
+# firmware/i2c_devices's defaults: the bus the test puts its I2C devices on (board.i2c("main")).
+# A devkit has no part of its own on it; the pull-ups are the chip's.
+[i2c.main]
+sda = 8
+scl = 9

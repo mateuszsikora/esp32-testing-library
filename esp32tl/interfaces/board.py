@@ -14,6 +14,7 @@ from esp32tl.interfaces.bluetooth import Bluetooth
 from esp32tl.interfaces.condition import Condition, FirstFrom
 from esp32tl.interfaces.console import Clocked, Console
 from esp32tl.interfaces.gnss import Gnss
+from esp32tl.interfaces.i2c import I2cBus
 from esp32tl.interfaces.lines import Lines
 from esp32tl.interfaces.modem import Modem
 from esp32tl.interfaces.sd_card import SdCard
@@ -290,6 +291,10 @@ class Board(ABC):
 
     @abstractmethod
     def uart(self, role: str) -> Uart: ...
+
+    @abstractmethod
+    def i2c(self, bus: str) -> I2cBus:
+        """The profile's I2C bus `[i2c.<bus>]`, which the test puts register devices on."""
 
     @abstractmethod
     def _get_lines(self) -> Lines: ...

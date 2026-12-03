@@ -39,9 +39,11 @@ its pin, `cecd69c`.
    `--board`, that `--bt` and `--no-bt` are not both given, that `--no-bt` comes with `--board`,
    that `--realtime` does, that `--console socket` or `both` comes with `--board`, that
    `--psram-mb` is a size of the chip's `Profile::psram_mb` or 0, and last (`unsupported`) that
-   the chip has `--wifi`, `--wifi-sta`, `--bt` and `--no-bt` when they are given. The pins of
-   `--sd-spi` are checked against the chip's `Profile::gpios` and `Profile::input_only` once the
-   chip is known.
+   the chip has `--wifi`, `--wifi-sta`, `--bt`, `--no-bt`, `--sd-spi` and `--i2c-device` when
+   they are given. The pins of `--sd-spi` are checked against the chip's `Profile::gpios` and
+   `Profile::input_only` once the chip is known. Right after the `--sd-rw` check come the
+   `--i2c-device` specs, each against the same masks (`i2c_device`), then that no two devices
+   share an address on one bus, and that `--i2c-device` comes with `--board`.
    A `--wifi` spec is checked as the flag is read (`access_point`: esp32sim's `ApConfig::parse`,
    then no `epoch`); `cli::Wifi` keeps the spec as given, since
    `ApConfig` has no `PartialEq`, and `Wifi::access_point` parses it again each time a fresh access
@@ -50,7 +52,12 @@ its pin, `cecd69c`.
    `Slot::insert_file` opens the image for reading and writing with `FileStore::write_through`,
    `SdCard::new` checks its size, and the `SD card on` line goes to stderr, else the
    `SD card slot on ...: empty` line. The slot is a `sd_card::Shared` (`Rc<RefCell<Slot>>`),
-   which the board, the session (`Options::card`) and `main` hold.
+   which the board, the session (`Options::card`) and `main` hold. With `--i2c-device`,
+   `i2c_devices` reads each contents file, makes an `i2c::Device` of it (refused, exit 2, when it is
+   longer than the device), prints the `I2C device` line, and shares the devices as an
+   `i2c::Shared` (`Rc<RefCell<i2c::Devices>>`), which the socket board
+   (`SocketBoard::with_i2c`, with the chip's `Profile::i2c_buses`) and the session
+   (`Options::i2c`) hold.
 3. **Set up.** `main` selects the chip's `Profile` (`chip::select`) and calls `go::<T>` with the
    chip's machine type, `esp32::Machine`, `esp32s3::Machine`, `esp32c3::Machine`,
    `esp32c6::Machine`, `chip::esp32p4::P4<RevGe3>` or `P4<RevLt3>` (`main::p4_rev3` reads the
@@ -367,6 +374,54 @@ closes its file, and returns false for an empty slot. A card dropped mid-transfe
 `DATA_ACCEPTED` for was written before the answer. The next card is a fresh `SdCard::new`, in SD
 mode (`spi` false) and not `ready`. `stats()` adds the counts of the cards that left (`retired`)
 to the current card's; `inserted` and `removed` count the peer's changes.
+
+### I2C devices
+
+`runner/src/i2c.rs` models the devices of `--i2c-device`; `runner/src/socket_board.rs` puts them on
+esp32sim's I2C controllers. esp32sim asks the board for its devices whenever it attaches the
+board's devices, at `install_board` and in every `reboot()` (`attach_board_devices`, for example
+`esp32s3/src/bus.rs:335-343`), and attaches each `(bus, address, device)` to that controller,
+replacing one with the same address and pins. `SocketBoard::i2c_devices` returns an `I2cProxy` of
+every device on each of the first `Profile::i2c_buses` controllers: 2 on the classic ESP32 and the
+S3, 1 on the C3 and the C6, where esp32sim attaches bus 0 only, and 0 on the P4 and the S31, where
+`cli::unsupported` refuses the flag. The proxies of one device share it through the `i2c::Shared`,
+so the device is the same whichever controller the guest routes to its pins, and the same after a
+reset. Before it returns them, `i2c_devices` ends the transfers under way, as a reset does.
+
+A proxy's `pins` is `Some((sda, scl))`. esp32sim's controller sets its own pins from the GPIO matrix
+when a command list starts (`esp32/src/periph.rs:1047`, `esp32s3/src/periph.rs:499`,
+`esp32c3/src/periph.rs:346`, `esp32c6/src/periph.rs:509`), and offers the address byte only to the
+devices whose pins are its own (`esp-periph/src/i2c.rs:225-240`): `start_address` of each of them,
+which the proxy overrides. A START addressed elsewhere ends the device's transfer under way, as a
+STOP would: a repeated START to another address reaches every device but never calls `stop` on the
+one before. The device ACKs every data byte and gives the master its bytes in a read; with no device
+taking the address, the controller raises its NACK interrupt, and ESP-IDF's `i2c_master` returns
+`ESP_ERR_INVALID_STATE` (`components/esp_driver_i2c/i2c_master.c:667-668` in v5.3.6, `:725-729` in
+v5.5.5).
+
+`i2c::Device` holds `cells`, 256 bytes or 65,536 with a 2-byte pointer, the declared bytes it goes
+back to, `at`, the cell the next byte reads or writes, and the transfer under way (`Phase`). `start`
+ends the transfer under way and, when addressed, begins one: a device without a pointer moves `at`
+to 0, a read records `at` as its register. `write` collects the pointer's bytes first, big-endian,
+and moves `at` to their value once it has them all, modulo the cells; every later byte goes into
+`cells[at]`, the first of them recording `at` as the write's register, and `at` moves on, wrapping.
+`read` gives `cells[at]` and moves on. `end` returns the transfer as an `i2c::Transfer` with the
+cycle it is given, unless it carried no data byte: a write of the pointer alone, or of part of it,
+and a read of no byte, are no transfer. `set` copies the peer's bytes in, refusing what runs past
+the end, which `Session::take_turn` checked already; `power_off` drops the transfer under way and
+restores the declared cells and `at` 0.
+
+Every transfer the proxy ends goes into the board's log as `Recorded::I2c` (`Recorder::i2c`), at the
+cycle `advance_to` last gave `i2c::Devices::now`, raised to the cycle of the last entry in the log
+and to `Recorder::taken_at`, the slice boundary `Session::collect` last took the log at, so that
+the messages stay in the order of the bus's time even when esp32sim recorded a UART byte later in
+the same tick, or the guest started a transaction before the first tick of a slice. esp32sim calls `advance_to` on every tick on the classic ESP32, the S3 and the C6,
+whose `board_edges` `SocketBoard::uses_gpio_edges` sets, and on the C3 while the controller is
+active. The run loop sends each as `i2c_write` or `i2c_read` (`protocol::i2c_transfer`); neither is
+an event. Before every reset, the guest's own, an EN pulse, a warm reset, and before the supply goes
+off, `Session::end_i2c` ends the transfers under way at the bus's current cycle, so they go out
+before the `reset`; `power_off` then restores each device. The peer's `i2c_set` is an
+`Input::I2cSet`, which `apply_inputs` hands to the device at its slice boundary.
 
 ### The session
 
@@ -1563,6 +1618,21 @@ against the real binary. The rest:
   the guest sent after the call in the same slice goes out, nothing later; `stats` with `end:
   bt_controller` at the next whole millisecond; exit code 5) and
   `under_no_bt_a_guest_that_never_starts_its_controller_runs_to_the_end`.
+  The I2C devices:
+  `the_guests_i2c_transfers_reach_the_peer_and_its_i2c_set_changes_the_bytes_between_them` (a
+  write with its register, a pointer write that sends nothing, a NACK nobody reports, a read of
+  the peer's bytes, no `seq`), `the_devices_hold_their_declared_bytes_again_when_the_supply_goes_off`,
+  `a_reset_ends_the_transfer_under_way_before_the_reset_goes_out` and
+  `i2c_set_needs_a_device_there_and_room_for_its_bytes`, on a `FakeGuest` that clocks transactions
+  to the proxies of a real `SocketBoard`. `runner/src/i2c/tests.rs` covers the pointer arithmetic,
+  the wrapping, the device without a pointer, a START that ends the transfer under way, `set` and
+  `power_off`; `runner/src/socket_board/tests.rs` a proxy on each controller and the order of the
+  log (`every_controller_gets_a_proxy_of_each_device_and_their_transfers_go_into_the_log`) and
+  `asked_again_after_a_reset_the_board_ends_the_transfer_under_way` and
+  `a_transfer_goes_into_the_log_no_earlier_than_where_the_run_loop_last_took_it`;
+  `runner/src/cli/tests.rs` the
+  flag, its errors and its refusal on the P4 and the S31; `runner/src/protocol/tests.rs` the three
+  messages.
   The SD card slot: `the_peer_takes_the_card_out_and_puts_cards_in_at_their_times` (a card out,
   another in, then out and the first in again at one instant, each acknowledged at its time in
   the order sent, no `seq`, no turn of their own);

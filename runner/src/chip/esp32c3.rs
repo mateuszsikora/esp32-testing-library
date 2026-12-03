@@ -18,6 +18,7 @@ pub const PROFILE: Profile = Profile {
     uarts: 2,
     uart_pins: true,
     sd_spi: true,
+    i2c_buses: 1,
     wifi_station: true,
     wifi: true,
     no_wifi: "",

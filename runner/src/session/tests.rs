@@ -4,6 +4,7 @@ use super::*;
 use crate::chip::esp32::reset_console_rx;
 use crate::chip::esp32::{SLEEP_STEP, WAKE_MARGIN_TICKS, rtc};
 use crate::socket_board::{Recorder, SocketBoard};
+use esp_periph::i2c::I2cDevice;
 use esp_soc::BoardModel;
 use esp_soc::SocBus;
 use esp_soc::ble::HciController;
@@ -80,6 +81,12 @@ enum Act {
     BtInit,
     /// esp32sim notes one of its `[ble]` lines, which it keeps under `--bt`.
     BtLine(&'static str),
+    /// An I2C transaction, as esp32sim's controller clocks it to the board's devices: a START to
+    /// the address, these bytes written, and a STOP.
+    I2cWrite(u8, Vec<u8>),
+    /// A START to the address for a read, this many bytes read, and a STOP; what came back goes
+    /// into `i2c_read`.
+    I2cRead(u8, usize),
 }
 
 /// A guest that does what its script says at the cycles it says, and records UART bytes the way
@@ -143,6 +150,10 @@ struct FakeGuest {
     hint: u32,
     /// Each warm reset the run loop asked for: the cycle, the cause and the hint.
     requested: Vec<(u64, u32, u32)>,
+    /// With `--i2c-device`: what the board gave the chip's controller, and the bytes each
+    /// `Act::I2cRead` read, or `None` for a NACK.
+    i2c: Vec<(u8, u8, Box<dyn I2cDevice>)>,
+    i2c_read: Vec<(u64, Option<Vec<u8>>)>,
 }
 
 /// Why `FakeGuest` lost a received byte.
@@ -190,7 +201,30 @@ impl FakeGuest {
             bt_lines: VecDeque::new(),
             hint: 0,
             requested: Vec::new(),
+            i2c: Vec::new(),
+            i2c_read: Vec::new(),
         }
+    }
+
+    /// With the I2C devices of `--i2c-device` on its one controller, which is routed to their
+    /// pins.
+    fn with_i2c(mut self, devices: &i2c::Shared) -> Self {
+        self.board = SocketBoard::new(self.shared.clone(), None).with_i2c(devices.clone(), 1);
+        self.i2c = self.board.i2c_devices();
+        self
+    }
+
+    /// A START to `address` on the controller, as esp32sim's does it: every device hears it, the
+    /// ones it matches take the transfer.
+    fn i2c_start(&mut self, address: u8, read: bool) -> Vec<usize> {
+        self.board.advance_to(self.now);
+        let mut on = Vec::new();
+        for (k, (_, configured, device)) in self.i2c.iter_mut().enumerate() {
+            if device.start_address(*configured, address, read) {
+                on.push(k);
+            }
+        }
+        on
     }
 
     /// With its console on a UART0 without pins (`Profile::uart_pins`).
@@ -333,6 +367,26 @@ impl Guest for FakeGuest {
                     .extend(data),
                 Act::BtInit => *self.bt_inits.as_mut().expect("a guest with --no-bt") += 1,
                 Act::BtLine(line) => self.bt_lines.push_back(line.into()),
+                Act::I2cWrite(address, bytes) => {
+                    let on = self.i2c_start(address, false);
+                    for b in bytes {
+                        for &k in &on {
+                            self.i2c[k].2.write(b);
+                        }
+                    }
+                    for &k in &on {
+                        self.i2c[k].2.stop();
+                    }
+                }
+                Act::I2cRead(address, n) => {
+                    let on = self.i2c_start(address, true);
+                    let read = (!on.is_empty()).then(|| {
+                        let bytes = (0..n).map(|_| self.i2c[on[0]].2.read()).collect();
+                        self.i2c[on[0]].2.stop();
+                        bytes
+                    });
+                    self.i2c_read.push((self.now, read));
+                }
             }
         }
         self.now = end;
@@ -684,6 +738,7 @@ fn run_with(
         wifi: None,
         rom: &[],
         card: card.cloned(),
+        i2c: None,
         realtime: false,
         flash_out,
         hci: guest.hci.clone(),
@@ -1682,6 +1737,7 @@ fn a_signal_ends_the_slice_in_progress_with_stats() {
         wifi: None,
         rom: &[],
         card: None,
+        i2c: None,
         realtime: false,
         flash_out: None,
         hci: None,
@@ -1868,6 +1924,7 @@ fn on_the_emulator_the_slices_stop_a_guest_asleep_in_waiti_at_the_block_point() 
         wifi: None,
         rom: &[],
         card: None,
+        i2c: None,
         realtime: false,
         flash_out: None,
         hci: None,
@@ -1948,6 +2005,7 @@ fn on_the_emulator_a_byte_into_a_full_rx_fifo_is_lost_and_raises_the_overflow_in
         wifi: None,
         rom: &[],
         card: None,
+        i2c: None,
         realtime: false,
         flash_out: None,
         hci: None,
@@ -2024,6 +2082,7 @@ fn signalled(parent_gone: bool) -> (End, FakePeer) {
         wifi: None,
         rom: &[],
         card: None,
+        i2c: None,
         realtime: false,
         flash_out: None,
         hci: None,
@@ -2400,6 +2459,7 @@ fn on_the_emulator_gpio_in_reaches_the_guest_and_its_output_comes_back_as_gpio_o
         wifi: None,
         rom: &[],
         card: None,
+        i2c: None,
         realtime: false,
         flash_out: None,
         hci: None,
@@ -2798,6 +2858,7 @@ fn run_wifi_mode(
         wifi: Some(wifi),
         rom: &[],
         card: None,
+        i2c: None,
         realtime: false,
         flash_out: None,
         hci: None,
@@ -3452,6 +3513,7 @@ fn run_with_slot(seconds: f64, peer: FakePeer, slot: &sd_card::Shared) -> Run {
         wifi: None,
         rom: &[],
         card: Some(slot.clone()),
+        i2c: None,
         realtime: false,
         flash_out: None,
         hci: None,
@@ -3754,6 +3816,7 @@ fn run_realtime(seconds: f64, mut guest: FakeGuest, mut peer: FakePeer) -> Run {
         wifi: None,
         rom: &[],
         card: None,
+        i2c: None,
         realtime: true,
         flash_out: None,
         hci: None,
@@ -4098,6 +4161,7 @@ fn each_flash_dump_ack_starts_the_peer_timeout_again() {
         wifi: None,
         rom: &[],
         card: None,
+        i2c: None,
         realtime: false,
         flash_out: Some(out.0.as_path()),
         hci: None,
@@ -4933,4 +4997,202 @@ fn under_bt_esp32sim_s_other_lines_do_not_end_the_run() {
     let r = run_for(0.01, guest, FakePeer::new(&[], idle(None, None)), true);
     assert!(matches!(r.end, End::MaxSeconds), "{:?}", r.end);
     assert!(r.guest.bt_lines.is_empty());
+}
+
+/// The I2C devices of a run: one at 0x20 on SDA 8 and SCL 9 with an 8-bit pointer, holding
+/// `contents`.
+fn i2c_devices(contents: &[u8]) -> i2c::Shared {
+    let spec = i2c::Spec {
+        sda: 8,
+        scl: 9,
+        address: 0x20,
+        pointer: 1,
+        contents: None,
+    };
+    let mut devices = i2c::Devices::default();
+    devices
+        .devices
+        .push(i2c::Device::new(&spec, contents).unwrap());
+    Rc::new(RefCell::new(devices))
+}
+
+fn run_with_i2c(
+    seconds: f64,
+    mut guest: FakeGuest,
+    mut peer: FakePeer,
+    devices: &i2c::Shared,
+) -> Run {
+    let signal = AtomicBool::new(false);
+    let shared = guest.shared.clone();
+    let opts = Options {
+        end_cycle: (seconds * SECOND as f64) as u64,
+        console: false,
+        usb_console: false,
+        uart0_stream: false,
+        peer_timeout: None,
+        signal: &signal,
+        parent_gone: None,
+        wifi: None,
+        rom: &[],
+        card: None,
+        i2c: Some(devices.clone()),
+        realtime: false,
+        flash_out: None,
+        hci: None,
+        bt_images: None,
+        no_bt: false,
+    };
+    let (end, stats) = Session::new(&mut guest, &mut peer, shared, opts).run();
+    Run {
+        end,
+        stats,
+        guest,
+        peer,
+    }
+}
+
+fn i2c_set(t: u64, address: u8, register: u32, data: &[u8]) -> String {
+    format!(
+        r#"{{"type":"i2c_set","t":{t},"sda":8,"scl":9,"address":{address},"register":{register},"data":"{}"}}"#,
+        protocol::base64(data)
+    )
+}
+
+#[test]
+fn the_guests_i2c_transfers_reach_the_peer_and_its_i2c_set_changes_the_bytes_between_them() {
+    let devices = i2c_devices(&[0xaa, 0xbb]);
+    let guest = FakeGuest::new(vec![
+        (MS_CYCLES, Act::I2cWrite(0x20, vec![0x01, 0x11, 0x22])),
+        // the pointer, then a read from it: an address nobody answers between the two
+        (2 * MS_CYCLES, Act::I2cWrite(0x20, vec![0x00])),
+        (2 * MS_CYCLES + 10, Act::I2cRead(0x21, 1)),
+        (2 * MS_CYCLES + 20, Act::I2cRead(0x20, 3)),
+    ])
+    .with_i2c(&devices);
+    let mut first = true;
+    let peer = FakePeer::new(&[], move |turn| {
+        let mut out = Vec::new();
+        if std::mem::take(&mut first) {
+            out.push(i2c_set(3 * MS / 2, 0x20, 0, &[0x55]));
+        }
+        out.push(wait(turn.seq, Some(turn.t + 10 * MS), None));
+        out
+    });
+    let r = run_with_i2c(0.005, guest, peer, &devices);
+    assert!(matches!(r.end, End::MaxSeconds), "{:?}", r.end);
+    let writes = r.peer.of("i2c_write");
+    assert_eq!(writes.len(), 1, "a write of the pointer alone is none");
+    assert_eq!(num(writes[0], "t"), ns(MS_CYCLES));
+    assert_eq!(
+        (
+            num(writes[0], "sda"),
+            num(writes[0], "scl"),
+            num(writes[0], "address"),
+            num(writes[0], "register")
+        ),
+        (8, 9, 0x20, 1)
+    );
+    assert_eq!(data(writes[0]), [0x11, 0x22]);
+    let reads = r.peer.of("i2c_read");
+    assert_eq!(reads.len(), 1);
+    assert_eq!(
+        (num(reads[0], "register"), data(reads[0])),
+        (0, vec![0x55, 0x11, 0x22])
+    );
+    // the address nobody answers is a NACK, which the run does not report
+    assert_eq!(r.guest.i2c_read[0], (2 * MS_CYCLES + 10, None));
+    assert_eq!(r.guest.i2c_read[1].1, Some(vec![0x55, 0x11, 0x22]));
+    // not events: no seq
+    assert!(writes[0].get("seq").is_none());
+}
+
+#[test]
+fn the_devices_hold_their_declared_bytes_again_when_the_supply_goes_off() {
+    let devices = i2c_devices(&[0xaa, 0xbb]);
+    let guest = FakeGuest::new(vec![
+        (MS_CYCLES, Act::I2cWrite(0x20, vec![0x00, 0x01, 0x02])),
+        (2 * MS_CYCLES, Act::I2cWrite(0x20, vec![0x00])),
+        (2 * MS_CYCLES + 10, Act::I2cRead(0x20, 2)),
+        // after the power cycle, from the pointer at 0
+        (5 * MS_CYCLES, Act::I2cRead(0x20, 2)),
+    ])
+    .with_i2c(&devices);
+    let mut first = true;
+    let peer = FakePeer::new(&[], move |turn| {
+        let mut out = Vec::new();
+        if std::mem::take(&mut first) {
+            out.push(power(3 * MS, false));
+            out.push(power(4 * MS, true));
+        }
+        out.push(wait(turn.seq, Some(turn.t + 10 * MS), None));
+        out
+    });
+    let r = run_with_i2c(0.006, guest, peer, &devices);
+    assert!(matches!(r.end, End::MaxSeconds), "{:?}", r.end);
+    let reads: Vec<Vec<u8>> = r.peer.of("i2c_read").into_iter().map(data).collect();
+    assert_eq!(reads, [vec![0x01, 0x02], vec![0xaa, 0xbb]]);
+}
+
+#[test]
+fn a_reset_ends_the_transfer_under_way_before_the_reset_goes_out() {
+    let devices = i2c_devices(&[]);
+    let guest = FakeGuest::new(vec![(MS_CYCLES, Act::Reset(12))]).with_i2c(&devices);
+    // a write the guest began and the reset cut short
+    devices.borrow_mut().devices[0].start(0, true, false);
+    devices.borrow_mut().devices[0].write(0x05);
+    devices.borrow_mut().devices[0].write(0x77);
+    let r = run_with_i2c(
+        0.003,
+        guest,
+        FakePeer::new(&[], idle(Some(MS), None)),
+        &devices,
+    );
+    let types = r.peer.types();
+    let write = types
+        .iter()
+        .position(|&k| k == "i2c_write")
+        .expect("the write");
+    let reset = types.iter().position(|&k| k == "reset").expect("the reset");
+    assert!(write < reset, "{types:?}");
+}
+
+#[test]
+fn i2c_set_needs_a_device_there_and_room_for_its_bytes() {
+    for (line, error, with_devices) in [
+        (
+            i2c_set(0, 0x20, 0, &[1]),
+            "i2c_set without --i2c-device",
+            false,
+        ),
+        (
+            i2c_set(0, 0x21, 0, &[1]),
+            "i2c_set: no device at 0x21 on SDA GPIO 8, SCL GPIO 9",
+            true,
+        ),
+        (
+            i2c_set(0, 0x20, 255, &[1, 2]),
+            "i2c_set: register 255 and 2 bytes run past the device's 256 bytes",
+            true,
+        ),
+    ] {
+        let peer = FakePeer::new(&[], move |turn| {
+            vec![line.clone(), wait(turn.seq, None, None)]
+        });
+        let r = if with_devices {
+            let devices = i2c_devices(&[]);
+            run_with_i2c(
+                0.01,
+                FakeGuest::new(Vec::new()).with_i2c(&devices),
+                peer,
+                &devices,
+            )
+        } else {
+            run(0.01, FakeGuest::new(Vec::new()), peer)
+        };
+        assert!(
+            matches!(&r.end, End::Protocol(m) if m.contains(error)),
+            "{:?}",
+            r.end
+        );
+    }
 }

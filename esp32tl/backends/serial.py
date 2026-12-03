@@ -40,6 +40,7 @@ from esp32tl.interfaces.board import Board, Boot, ResetKind, Sleep, warm_reset
 from esp32tl.interfaces.condition import waiting
 from esp32tl.interfaces.console import ConsoleLines
 from esp32tl.interfaces.gnss import Gnss
+from esp32tl.interfaces.i2c import I2cBus
 from esp32tl.interfaces.lines import Lines
 from esp32tl.interfaces.modem import Modem
 from esp32tl.interfaces.sd_card import SdCard
@@ -279,6 +280,7 @@ class Serial(Board):
         if reference is not None:
             self._files[reference.resolve()] = ("recording", "app_recording")
         self._uarts: dict[str, Uart] = {}
+        self._i2c: dict[str, I2cBus] = {}
         self._wifi: Wifi | None = None
         # UART0 on the classic ESP32's pins, or the chip's USB-Serial/JTAG, which has no pins: the
         # port is then the chip's own USB device, and its baud means nothing to it.
@@ -541,6 +543,19 @@ class Serial(Board):
                     files=self._files,
                 )
         return self._uarts[interface]
+
+    def i2c(self, bus: str) -> I2cBus:
+        """The profile's I2C bus. Declaring a device on it skips the test: the parts on a real
+        board's buses are soldered on, and the harness puts none there."""
+        route = self.profile.i2c.get(bus)
+        if route is None:
+            raise BackendError(
+                f"the board profile {self.profile.name} has no i2c.{bus};"
+                f" its interfaces are {', '.join(self.profile.interfaces)}"
+            )
+        if bus not in self._i2c:
+            self._i2c[bus] = I2cBus(bus, route, asked=self._asked)
+        return self._i2c[bus]
 
     def _get_lines(self) -> Lines:
         if not self.profile.lines:

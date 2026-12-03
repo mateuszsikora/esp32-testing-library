@@ -29,9 +29,10 @@ import esp32tl
 from esp32tl import boards, recording, runtime
 from esp32tl.backends import esp32sim
 from esp32tl.backends.esp32sim import BackendError
-from esp32tl.boards import SdCardRoute
+from esp32tl.boards import I2cRoute, SdCardRoute
 from esp32tl.interfaces import RunEnded
 from esp32tl.interfaces.bluetooth import Bluetooth
+from esp32tl.interfaces.i2c import I2cBus
 from esp32tl.interfaces.sd_card import SdCard
 from esp32tl.interfaces.wifi import Wifi
 
@@ -874,6 +875,24 @@ def test_runner_command_selects_the_usb_console_of_a_profile_that_has_it(tmp_pat
     assert command[at - 4 : at] == ["--console", "both", "--peer-timeout", "0"]
 
 
+def test_runner_command_puts_the_devices_of_each_i2c_bus_on_the_board(tmp_path: Path) -> None:
+    fake_build(tmp_path)
+    app = esp32sim.load_app(str(tmp_path))
+    args = (Path("/r/runner"), Path("/r/rom.elf"), app, 300, Path("/l.sock"))
+    bus = I2cBus("main", I2cRoute(sda=21, scl=22))
+    assert "--i2c-device" not in esp32sim.runner_command(*args, i2c=(bus,))
+    bus.device(0x20, pointer=0)
+    bus.device(0x50, pointer=2)
+    command = esp32sim.runner_command(*args, i2c=(bus,))
+    at = command.index("--i2c-device")
+    assert command[at:] == [
+        "--i2c-device",
+        "sda=21,scl=22,address=0x20,pointer=0",
+        "--i2c-device",
+        "sda=21,scl=22,address=0x50,pointer=2",
+    ]
+
+
 def test_runner_command_puts_a_card_in_the_slot_once_the_test_inserts_one(tmp_path: Path) -> None:
     fake_build(tmp_path)
     app = esp32sim.load_app(str(tmp_path))
@@ -1672,7 +1691,7 @@ def test_the_lines_fixture_needs_a_profile_with_lines_and_a_drive_needs_power_on
     result.stdout.fnmatch_lines_random(
         [
             "*esp32sim: the board profile esp32-devkitc has no lines;"
-            " its interfaces are console, uart.gnss, sd_card, wifi, bluetooth",
+            " its interfaces are console, uart.gnss, sd_card, i2c.main, wifi, bluetooth",
             "*esp32sim: the test set up the level of modem.ri and the level of modem.pwrkey and"
             " never called board.power_on(): it ran no firmware",
         ]
@@ -2861,3 +2880,6 @@ def test_every_chip_but_the_classic_one_has_its_esp32sim_gaps_decided() -> None:
     # the S3, C3 and C6 have esp32sim's virtual station and access point (#229, G4 closed)
     for chip in ("esp32s3", "esp32c3", "esp32c6"):
         assert set(esp32sim.CHIP_GAPS[chip]) == {"sd_card"}, chip
+    # esp32sim's P4 and S31 match no I2C device by its pins: a test that declares one skips
+    for chip in ("esp32p4", "esp32s31"):
+        assert "does not tell its I2C controller" in esp32sim.CHIP_GAPS[chip]["i2c"], chip

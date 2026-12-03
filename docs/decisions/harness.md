@@ -6077,3 +6077,55 @@ the device would have sent. esp32tl would make up bytes the device never sent.
 
 **Rejected:** hiding the RST, by answering the device's close as if it had been a FIN. The RST is
 what the firmware's lwIP sends, and a test that never saw it would not catch the firmware's close.
+
+## A test puts register devices on a profile's I2C bus and writes a part's behaviour on top
+
+Status: decided (#378)
+
+A board profile names its I2C buses by their pins, `[i2c.<bus>]` with `sda` and `scl`, and
+`board.i2c(bus).device(address, pointer=1, contents=b"")` declares a register device there before
+the first `board.power_on()`. The runner answers the firmware from the device's bytes
+([runner decision](runner.md#the-i2c-devices-sit-in-the-runner-on-its-command-line-and-their-transfers-are-not-events));
+the test reads what the firmware wrote and read (`writes`, `reads`, `next_write`), and changes the
+bytes at the board's current instant (`set`), so an expander's output port is what the firmware last
+wrote and its input port what the test set. A touch controller's status, an expander that follows
+its pins, a sensor that converts on command, are the test's to write with them, as a model of a UART
+is.
+
+- **A device without a pointer holds 256 bytes, and each transfer starts at byte 0.** The issue
+  suggested a single cell. A part without registers often reads several bytes in one transfer, a
+  measurement's six bytes after a command, and a single cell would give the same byte six times;
+  with 256 bytes from 0 the test sets what a read returns, and a one-byte port reads and writes
+  byte 0 as a single cell would.
+- **A write of the register pointer alone is no write.** A read of a register begins with one, so
+  `writes` would hold one for every read and `next_write` would match it; the read records where it
+  started instead.
+- **`contents` is the harness's copy**, made from the declared bytes, the test's sets and the
+  firmware's writes in the order the link brings them, and restored at `board.power_off()`, so a
+  test reads the device without a turn of the socket. The runner applies a `set` at the first slice
+  boundary at or after the test's instant, under one CPU cycle later (protocol 6.1), and on the S3,
+  the C3 and the C6 that boundary can fall inside a transaction, whose controller clocks a byte per
+  tick: a firmware write that is under way, or ends, in that gap has its earlier bytes in the
+  runner's cells before the set and the whole write in the copy after it. No test has met it, and a
+  read of the device in the runner would cost a request and an answer in the turn, as `flash_dump`
+  does. Holding the set until no transfer is under way was not taken: the copy would then have the
+  set before a write the runner put after it, the same mismatch the other way.
+- **A set with the supply off is refused, and one the switch overtakes is dropped.** The part has
+  no power then. The link sends `power` ahead of the interfaces' inputs, so a set made in the turn
+  that switches the supply off would reach the runner after the switch, into a device without
+  power, which keeps it through the power-on: `I2cBus.power_off` drops the sets not sent yet.
+- **The devkit profiles carry an `[i2c.main]` bus** though no part sits on a devkit's pins, on the
+  classic ESP32, the S3, the C3 and the C6, because the devkit profiles carry the validation
+  images' pins, as their `uart.gnss` and `lines.echo` do: `firmware/i2c_devices` runs on them. The
+  issue suggested a bus only where a board has one on fixed pins; a project's board names its own
+  in a project-local profile.
+- **The serial backend skips a device**, at `device(...)`, through the capability declaration,
+  which gives it no `i2c`: the parts on a real board's bus are soldered on. On the ESP32-P4 and the
+  ESP32-S31 the esp32sim backend skips it with esp32sim's gap (`CHIP_GAPS`), since the runner
+  refuses the devices there.
+
+**Rejected:** part models in esp32tl, an expander or a touch controller by name. The first consumer
+needs a part no model library would have had, and the register file with the test's own code covers
+every part that answers from registers; a part model can be written on top of it later without a
+change to the wire. **Rejected:** a device declared after power-on, hot-plugged: no consumer has
+needed it, and the runner would have to attach a device esp32sim asks for only at a reset.

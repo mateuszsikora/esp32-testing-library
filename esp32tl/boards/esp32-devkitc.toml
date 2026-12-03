@@ -24,3 +24,9 @@ sclk = 14
 mosi = 15
 miso = 2
 cs = 13
+
+# firmware/i2c_devices's defaults: the bus the test puts its I2C devices on (board.i2c("main")).
+# A devkit has no part of its own on it; the pull-ups are the chip's.
+[i2c.main]
+sda = 21
+scl = 22

@@ -376,7 +376,7 @@ def test_hello_world(board: Board):
 ```
 
 `board.console`, `board.gnss`, `board.modem`, `board.lines`, `board.sd_card`, `board.wifi` and
-`board.bluetooth` expose the profile's interfaces. Access does not power on the board or select a
+`board.bluetooth` expose the profile's interfaces, and `board.i2c(bus)` its I2C buses. Access does not power on the board or select a
 UART source, with one exception: the first access to `board.bluetooth` puts the firmware's
 controller on the air, so it must come before `board.power_on()`. Missing profile interfaces fail
 when accessed; serial capabilities still skip unsupported calls.
@@ -392,10 +392,10 @@ The two styles differ in where a missing interface fails. `board.gnss` on a boar
 `board.bluetooth` with a build that holds no ELF, raises `BackendError` where the test body reaches
 it: the test fails there, after what the body did before, with a traceback through the backend and
 the message without a prefix, as
-`esp32tl.backends.esp32sim.BackendError: the board profile esp32-devkitc has no lines; its interfaces are console, uart.gnss, sd_card, wifi, bluetooth`.
+`esp32tl.backends.esp32sim.BackendError: the board profile esp32-devkitc has no lines; its interfaces are console, uart.gnss, sd_card, i2c.main, wifi, bluetooth`.
 The `gnss`, `modem`, `lines`, `sd_card` and `bt` fixtures turn the same `BackendError` into an
 error at setup, before the body runs, with no traceback and the backend's name before the message:
-`esp32sim: the board profile esp32-devkitc has no lines; its interfaces are console, uart.gnss, sd_card, wifi, bluetooth`.
+`esp32sim: the board profile esp32-devkitc has no lines; its interfaces are console, uart.gnss, sd_card, i2c.main, wifi, bluetooth`.
 A skip on the serial backend is a skip in either style, at the fixture or where the body reaches
 the interface.
 
@@ -416,7 +416,7 @@ A test imports from three modules, and from no other:
 
 | Module | What it holds |
 |---|---|
-| `esp32tl` | Every class, exception and constant a test names: the board (`Board`, `Boot`, `UptimeZero`, `Sleep`, `POWERON_RESET`, `DEEPSLEEP_RESET`, `RESET_REASONS`, `Condition`, `condition`), its profile (`BoardProfile`, `UartRoute`, `LineRoute`, `SdCardRoute`), the interfaces and what they return (`Console`, `ConsoleLine`, `Uart`, `Gnss`, `Modem`, `Lines`, `OutputLine`, `LineEvent`, `SdCard`, `CardImage`, `CardLayout`, `Wifi`, `EmulatedMacs` and `emulated_macs`, `Bluetooth`, `Tap`, ...), the sources and models (`Replay`, `Real`, `Model`, `ReactiveModel`, `IdleFramedModel`, `Timed`, `TimedAtRate`, `GnssReceiver`, `CasicFrame`, `ModemModel`, `ModemCommand`, `ModemRestart`, `ModemPower`, `ModeChange`, `Protocol`, `AT`, `PMTK`, `UBX`, `GNSS`), the build and the flash (`Build`, `FlashSnapshot`, `Namespaces`, `Typed`, `u8` to `i64`), the network and its services (`Internet`, `LinkChange`, `Broker`, `Message`, `MqttClient`, `ConnectionEnd`, `TEST_CLIENT`, `Publication`, `Registration`, `HttpServer`, `HttpRequest`, `HttpResponse`, `HttpHangUp`, `NtpExchange`, `DnsQuestion`, `TcpConnection`, `StreamService`, `StreamClose`, `CertificateAuthority`, ...), Bluetooth (`Air`, `SppPeer`, `BluetoothDevice`, `ChannelEvent`, `WrittenLine`, `Refusal`, `Pairing`, `BlePeripheral`, `BleCentral`, `BleDevice`, `GattService`, `GattCharacteristic`, `Advertisement`, `LeConnection`, `Disconnection`, `GattRead`, `GattWrite`, `Notification`, `Subscription`, `LePairing`, `Discovery`, `DiscoveredService`, `DiscoveredCharacteristic`, `LeEvent`, ...) and the exceptions (`NeverHappened`, `RunEnded`, `BoardOff`, `SourceError`, `BackendError`, `PeerError`, `AirError`, `BleError`, `ConnectionEnded`, `NotReachable`, ...). `esp32tl.__all__` lists them all |
+| `esp32tl` | Every class, exception and constant a test names: the board (`Board`, `Boot`, `UptimeZero`, `Sleep`, `POWERON_RESET`, `DEEPSLEEP_RESET`, `RESET_REASONS`, `Condition`, `condition`), its profile (`BoardProfile`, `UartRoute`, `LineRoute`, `SdCardRoute`, `I2cRoute`), the interfaces and what they return (`Console`, `ConsoleLine`, `Uart`, `Gnss`, `Modem`, `Lines`, `OutputLine`, `LineEvent`, `SdCard`, `CardImage`, `CardLayout`, `I2cBus`, `I2cDevice`, `I2cWrite`, `I2cRead`, `Wifi`, `EmulatedMacs` and `emulated_macs`, `Bluetooth`, `Tap`, ...), the sources and models (`Replay`, `Real`, `Model`, `ReactiveModel`, `IdleFramedModel`, `Timed`, `TimedAtRate`, `GnssReceiver`, `CasicFrame`, `ModemModel`, `ModemCommand`, `ModemRestart`, `ModemPower`, `ModeChange`, `Protocol`, `AT`, `PMTK`, `UBX`, `GNSS`), the build and the flash (`Build`, `FlashSnapshot`, `Namespaces`, `Typed`, `u8` to `i64`), the network and its services (`Internet`, `LinkChange`, `Broker`, `Message`, `MqttClient`, `ConnectionEnd`, `TEST_CLIENT`, `Publication`, `Registration`, `HttpServer`, `HttpRequest`, `HttpResponse`, `HttpHangUp`, `NtpExchange`, `DnsQuestion`, `TcpConnection`, `StreamService`, `StreamClose`, `CertificateAuthority`, ...), Bluetooth (`Air`, `SppPeer`, `BluetoothDevice`, `ChannelEvent`, `WrittenLine`, `Refusal`, `Pairing`, `BlePeripheral`, `BleCentral`, `BleDevice`, `GattService`, `GattCharacteristic`, `Advertisement`, `LeConnection`, `Disconnection`, `GattRead`, `GattWrite`, `Notification`, `Subscription`, `LePairing`, `Discovery`, `DiscoveredService`, `DiscoveredCharacteristic`, `LeEvent`, ...) and the exceptions (`NeverHappened`, `RunEnded`, `BoardOff`, `SourceError`, `BackendError`, `PeerError`, `AirError`, `BleError`, `ConnectionEnded`, `NotReachable`, ...). `esp32tl.__all__` lists them all |
 | `esp32tl.units` | The units: `Duration`, `Speed`, `Distance`, `Rate`, `Heading`, `Position`, their constructors (`ms`, `seconds`, `km_h`, `m`, ...), the compass points and `about` ([units](models-user.md#units)) |
 | `esp32tl.recording` | The recording format: reading and writing a recording, and its `Recording`, `Header`, `Event` and `ClockSwitch` ([the recording format](../recording-format.md)) |
 
@@ -1424,9 +1424,92 @@ def test_the_firmware_follows_ri_and_drives_pwrkey(board):
 - On a board profile without lines, `board.lines` raises `BackendError` where the test body
   reaches it, and the `lines` fixture is an error at setup
   ([where it fails](#one-board-and-its-interfaces)), with the message after `esp32sim: `:
-  `esp32sim: the board profile esp32-devkitc has no lines; its interfaces are console, uart.gnss, sd_card, wifi, bluetooth`.
+  `esp32sim: the board profile esp32-devkitc has no lines; its interfaces are console, uart.gnss, sd_card, i2c.main, wifi, bluetooth`.
 
 `NeverHappened`, `RunEnded`, `BoardOff`, `SourceError` and `LineEvent` are imported from `esp32tl`.
+
+### I2C devices
+
+`board.i2c(bus)` is the profile's I2C bus `[i2c.<bus>]`, its SDA and SCL pins
+([board profiles](board-profiles-user.md#i2c-buses)). Nothing answers on it until the test puts a
+device there: before `board.power_on()`, `bus.device(address, pointer=1, contents=b"")` declares a
+register device at the 7-bit `address`, and the firmware's transactions to that address reach it
+from power-on. Every other address gets a NACK, as on a board where nothing answers it, and
+ESP-IDF's `i2c_master` returns `ESP_ERR_INVALID_STATE`. A device is a register file, not a
+particular part: what an expander, a touch controller or a sensor does on top of its registers is
+the test's to write, from what the firmware wrote and with `set`, as a model of a UART is.
+
+- `pointer` is how many bytes of each write the device takes as its register pointer, big-endian:
+  `1`, a part with 8-bit registers, 256 bytes; `2`, one with 16-bit addresses, as an EEPROM, 65,536
+  bytes; `0`, one without, as an expander's port, 256 bytes whose every transfer starts at byte 0.
+  A write stores its data from the pointer on, a read reads from it, a byte at a time, wrapping at
+  the end. The pointer stays where a transfer left it.
+- `contents` is what the device holds at power-on, zeros elsewhere: bytes from byte 0, or bytes by
+  the register they start at, `{0x0100: b"\x01\x02"}`.
+- `device.writes` and `device.reads` are every write and read of the firmware's, oldest first, as
+  `I2cWrite` and `I2cRead`: `at`, on the board's clock, when the transfer ended; `register`, where
+  its data started, the pointer the write set or the one it found, `None` for a device without a
+  pointer; `data`, the bytes after the pointer's or the bytes read; and a read's `length`. A write of
+  the pointer alone, as before a read, is none: the read says where it started.
+- `device.next_write(register=None)` is a [described condition](#described-conditions) for the first
+  write after the call, or the first that starts at `register`.
+- `device.contents(register, length=1)` reads the device's bytes as the run has them now: the
+  declared ones, the test's `set`s and the firmware's writes as far as the link has brought them.
+- `device.set(register, data)` puts bytes into the device at the board's current instant; before
+  the first `board.power_on()`, into what it holds at power-on. On the classic ESP32 they land
+  between two of the firmware's transactions; on the S3, the C3 and the C6 they may land between two
+  bytes of one, as a real part's register can change while it is read. A transaction that starts
+  after the test's instant sees them whole. With the board's supply off it raises `BoardOff`
+  (`i2c.main 0x20.set(0x0, b'\x07'): the board is off, and the device with it: call
+  board.power_on() first`), and a `set` made in the turn that `board.power_off()` ends is dropped:
+  the device lost its power with the board.
+- The device answers the firmware at once: nothing waits for the test, and the run takes no turn
+  for a transfer. The test sees a transfer at the next turn after it.
+- When the board's supply goes off (`board.power_off()`) every device holds its declared bytes again,
+  its pointer at 0: the part loses its power with the board. `board.reset()`, of any kind, resets
+  the chip alone, and the devices keep what they hold.
+
+An I/O expander whose output port switches a display's backlight, and whose input port the firmware
+reads, as a test writes it on top of a device without a pointer:
+
+```python
+from esp32tl import Board
+from esp32tl.units import seconds
+
+
+def test_the_backlight_comes_on_and_the_button_is_read(board: Board):
+    expander = board.i2c("main").device(0x20, pointer=0, contents=b"\xff")
+    board.power_on()
+    # the output port: what the firmware last wrote
+    lit = board.wait_until(expander.next_write(), within=seconds(2))
+    assert lit.data[0] & 0x01, "backlight off"
+    # the input port: what the firmware reads next, a button pulled low
+    expander.set(0, b"\xfe")
+    board.console.expect_exact("button pressed", timeout=1)
+```
+
+What it refuses:
+
+- An unknown bus raises `BackendError` where the test body reaches it, with the profile's
+  interfaces: `the board profile gps-alarm-clock has no i2c.main; its interfaces are console,
+  uart.gnss, lines.alarm, wifi, bluetooth`.
+- A device after the first `board.power_on()`, `SourceError: I2cBus.device: declare a device before
+  power_on()`; a second one at an address, `SourceError: i2c.main.device: i2c.main has a device at
+  0x20 already`; an address outside 0x08 to 0x77, `ValueError: i2c.main.device: address 0x78 is not
+  a 7-bit address from 0x08 to 0x77`; a pointer other than 0, 1 or 2; contents past the device's
+  end, or overlapping, `ValueError: i2c.main.device: contents at 0x1 overlaps the bytes before`.
+- `set` and `contents` past the end raise `ValueError`, as `i2c.main 0x20.set: 2 bytes from
+  register 0xff run past the device's 256 bytes`, and `set` once the run has ended `RunEnded`.
+  `next_write(register)` on a device without a pointer raises `ValueError`: its writes have no
+  register.
+- On the serial backend a device skips the test: `serial: i2c.main takes no model source on this
+  backend` ([serial backend](serial-backend-user.md)). On the ESP32-P4 and the ESP32-S31 the
+  esp32sim backend skips it too, with the reason
+  ([esp32sim backend](esp32sim-backend-user.md#chips-other-than-the-classic-esp32)).
+
+The report of a test that has devices lists each with its writes and reads, under
+`i2c.<bus>: SDA GPIO N, SCL GPIO N`, and `user_properties` has them under `i2c`
+([esp32sim backend](esp32sim-backend-user.md)).
 
 ### Waking from deep sleep
 
@@ -1786,7 +1869,7 @@ to read only the firmware side. The model adds a 1 ms response latency to the li
 See [the modem guide](modem-user.md) for signal, registration, power, clock and operator, a hung
 modem and RESET, command history and limits.
 There is no default modem route on `esp32-devkitc`: `board.modem` there raises
-`BackendError: the board profile esp32-devkitc has no uart.modem; its interfaces are console, uart.gnss, sd_card, wifi, bluetooth`
+`BackendError: the board profile esp32-devkitc has no uart.modem; its interfaces are console, uart.gnss, sd_card, i2c.main, wifi, bluetooth`
 where the test body reaches it, and the `modem` fixture is an error at setup with the same message
 after `esp32sim: ` ([where it fails](#one-board-and-its-interfaces)).
 
