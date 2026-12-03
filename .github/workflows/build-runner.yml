@@ -89,9 +89,7 @@ jobs:
 
       - name: Check that the cache kept the tarball
         if: ${{ !inputs.version_only && (steps.cache.outputs.cache-hit != 'true') }}
-        uses: actions/cache/restore@v6
+        uses: ./.github/actions/check-cache-kept
         with:
           path: build/ci/runner.tar
           key: ${{ steps.key.outputs.key }}-${{ runner.os }}-${{ runner.arch }}
-          lookup-only: true
-          fail-on-cache-miss: true

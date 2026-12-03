@@ -222,12 +222,10 @@ jobs:
 
       - name: Check that the cache kept the tarball
         if: ${{ !inputs.version_only && (steps.cache.outputs.cache-hit != 'true') }}
-        uses: actions/cache/restore@v6
+        uses: ./.github/actions/check-cache-kept
         with:
           path: build/ci/firmware-${{ matrix.group }}.tar
           key: ${{ steps.key.outputs.key }}-${{ matrix.group }}
-          lookup-only: true
-          fail-on-cache-miss: true
 
       # Fetched once here rather than by all the test jobs at the same time.
       # Saved at the end of the job and not checked: a miss in the test jobs

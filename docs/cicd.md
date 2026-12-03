@@ -148,14 +148,17 @@ is a new key too.
 
 On a miss, a build job saves its tarball in the step "Save the tarball" (`actions/cache/save`)
 right after building it, then checks that the cache kept it: the step "Check that the cache kept
-the tarball" looks the key up (`lookup-only`) and fails the build job on a miss with `Failed to
-restore cache entry. Exiting as fail-on-cache-miss is set. Input key: <key>`. A failed save does not
-fail its step: `Failed to save: Unable to reserve cache with key <key>, another job may be creating
-this cache.` is a plain log line, not even a warning, and other failures are a warning or an error
-annotation. Without the check the build job would stay green and every test job would fail on the
-miss instead. On a hit, a build job saves and checks nothing. The ROM ELF entry and PlatformIO's
-core directory are saved by `actions/cache` at the end of `firmware (idf-1)` and `firmware (platformio)`, respectively, and not checked, since
-a miss only downloads them again.
+the tarball" (`.github/actions/check-cache-kept/action.yml`) looks the key up (`lookup-only`). An
+entry is not always visible the moment its save returns, so on a first miss the step logs `No entry
+under <key> yet; looking again in 30 seconds.`, waits, and looks once more, and only that second
+miss fails the build job with `Failed to restore cache entry. Exiting as fail-on-cache-miss is set.
+Input key: <key>`. A failed save does not fail its step: `Failed to save: Unable to reserve cache
+with key <key>, another job may be creating this cache.` is a plain log line, not even a warning,
+and other failures are a warning or an error annotation. Without the check the build job would stay
+green and every test job would fail on the miss instead. On a hit, a build job saves and checks
+nothing. The ROM ELF entry and PlatformIO's core directory are saved by `actions/cache` at the end
+of `firmware (idf-1)` and `firmware (platformio)`, respectively, and not checked, since a miss only
+downloads them again.
 
 | Cache entry | Key | Saved by | A miss in `test` |
 |---|---|---|---|
@@ -181,12 +184,12 @@ until it is deleted:
 gh cache delete <key>
 ```
 
-When "Check that the cache kept the tarball" fails, re-run the build job. A second job that built
-the same key at the same time and was still uploading it has finished its upload by then, and the
-re-run hits its entry. If the re-run fails the same way, the key is blocked: an entry under it was
-reserved and never finished. `gh cache list` does not show such an entry, so `gh cache delete`
-cannot remove it; a change to the affected build workflow makes a new key. TODO(owner): whether a blocked key frees
-itself, and after how long.
+When "Check that the cache kept the tarball" fails, both lookups, 30 seconds apart, missed. Re-run
+the build job. A second job that built the same key at the same time and was still uploading it has
+finished its upload by then, and the re-run hits its entry. If the re-run fails the same way, the
+key is blocked: an entry under it was reserved and never finished. `gh cache list` does not show
+such an entry, so `gh cache delete` cannot remove it; a change to the affected build workflow makes
+a new key. TODO(owner): whether a blocked key frees itself, and after how long.
 
 ## `firmware`
 

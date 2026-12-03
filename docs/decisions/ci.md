@@ -131,6 +131,25 @@ warning, so the job stays green.
 the same question with an action the job already uses, while `gh cache list` would also need
 `actions: read` on a token that has `contents: read` only.
 
+## A build job looks its key up once more 30 seconds after a miss
+
+Status: decided (#384)
+
+A first miss is looked up once more after 30 seconds, and only the second miss fails the job
+(`.github/actions/check-cache-kept/action.yml`). This refines [the check
+above](#a-build-job-fails-when-the-cache-did-not-keep-its-tarball). The single lookup, 0.2 to 0.4
+seconds after the save returned, failed `firmware (chips-1)` of the run for #375 and `firmware
+(examples-1)` of the run for #382 on `main`, on 1 and 3 December 2026. Both entries had been saved:
+each was listed under its key with a `created_at` before the failed lookup, and only those two had
+a `last_accessed_at` equal to their `created_at`, where every entry whose lookup hit had been
+accessed 0.2 to 0.4 seconds later. No test job of either run started. Neither failed job was
+re-run, so how long an entry stays invisible was not measured: 30 seconds and one retry are a guess
+with a wide margin over the observed lag. TODO(owner): how long a saved entry can stay invisible to
+a lookup.
+
+**Rejected:** a fixed wait before every check, because it would delay every build job on a miss,
+where the second lookup costs time only when the first one missed.
+
 ## Each cache key hashes the whole workflow and the Makefile
 
 Status: superseded (#48)

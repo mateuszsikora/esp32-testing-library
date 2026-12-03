@@ -250,7 +250,7 @@ Labels follow from the type, the scope and the paths touched:
 | `harness` (`esp32tl/`, `tests/`) | `area:harness` |
 | `runner` (`runner/`) | `area:runner` |
 | `firmware` (`firmware/`) | `area:firmware` |
-| `Makefile`, `pyproject.toml`, `.pre-commit-config.yaml`, `scripts/`, `.github/workflows/` | `area:ci` |
+| `Makefile`, `pyproject.toml`, `.pre-commit-config.yaml`, `scripts/`, `.github/workflows/`, `.github/actions/` | `area:ci` |
 | type `feat` | `enhancement` |
 | type `fix` | `bug` |
 | type `docs` | `documentation` |
