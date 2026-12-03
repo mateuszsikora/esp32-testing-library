@@ -772,16 +772,19 @@ Wi-Fi options in `config/sdkconfig.json`. `tests/test_http_request.py` and
 
 `firmware/http_server/main/main.c`, one file; `main/CMakeLists.txt` asks for `esp_wifi`,
 `esp_netif`, `esp_event`, `esp_timer`, `nvs_flash`, `esp_http_server` and `json` (cJSON), and the
-project has no `sdkconfig.defaults`. `app_main` initialises NVS (erasing it when it has no free
-pages or a new version), the default event loop and the Wi-Fi station netif, registers `on_event`
-for every `WIFI_EVENT` and for `IP_EVENT_STA_GOT_IP`, and starts the station with `SSID` `myssid`,
-`PASSWORD` `mypassword` and an auth mode threshold of `WIFI_AUTH_WPA2_PSK`. `on_event` calls
-`esp_wifi_connect()` at `WIFI_EVENT_STA_START` and after every `WIFI_EVENT_STA_DISCONNECTED`, and at
-the first `IP_EVENT_STA_GOT_IP` calls `start_server`, which registers `/status` (`HTTP_GET`),
-`/echo` with `HTTP_POST` and `HTTP_PUT` (both `echo`), `/echo` with `HTTP_DELETE` (`forget`) and
-`/refuse` with `HTTP_POST` (`refuse`), five of the default eight URI handlers, on
-`HTTPD_DEFAULT_CONFIG()`: port 80, seven sockets, no LRU purge and no TCP keep-alive, so the device
-sends nothing the test did not ask for.
+project has no `sdkconfig.defaults`. Its `CMakeLists.txt` sets `PROJECT_VER` to `1`, so the boot
+prints `App version:      1` whatever the checkout: from `git describe`, the version would be a
+commit hash in CI and `1` in a worktree whose `.git` the container cannot read, and its length moves
+the times `tests/test_http_server.py` quotes by a millisecond. `app_main` initialises NVS (erasing
+it when it has no free pages or a new version), the default event loop and the Wi-Fi station netif,
+registers `on_event` for every `WIFI_EVENT` and for `IP_EVENT_STA_GOT_IP`, and starts the station
+with `SSID` `myssid`, `PASSWORD` `mypassword` and an auth mode threshold of `WIFI_AUTH_WPA2_PSK`.
+`on_event` calls `esp_wifi_connect()` at `WIFI_EVENT_STA_START` and after every
+`WIFI_EVENT_STA_DISCONNECTED`, and at the first `IP_EVENT_STA_GOT_IP` calls `start_server`, which
+registers `/status` (`HTTP_GET`), `/echo` with `HTTP_POST` and `HTTP_PUT` (both `echo`), `/echo`
+with `HTTP_DELETE` (`forget`) and `/refuse` with `HTTP_POST` (`refuse`), five of the default eight
+URI handlers, on `HTTPD_DEFAULT_CONFIG()`: port 80, seven sockets, no LRU purge and no TCP
+keep-alive, so the device sends nothing the test did not ask for.
 
 `respond` counts the request in `served`, sets the status and `application/json`, and when the
 request's `Connection` header is `close` (case-insensitive, read into 16 bytes) sets the same header
