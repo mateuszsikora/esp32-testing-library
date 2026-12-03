@@ -1,0 +1,33 @@
+name: Check that the cache kept the tarball
+description: >-
+  Look a key just saved with actions/cache/save up again and fail on a miss. An entry is not
+  always visible at once: a first miss waits 30 seconds and asks once more.
+inputs:
+  path:
+    description: Path the entry was saved from.
+    required: true
+  key:
+    description: Exact key the entry was saved under.
+    required: true
+runs:
+  using: composite
+  steps:
+    - id: first
+      uses: actions/cache/restore@v6
+      with:
+        path: ${{ inputs.path }}
+        key: ${{ inputs.key }}
+        lookup-only: true
+    - name: Wait for the entry to become visible
+      if: steps.first.outputs.cache-hit != 'true'
+      shell: bash
+      run: |
+        echo "No entry under ${{ inputs.key }} yet; looking again in 30 seconds."
+        sleep 30
+    - if: steps.first.outputs.cache-hit != 'true'
+      uses: actions/cache/restore@v6
+      with:
+        path: ${{ inputs.path }}
+        key: ${{ inputs.key }}
+        lookup-only: true
+        fail-on-cache-miss: true
