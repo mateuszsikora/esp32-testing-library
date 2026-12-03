@@ -46,7 +46,7 @@ paths, names, defaults and messages quoted verbatim, and `TODO(owner): …` wher
 | `esp32tl/net/` | `docs/features/network-user.md` and/or `-technical.md` (F22) |
 | `esp32tl/runtime.py` | `docs/features/runtime-user.md` (F27) |
 | Any other path under `esp32tl/` (the rest of `sources/`, a new module) | A new `docs/features/<feature>-user.md` / `-technical.md` (an edit to an existing one does not count), and a row in the ownership map (F12) |
-| `.github/workflows/` | `docs/cicd.md` (C1) |
+| `.github/workflows/`, `.github/actions/` | `docs/cicd.md` (C1) |
 | `Makefile`, `.pre-commit-config.yaml`, `scripts/fetch-rom-elf`, `scripts/venv-tool`, `runner/rust-toolchain.toml` | `docs/guides/development.md` (C2 to C6) |
 | `pyproject.toml` | Dependencies and packaging: `docs/guides/development.md`; `[tool.pytest]`: `docs/guides/testing.md`; entry points: the plugin or CLI doc (C7) |
 | `tests/conftest.py` | `docs/guides/testing.md` (C8) |

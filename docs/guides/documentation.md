@@ -33,7 +33,7 @@ Test files are left out before any rule runs: `tests/test_*.py`, `*.test.*`, `*.
 runner's unit tests live in `tests.rs` files of their own for this reason, not in inline
 `mod tests { ... }` blocks.
 
-Files whose only change is a version bump are left out next: `uses: …@ref` in a workflow, `rev:`
+Files whose only change is a version bump are left out next: `uses: …@ref` in a workflow or a local action, `rev:`
 in `.pre-commit-config.yaml`, the version of a dependency in `pyproject.toml`, and changes only
 to `[project].version` in `pyproject.toml` or `[package].version` in `runner/Cargo.toml`. The
 package-version filter preserves every other character and is scoped to the owning table; a

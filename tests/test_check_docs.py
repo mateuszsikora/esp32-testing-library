@@ -213,6 +213,33 @@ def test_a_bump_with_another_change_needs_docs(repo: Path) -> None:
     assert "[C1]" in result.stdout
 
 
+ACTION = """\
+runs:
+  using: composite
+  steps:
+    - uses: actions/cache/restore@v6
+"""
+
+
+def test_a_local_action_change_needs_docs(repo: Path) -> None:
+    write(repo, ".github/actions/check/action.yml", ACTION)
+    commit(repo)
+    result = run(repo)
+    assert not passes(result)
+    assert "[C1]" in result.stdout
+
+
+def test_a_local_action_bump_passes(repo: Path) -> None:
+    write(repo, ".github/actions/check/action.yml", ACTION)
+    commit(repo, "action")
+    git(repo, "switch", "-q", "main")
+    git(repo, "merge", "-q", "--ff-only", "work")
+    git(repo, "switch", "-q", "work")
+    write(repo, ".github/actions/check/action.yml", ACTION.replace("@v6", "@v7"))
+    commit(repo)
+    assert passes(run(repo))
+
+
 def test_a_new_dependency_is_no_bump(repo: Path) -> None:
     write(repo, "pyproject.toml", PYPROJECT.replace('    "ruff', '    "mypy==2.4.1",\n    "ruff'))
     commit(repo)

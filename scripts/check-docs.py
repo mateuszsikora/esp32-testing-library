@@ -267,9 +267,9 @@ FEATURES.append(
 CROSS_CUTTING = [
     Rule(
         "C1",
-        r"^\.github/workflows/",
+        r"^\.github/(workflows|actions)/",
         r"^docs/cicd\.md$",
-        "CI workflow changed: update docs/cicd.md",
+        "CI workflow or local action changed: update docs/cicd.md",
     ),
     Rule(
         "C2",
@@ -379,7 +379,7 @@ TEST_FILES = [
 # esp32sim revision, the Rust toolchain, the ESP-IDF image and the ROM release are documented, and
 # a bump of one of those asks for its documentation like any other change.
 VERSION_LINES = {
-    r"^\.github/workflows/[^/]+\.ya?ml$": re.compile(
+    r"^\.github/(workflows/|actions/(.+/)?)[^/]+\.ya?ml$": re.compile(
         r"^(\s*(?:-\s+)?uses:\s*[^@\s]+@)\S+\s*(#.*)?$"
     ),
     r"^\.pre-commit-config\.yaml$": re.compile(r"^(\s*(?:-\s+)?rev:\s*)\S+\s*(#.*)?$"),

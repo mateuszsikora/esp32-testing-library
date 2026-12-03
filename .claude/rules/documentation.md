@@ -6,6 +6,7 @@ paths:
   - "tools/**"
   - "scripts/**"
   - ".github/workflows/**"
+  - ".github/actions/**"
   - "tests/conftest.py"
   - "Makefile"
   - "pyproject.toml"
@@ -35,7 +36,7 @@ the two differ. How to write each document: `docs/guides/documentation.md`.
 - `esp32tl/build.py` → `docs/features/builds-*.md`
 - `esp32tl/bluetooth/` → `docs/features/bluetooth-peer-*.md`
 - any other `esp32tl/` path → a new `docs/features/<feature>-*.md` and a row in the ownership map
-- `.github/workflows/` → `docs/cicd.md`
+- `.github/workflows/`, `.github/actions/` → `docs/cicd.md`
 - `Makefile`, `.pre-commit-config.yaml`, `scripts/fetch-rom-elf`, `scripts/venv-tool`,
   `runner/rust-toolchain.toml` → `docs/guides/development.md`
 - `pyproject.toml` → development guide, testing guide, or the plugin or CLI doc, by section

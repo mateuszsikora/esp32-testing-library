@@ -69,7 +69,7 @@ GitHub Action, a pre-commit hook or a Python dependency.
 | F25 | `^esp32tl/sources/real\.py$` | `^docs/features/real-source-` | Real source changed (the port, its stamps, the bound, what it refuses): update docs/features/real-source-*.md |
 | F26 | `^esp32tl/build\.py$` | `^docs/features/builds-` | Build loading changed (the kinds of build, their files and offsets, the chip check): update docs/features/builds-*.md |
 | F27 | `^esp32tl/runtime\.py$` | `^docs/features/runtime-` | Runtime installation changed: update docs/features/runtime-*.md |
-| C1 | `^\.github/workflows/` | `^docs/cicd\.md$` | CI workflow changed: update docs/cicd.md |
+| C1 | `^\.github/(workflows\|actions)/` | `^docs/cicd\.md$` | CI workflow or local action changed: update docs/cicd.md |
 | C2 | `^Makefile$` | `^docs/guides/development\.md$` | Makefile changed: update the make targets in docs/guides/development.md |
 | C3 | `^\.pre-commit-config\.yaml$` | `^docs/guides/development\.md$` | Pre-commit hooks changed: update docs/guides/development.md |
 | C4 | `^scripts/fetch-rom-elf$` | `^docs/guides/development\.md$` | ROM ELF setup changed: update docs/guides/development.md |
