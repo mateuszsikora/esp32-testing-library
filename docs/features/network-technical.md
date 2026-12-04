@@ -389,7 +389,8 @@ threads; a connect in progress ends within `CONNECT_SECONDS`. The backend calls 
   origin-form target, which starts with `/`, up to `?`; an absolute-form one, a scheme of letters,
   digits, `+`, `-` and `.` then `://`, what follows its authority up to `?`, or `/`; any other
   target as it is. `_answer` appends the `HttpRequest` to `requests`, then returns the served
-  `HttpResponse` or `HttpHangUp`, `404` with `not found\n`, or what the handler returns, called in
+  `HttpResponse` or `HttpHangUp`, `404` with `not found\n`, a WebSocket endpoint's refusal or its
+  `Switch` ([WebSocket endpoints](#websocket-endpoints-of-the-http-server)), or what the handler returns, called in
   `handlers.handling("the HTTP server's handler for '<path>'")`; it logs
   `http: <method> <target> → <status>`, or `http: <method> <target> → hung up (<how>)`, with
   `, after <after>` for a delayed one. A handler that
@@ -1434,7 +1435,7 @@ has arrived; in `trailers`, the same with `trailers incomplete`. The partial res
 never returned ([decision](../decisions/harness.md#an-http-response-cut-short-names-how-far-it-got-and-is-never-returned)).
 
 `HttpClient.request(method, path, ...)` is the one public way in: it checks the method against
-the RFC 9110 token pattern `_TOKEN`, the same one header names use, and refuses `CONNECT`, both
+the RFC 9110 token pattern `TOKEN`, the same one header names use, and refuses `CONNECT`, both
 before anything else, then hands the call to `_send`. `get` calls `request("GET", ...)`; `post`
 calls `_send` directly, naming itself, so its body messages keep saying `http_client.post`. `_send`
 builds the body from `body` or `json` for any method, and `_request` validates the path and the
@@ -1510,12 +1511,24 @@ client, #381, takes it too), and the test's client. The codec:
 
 `Internet.websocket(path, *, port=80, address=None, headers=None, subprotocols=())` calls
 `open_websocket`, which checks the path as `HttpClient._request` does, the subprotocols against
-`http_client._TOKEN`, and the headers against the same token pattern, against `_CONTROLLED`, the
+`http_client.TOKEN`, and the headers against the same token pattern, against `_CONTROLLED`, the
 fields the client writes itself, and for a name given twice in different cases (`headers name host
 more than once`), before `Internet._open(port, address, "websocket", call)` opens the connection, so
 a refusal opens none; `_open` checks `address` as `connect` does. `call`, `network.websocket('/ws')`
 (with `, port=…` when it is not 80 and `, address=…` when given), names the call in the checks'
 errors and in `NotReachable` alike. It writes the upgrade request in one `write`.
+
+What both ends the network holds share is the base class `_WebSocket`: the decoder and the
+reader, the histories, `send_text`, `send_binary`, `ping` and `close`, the conditions `closed`,
+`next_message` and `next_pong`, `_feed(data)`, which reads the device's bytes after the handshake
+up to its close frame, `_on`, which records and answers each frame, `_fail` and `_note_end`. Each
+end supplies its name and identity, its clock, how it writes, its masking key (`_key()`, `None` for
+the server's peer), how the TCP connection ended (`_over_tcp()`), how it closes its end after a
+protocol error (`_end_tcp()`), and the hooks `_ready(what)` (the client refuses to send before the
+`101`), `_unanswered()` (the client's conditions name unanswered SYNs), `_closed_by_device()` (the
+server's peer closes TCP there) and `_received_message(message)` (the server's peer calls its
+`on_message` there). `WebSocketConnection` below and `WebSocketPeer`
+([below](#websocket-endpoints-of-the-http-server)) are its two subclasses.
 
 `WebSocketConnection` registers `_update` among the `TcpConnection`'s observers, as `HttpExchange`
 does, so everything happens on the connection's notifications, during the board's turns, whether or
@@ -1573,6 +1586,80 @@ device's close and FIN, and two runs of one exchange that put the same bytes on 
 firmware](validation-firmware-technical.md#http_server)): an echo, a binary echo, a reply twice, a
 late reply past a short deadline, a ping, a close from either side, and a reset with a reply
 pending, which the device's console shows failing with `ESP_ERR_INVALID_ARG`.
+
+## WebSocket endpoints of the HTTP server
+
+`HttpServer.websocket(path, *, subprotocol=None, refuse=None, on_message=None)` makes a
+`WebSocketEndpoint` (`esp32tl/net/websocket_server.py`), which checks its arguments (the path with
+`served_path`, as `serve` does; `subprotocol` against `http_client.TOKEN`), and stores it in
+`_served[path]`, where a later `serve` or `websocket` replaces it. `esp32tl/net/http.py` imports
+the module `esp32tl.net.websocket_server` as `_websocket_server` at its end, since the endpoint is
+built on `Upgrading`, `Switch`, `HttpRequest` and `HttpResponse`: a module import binds the module
+even while it is still being imported, and `websocket` and its annotations read its names only when
+they run or are evaluated, so the two modules import in either order.
+
+`WebSocketEndpoint` is an `Upgrading`, what serves a path by taking its connections over.
+`HttpServer.accept` now gives the `_Exchange` the device's address and port, and
+`HttpServer._answer(request, peer)`, after recording the request, calls
+`Upgrading._upgrade(request, peer)` for such a path. It returns an `HttpResponse` that refuses the
+request, the test's `refuse` or a `400` from `invalid_upgrade`, which returns the reason and the
+header fields of the `400` (the method, the version, exactly one `Host`, whose value `_is_host` takes as RFC 3986's `host [ ":" port ]`: a reg-name of unreserved and sub-delims characters and well-formed percent escapes, which covers an IPv4 address, or an IP literal in brackets, an IPv6 address that `ipaddress.IPv6Address` takes, without a zone identifier, or an IPvFuture, the `Upgrade` and
+`Connection` tokens, one `Sec-WebSocket-Key` that base64-decodes to 16 bytes, the
+`Sec-WebSocket-Protocol` elements of every such field, each an `http_client.TOKEN` and none named
+twice, and `Sec-WebSocket-Version` exactly `13`, in that order; the version is checked apart from the rest, and only its failure carries
+`Sec-WebSocket-Version: 13`), which `_Exchange` sends and closes as any response, `after`
+included; or a `Switch`: `head`, the `101`'s bytes, and `open(write, close)`. `_answer` logs `http:
+GET /ws → 101` for a `Switch`, and the endpoint logs the refusal or the opening itself.
+
+For a `Switch`, `_Exchange.on_data` keeps the bytes after the request's body, writes `head`, calls
+`open` with its own `write` and `close`, which builds the `WebSocketPeer`, appends it to the
+endpoint's connections and logs `websocket: <address>:<port> GET /ws open`, and keeps the peer in
+`_upgraded`; it then feeds the peer the bytes it kept, if any. From then on `on_data` and
+`on_close` go to the peer before anything else: the exchange no longer parses HTTP. `_feed` stops
+reading at the device's close frame and also once `_reset` is set: a handler that reset the
+connection at a message leaves the frames behind it, in the same data, unread, a bad frame
+included. The subprotocol
+is the endpoint's when it is among the comma-separated values of every `Sec-WebSocket-Protocol`
+field of the request, compared exactly; no `Sec-WebSocket-Extensions` is ever written.
+
+`WebSocketPeer` is a `_WebSocket` with `masked=True`: its decoder requires every frame of the
+device's to be masked, and `_key()` returns `None`, so its frames go unmasked. Its identity is
+`<address>:<port>` from the accept, its name `WebSocket <identity> <path>`. `on_data` feeds `_feed`
+and turns a `ProtocolError` into `_fail`, which sends a close frame with its code and calls the
+exchange's `close()`, a FIN; then, in a `finally`, it hands each error of `on_message` kept while
+the data was read to `test_error`, in order, so that the frames after a failing handler in the same
+data are read first, and `reraise` without a board raises the first once they are. `on_close` sets
+`_tcp`, the end `_over_tcp()` returns, to `its TCP connection ended` unless `reset()` set `its TCP
+connection was reset by the test` first, and logs an end without a close frame (`_note_end`) unless
+a protocol error failed the connection, whose close then caused it. `_closed_by_device` calls
+`close()` once the device's close frame has been answered or the test's went first: the server
+closes the TCP connection when both have crossed. `reset()` sets `_reset` and `_tcp`, logs, and
+calls `close(reset=True)`, the network's ABORT (`ip.Network._abort`): the RST goes at once, and the
+network's `on_close` notification follows within the call. The connection cannot tell the device's
+FIN from its RST: the network calls `on_close` for both.
+
+`_received_message` runs `on_message(message, peer)` inside `handling("the WebSocket endpoint's
+on_message handler for '/ws'")`, so `refuse_wait` and `refuse_board` name it
+([handlers](#a-handler-of-the-tests)), after the message is in `_messages`. A handler that returns
+anything but `None` gets a `TypeError`; that and any `BaseException` it raises are logged as
+`websocket: <identity> on_message failed: <type>: <error>` and kept for `test_error`. The handler
+runs in `on_data`, during the network's receipt of the segment that completed the message, at the
+segment's time: what it sends is written in the same turn.
+
+`tests/test_net_websocket.py` covers the endpoint against a device client of handmade bytes on the
+server's side of a connection: the `101` and RFC 6455's accept value, the request recorded, the
+subprotocol chosen or not and no extension, each invalid upgrade with its `400` and reason, a
+`refuse` and a new endpoint that accepts the next attempt, `serve` and `websocket` replacing each
+other, messages fed a byte at a time with their times, unmasked frames from the server, a frame
+right behind the upgrade, an unmasked frame from the device failing the connection with 1002, a
+close from either side and the server's FIN after it, a reset, an end without a close frame, the
+handler's calls and their time, its errors through `test_error` and without a board, a reset in
+the handler that leaves the rest of its segment unread, and the arguments `websocket` refuses; and,
+through `ip.Network` with handmade TCP segments, the handler's answer in the turn of the segment
+and the RST of `reset()`. `tests/test_net_tls.py::test_a_websocket_endpoint_answers_behind_tls`
+opens one behind `network.listen(443, network.http, tls=ca)` with Python's `ssl` as the client. `tests/test_websocket_client.py` runs
+it against `firmware/websocket_client` ([validation
+firmware](validation-firmware-technical.md#websocket_client)).
 
 ## Host link behind a virtual station
 

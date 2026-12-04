@@ -168,6 +168,8 @@ from esp32tl.net.websocket import WebSocketConnection as WebSocketConnection
 from esp32tl.net.websocket import WebSocketMessage as WebSocketMessage
 from esp32tl.net.websocket import WebSocketOpen as WebSocketOpen
 from esp32tl.net.websocket import WebSocketPong as WebSocketPong
+from esp32tl.net.websocket_server import WebSocketEndpoint as WebSocketEndpoint
+from esp32tl.net.websocket_server import WebSocketPeer as WebSocketPeer
 from esp32tl.sources.model import IdleFramedModel as IdleFramedModel
 from esp32tl.sources.model import Model as Model
 from esp32tl.sources.model import ReactiveModel as ReactiveModel
@@ -347,8 +349,10 @@ __all__ = [
     "UptimeZero",
     "WebSocketClose",
     "WebSocketConnection",
+    "WebSocketEndpoint",
     "WebSocketMessage",
     "WebSocketOpen",
+    "WebSocketPeer",
     "WebSocketPong",
     "Wifi",
     "WrittenLine",

@@ -137,7 +137,7 @@ the containers, and once inside each, which builds. With `IDF_LOCAL=1` it runs o
      ([`http_request`](#http_request)), `pppos_client` what `firmware/pppos_client/prepare.py`
      prints ([Pinned esp-protocols source](#pinned-esp-protocols-source)), `nmea_reader` is `$PWD/firmware/nmea_reader`,
      `gpio_echo` `$PWD/firmware/gpio_echo`, `sd_remount` `$PWD/firmware/sd_remount`, `modem_at`
-     `$PWD/firmware/modem_at`, `modem_recovery` `$PWD/firmware/modem_recovery`, `nvs_reader` `$PWD/firmware/nvs_reader`, `uart_rate_switch` `$PWD/firmware/uart_rate_switch`, `reset_reasons` `$PWD/firmware/reset_reasons`, `i2c_devices` `$PWD/firmware/i2c_devices`, `rgb_panel` and `rgb_panel_psram` `$PWD/firmware/rgb_panel`, and `softap` `$PWD/firmware/softap`, the working directory being the repository's
+     `$PWD/firmware/modem_at`, `modem_recovery` `$PWD/firmware/modem_recovery`, `nvs_reader` `$PWD/firmware/nvs_reader`, `websocket_client` `$PWD/firmware/websocket_client`, `uart_rate_switch` `$PWD/firmware/uart_rate_switch`, `reset_reasons` `$PWD/firmware/reset_reasons`, `i2c_devices` `$PWD/firmware/i2c_devices`, `rgb_panel` and `rgb_panel_psram` `$PWD/firmware/rgb_panel`, and `softap` `$PWD/firmware/softap`, the working directory being the repository's
      root: in
      the container `/project/firmware/nmea_reader`, in a local build the checkout's own path), the
      build directory `$out/IMAGE/build`, or `$out/IMAGE/build-CHIP` for `IMAGE@CHIP`, whose
@@ -185,7 +185,7 @@ next build is still incremental; the marker, removed first, is what says it fini
 
 The Makefile's `firmware` target runs `FIRMWARE_OUT= firmware/build.sh`; the pattern rule
 `firmware/%/build/esp32tl-built` runs `FIRMWARE_OUT= firmware/build.sh $*`, and `test` depends on
-`$(FIRMWARE_IMAGES:%=firmware/%/build/esp32tl-built)` with `FIRMWARE_IMAGES := hello_world console_repl nmea_reader gpio_echo sdspi sd_remount modem_at modem_recovery nvs_reader pppos_client mqtt_session http_request http_server persistence ota_state timer_wake reset_reasons i2c_devices deep_sleep bt_spp_initiator bt_spp_initiator_psram bt_spp_ota bt_spp_ota_v2 hello_world_8mb uart_rate_switch`. `determinism` depends on
+`$(FIRMWARE_IMAGES:%=firmware/%/build/esp32tl-built)` with `FIRMWARE_IMAGES := hello_world console_repl nmea_reader gpio_echo sdspi sd_remount modem_at modem_recovery nvs_reader pppos_client mqtt_session http_request http_server websocket_client persistence ota_state timer_wake reset_reasons i2c_devices deep_sleep bt_spp_initiator bt_spp_initiator_psram bt_spp_ota bt_spp_ota_v2 hello_world_8mb uart_rate_switch`. `determinism` depends on
 the markers of `nmea_reader`, `pppos_client`, `mqtt_session`, `http_request` and `bt_spp_initiator`,
 and of the `position_tracker` example. `firmware/bt_spp_ota_v2/build/esp32tl-built` has
 `firmware/bt_spp_ota/build/esp32tl-built` as an order-only prerequisite, so that `make -j` builds
@@ -936,6 +936,67 @@ it against the access point of the `wifi` fixture
 ([network](network-technical.md#connections-the-test-opens)). `tests/test_firmware_build.py` checks
 that the local build builds it from `firmware/http_server`.
 
+## `websocket_client`
+
+`firmware/websocket_client/main/main.c`, one file; `main/CMakeLists.txt` asks for `esp_wifi`,
+`esp_netif`, `esp_event`, `nvs_flash` and `esp_websocket_client`. The project's `CMakeLists.txt`
+runs `firmware/pppos_client/prepare.py` with `dependencies/` in the build directory as the output,
+as `modem_recovery` does ([above](#modem-recovery-validation)), and takes
+`components/esp_websocket_client` of that esp-protocols tree, three levels above the
+`pppos_client` example the script prints: the archive's revision and SHA-256 are the ones pinned in
+`prepare.py` ([Pinned esp-protocols source](#pinned-esp-protocols-source)). It reads the component's
+`idf_component.yml` and stops the configuration with `esp_websocket_client is <line>, not 1.4.0`
+unless its `version:` line is `version: "1.4.0"`, so a change of the pinned archive cannot change
+the client the tests were written against unnoticed. `IDF_COMPONENT_MANAGER=0`: the component's
+dependencies (`lwip`, `esp-tls`, `tcp_transport`, `http_parser`, `esp_event`, `esp_timer`) are
+ESP-IDF's own. It has no `sdkconfig.defaults`: ESP-IDF's default `CONFIG_WS_TRANSPORT=y` is what
+the component needs to build. `PROJECT_VER` is `1`, as for `http_server`.
+
+`app_main` initialises NVS, the event loop and the station netif, registers `on_event` for every
+`WIFI_EVENT` and for `IP_EVENT_STA_GOT_IP`, and starts the station with `myssid`, `mypassword` and
+a `WIFI_AUTH_WPA2_PSK` threshold. `on_event` connects at `WIFI_EVENT_STA_START` and after every
+disconnection, and at the first address writes `ws://<gateway>/ws` into `uri` from the lease's
+gateway, `10.64.0.1` behind the access point, and gives the binary semaphore `start`. `app_main`
+takes it, makes the client with `esp_websocket_client_init` from `uri` and `reconnect_timeout_ms`
+2000 (`RECONNECT_MS`), everything else the component's default (`network_timeout_ms` 10 s, a ping
+once 10 s pass with nothing received, since every read resets that timer, a pong timeout of
+120 s, a 1024-byte buffer), registers `on_websocket` for every event,
+and then loops: it prints `websocket_client: connecting to <uri>`, starts the client, takes `start`
+again, waits `RECONNECT_MS` with `vTaskDelay` and prints `websocket_client: starting again`.
+
+`on_websocket` runs on the client's task. At `WEBSOCKET_EVENT_CONNECTED` it sends `hello` with
+`esp_websocket_client_send_text`, which takes the client's lock recursively, so it may be called
+there. At `WEBSOCKET_EVENT_DATA` it looks only at a whole, final frame (`fin` set, `payload_offset` 0
+and `data_len` equal to `payload_len`), so no fragment of a message is printed or answered, its
+final continuation (`op_code` 0) included: a text frame is printed and, when it is `ping-app` (8 bytes), answered
+with `pong-app`; a binary frame's length is printed; a close frame's code is printed from its first
+two bytes. Pings and pongs (`op_code` 9 and 10) also arrive as `DATA` events and are ignored; the
+component answers a ping itself. `WEBSOCKET_EVENT_ERROR` prints `error_handle.esp_ws_handshake_status_code`,
+the status of a refused upgrade, `0` for a transport error. `WEBSOCKET_EVENT_FINISH`, the last
+event of the client's task, gives `start`.
+
+The component reconnects by itself after a transport error or a refused handshake: its
+`esp_websocket_client_abort_connection` closes the transport, posts `DISCONNECTED` and waits
+`reconnect_timeout_ms` in `WEBSOCKET_STATE_WAIT_TIMEOUT`: it sleeps half of it at a time and
+connects once more than all of it has passed, so the next attempt comes more than 2 s and at most 3 s
+later, 3 s when the sleeps fall on whole ticks (read from `esp_websocket_client.c` at 1.4.0; after
+the test's reset, the emulator measured 3.001 s from the reset to the next upgrade). The tests hold
+an attempt after a refusal or a reset to at least 2 s and less than 3.1 s, and the start after a
+close to 2 s, less one 10 ms tick, and less than 2.1 s. A close frame from the
+server is different: the task answers it with an empty close frame, waits up to 1 s for the
+server's TCP close, posts `CLOSED`, sets `run` false and ends with `FINISH`, so nothing reconnects;
+`app_main`'s loop starts the client again `RECONNECT_MS` after `FINISH`, which ends on a FreeRTOS
+tick, up to 10 ms short of 2 s on the emulator.
+
+`tests/test_firmware_images.py::test_websocket_client_is_a_wifi_station_with_esp_websocket_client`
+checks target `esp32`, the flash files `0x1000` `bootloader/bootloader.bin`, `0x8000`
+`partition_table/partition-table.bin` and `0x10000` `websocket_client.bin`, all present,
+`WS_TRANSPORT` on, and that the build's `dependencies/` holds esp-protocols' `esp_websocket_client`
+at version 1.4.0. `tests/test_websocket_client.py` runs it against the access point of the `wifi`
+fixture and [`network.http.websocket`](network-technical.md#websocket-endpoints-of-the-http-server).
+`tests/test_firmware_build.py` checks that the local build builds it from
+`firmware/websocket_client`.
+
 ## `arduino_shell`
 
 `firmware/arduino_shell/platformio.ini` has a shared `[env]` section, the pinned platform URL,
@@ -1088,7 +1149,7 @@ top of each build directory, `config/sdkconfig.json`, and the `.bin` and `.elf` 
 |---|---|---|---|
 | `IDF_VERSION` | script constant | `v5.3.6` | the ESP-IDF tag of the container |
 | `CONTAINER` | script constant | `espressif/idf:$IDF_VERSION@sha256:cee52f0c4fdaf088992a7a739f5993154e95cf1d3ab61c24f5b40e6d56a3a070` | the image the build runs in, pinned by digest (a multi-arch index) |
-| `IMAGES` | script constant | `hello_world console_repl nmea_reader gpio_echo sdspi sd_remount modem_at modem_recovery nvs_reader pppos_client mqtt_session http_request http_server persistence ota_state timer_wake reset_reasons deep_sleep bt_spp_initiator bt_spp_initiator_psram bt_spp_ota bt_spp_ota_v2 hello_world_8mb uart_rate_switch` | the images, in build order; `project_of` maps each to its project |
+| `IMAGES` | script constant | `hello_world console_repl nmea_reader gpio_echo sdspi sd_remount modem_at modem_recovery nvs_reader pppos_client mqtt_session http_request http_server websocket_client persistence ota_state timer_wake reset_reasons i2c_devices deep_sleep bt_spp_initiator bt_spp_ota bt_spp_initiator_psram hello_world_8mb uart_rate_switch bt_spp_ota_v2` | the images, in build order; `project_of` maps each to its project |
 | `FIRMWARE_OUT` | environment | `firmware/` | where `IMAGE/build/` goes; empty means the default; `/out` inside the container |
 | `IDF_LOCAL` | environment | unset | `1` builds with the ESP-IDF of the calling shell |
 | `ESP32TL_CONTAINER` | environment, set by the host side | unset | marks the container side and names the image it records |
@@ -1114,7 +1175,7 @@ of PlatformIO's core directory hashes the same lines. Changing any of them, or a
 
 | Message | Cause |
 |---|---|
-| `unknown image 'NAME'; the images are: hello_world console_repl nmea_reader gpio_echo sdspi sd_remount modem_at modem_recovery nvs_reader pppos_client mqtt_session http_request http_server persistence ota_state timer_wake reset_reasons deep_sleep bt_spp_initiator bt_spp_initiator_psram bt_spp_ota bt_spp_ota_v2 hello_world_8mb uart_rate_switch` | an argument not in `IMAGES`; nothing written |
+| `unknown image 'NAME'; the images are: hello_world console_repl nmea_reader gpio_echo sdspi sd_remount modem_at modem_recovery nvs_reader pppos_client mqtt_session http_request http_server websocket_client persistence ota_state timer_wake reset_reasons i2c_devices deep_sleep bt_spp_initiator bt_spp_ota bt_spp_initiator_psram hello_world_8mb uart_rate_switch bt_spp_ota_v2` | an argument not in `IMAGES`; nothing written |
 | `ESP32TL_CONTAINER is set outside a container; unset it` | `ESP32TL_CONTAINER` set and no `/.dockerenv`; nothing written |
 | `IDF_LOCAL=1 needs ESP-IDF in the environment: source $IDF_PATH/export.sh first` | `IDF_LOCAL=1` without `idf.py` on `PATH` or without `IDF_PATH`; nothing written |
 | `needs Docker, or IDF_LOCAL=1 to build with a local ESP-IDF` | no `docker` on `PATH`; nothing written |
@@ -1172,8 +1233,8 @@ write their arguments to `$FAKE_LOG`, with a `PATH` holding only them and `cat`,
 - `test_local_build_runs_idf_py_and_records_how`: with no image named, every image in order,
   `hello_world` and `sdspi` from the fake `IDF_PATH`, `nmea_reader`, `gpio_echo`, `sd_remount`,
   `modem_at`, `modem_recovery` and `nvs_reader` from `firmware/`, `pppos_client` from what a fake `python3` prints,
-  `mqtt_session`, `persistence`, `ota_state`, `timer_wake`, `reset_reasons` and `i2c_devices`
-  from `firmware/`,
+  `mqtt_session`, `http_server`, `websocket_client`, `persistence`, `ota_state`, `timer_wake`,
+  `reset_reasons` and `i2c_devices` from `firmware/`,
   `http_request`
   from its copy, `.http_request-v9.9.9` in the output directory, which holds the fake example's
   `CMakeLists.txt`, and `deep_sleep`, `bt_spp_initiator`, `bt_spp_initiator_psram` and

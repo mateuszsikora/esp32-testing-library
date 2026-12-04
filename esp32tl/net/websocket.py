@@ -1,5 +1,7 @@
-"""WebSocket, RFC 6455: the frame codec, which either side uses, and the test's client of the
-device's server, `Internet.websocket(path)`, layered on a `TcpConnection` as `HttpExchange` is.
+"""WebSocket, RFC 6455: the frame codec, which either side uses, what both ends the network holds
+share (`_WebSocket`), and the test's client of the device's server, `Internet.websocket(path)`,
+layered on a `TcpConnection` as `HttpExchange` is. The server's end of the device's own client,
+`HttpServer.websocket(path)`, is in `esp32tl.net.websocket_server`.
 
 The codec: `encode_frame` builds one frame, masked with a key when given; `FrameDecoder` takes the
 bytes of one direction as they arrive, at any boundary, and returns each frame once it is whole;
@@ -26,7 +28,7 @@ from esp32tl.interfaces.condition import Condition, FirstFrom
 from esp32tl.interfaces.history import History
 from esp32tl.net.client import ConnectionEnded, TcpConnection
 from esp32tl.net.http import MAX_BODY, MAX_HEAD
-from esp32tl.net.http_client import _TOKEN, _fields
+from esp32tl.net.http_client import TOKEN, _fields
 from esp32tl.units import Duration
 
 CONTINUATION, TEXT, BINARY, CLOSE, PING, PONG = 0x0, 0x1, 0x2, 0x8, 0x9, 0xA
@@ -346,49 +348,71 @@ class WebSocketClose:
 _STATUS = re.compile(r"HTTP/1\.[01] ([1-5][0-9]{2}) ?([\t\x20-\x7e\x80-\xff]*)")
 
 
-class WebSocketConnection:
-    """One WebSocket the test opened to the device's server, on `connection`, its TCP connection.
+class _WebSocket:
+    """What both ends the network holds of a WebSocket share: the test's client of the device's
+    server (`WebSocketConnection`) and the server's peer of the device's client
+    (`WebSocketPeer`, in `esp32tl.net.websocket_server`). What the device sends is fed to
+    `_feed` as it arrives and recorded whether or not the test polls: whole messages in
+    `messages`, pongs in `pongs`, the device's close frame, which `closed` returns. A ping from
+    the device is answered at once with a pong (RFC 6455 §5.5.2), and its close with a close frame
+    carrying its code (§5.5.1). A protocol error from the device fails the connection: a close
+    frame with 1002, 1007 or 1009 goes, the network's end of the TCP connection closes, and every
+    condition raises the `ValueError`. `masked` says whether the device's frames must be masked,
+    as a client's are; the network's own are masked with `_key()` when it gives one."""
 
-    The upgrade request goes at once; `opened` returns the `101`. From then on the test sends with
-    `send_text`, `send_binary`, `ping` and `close`, and what the device sends is recorded as it
-    arrives, whether or not the test polls: whole messages in `messages`, pongs in `pongs`, and
-    the device's close frame, which `closed` returns. A ping from the device is answered at once
-    with a pong (RFC 6455 §5.5.2), and its close with a close frame carrying its code (§5.5.1).
-    A protocol error from the device fails the connection: a close frame with 1002, 1007 or 1009
-    goes, the test's end of the TCP connection closes, and every condition raises the
-    `ValueError`."""
-
-    def __init__(
-        self,
-        connection: TcpConnection,
-        path: str,
-        subprotocols: tuple[str, ...],
-        keys: KeySequence,
-        log: Callable[[str], None],
-    ) -> None:
-        self.connection, self.path, self.subprotocols = connection, path, subprotocols
-        self._keys = keys
+    def __init__(self, log: Callable[[str], None], *, masked: bool) -> None:
         self._log = log
-        self._accept = accept_value(keys.handshake)
-        # How far `connection.received` has been read: searched for the end of the 101's head,
-        # then fed to the decoder.
-        self._fed = 0
-        self._decoder = FrameDecoder(masked=False)
+        self._decoder = FrameDecoder(masked=masked)
         self._reader = MessageReader()
-        self._open: WebSocketOpen | None = None
         self._error: ValueError | ConnectionEnded | None = None
         self._messages: list[WebSocketMessage] = []
         self._pongs: list[WebSocketPong] = []
         self._device_close: WebSocketClose | None = None
-        self._close_sent = False  # the test's close frame, its own or its answer, has gone
+        self._close_sent = False  # the network's close frame, its own or its answer, has gone
         self._ended = False  # the end of the TCP connection is logged
         self._reset = False  # the test reset the connection, which `reset()` logged
-        connection._observers.append(self._update)
+
+    # What each end supplies.
 
     @property
     def name(self) -> str:
-        """`WebSocket device:80/1 /ws`, as conditions and errors name it."""
-        return f"WebSocket {self.connection.identity} {self.path}"
+        raise NotImplementedError
+
+    @property
+    def _identity(self) -> str:
+        """What the transcript's events name the connection by, as `device:80/1`."""
+        raise NotImplementedError
+
+    def _now(self) -> int:
+        raise NotImplementedError
+
+    def _write(self, data: bytes) -> None:
+        raise NotImplementedError
+
+    def _key(self) -> bytes | None:
+        """The masking key of the next frame the network sends, `None` for an unmasked one."""
+        raise NotImplementedError
+
+    def _over_tcp(self) -> str | None:
+        """How the TCP connection ended or the device closed its end, or `None`."""
+        raise NotImplementedError
+
+    def _end_tcp(self) -> None:
+        """Close the network's end of the TCP connection, after a protocol error."""
+        raise NotImplementedError
+
+    def _ready(self, what: str) -> None:
+        """Raise when the connection cannot carry `what` yet: before the handshake."""
+
+    def _unanswered(self) -> str | None:
+        """Why a wait on a condition of the connection found nothing: see `Condition.waiting`."""
+        return None
+
+    def _closed_by_device(self) -> None:
+        """Called once the device's close frame has been recorded and answered."""
+
+    def _received_message(self, message: WebSocketMessage) -> None:
+        """Called with each message from the device once it is in `messages`."""
 
     def __repr__(self) -> str:
         return f"<{self.name}>"
@@ -428,8 +452,7 @@ class WebSocketConnection:
     def close(self, code: int | None = 1000, reason: str = "") -> None:
         """Send a close frame with `code` and `reason` (`code=None` sends an empty one) and wait,
         with `closed`, for the device's. Once is enough: a later call, and a call once the device
-        has closed, the connection has ended or a protocol error has failed it, does nothing.
-        Before `opened` holds it raises `ValueError`, as `send_text` does."""
+        has closed, the connection has ended or a protocol error has failed it, does nothing."""
         if code is not None:
             if isinstance(code, bool) or not isinstance(code, int) or not is_close_code(code):
                 raise ValueError(
@@ -446,15 +469,6 @@ class WebSocketConnection:
         self._close_sent = True
         self._frame(CLOSE, close_payload(code, reason))
 
-    def reset(self) -> None:
-        """End the TCP connection with a RST at once, with no close frame, as a client that
-        vanishes: the device's next send on it fails. Nothing once it has ended."""
-        if self.connection._end is not None:
-            return
-        self._reset = True
-        self._log(f"websocket: {self.connection.identity} reset by the test")
-        self.connection._abort()
-
     def _send(self, what: str, opcode: int, payload: bytes) -> None:
         self._writable(what)
         if self._close_sent:
@@ -467,19 +481,16 @@ class WebSocketConnection:
         over = self._over()
         if over is not None:
             raise ConnectionEnded(f"{self.name}: {over}: nothing more reaches the device")
-        if self._open is None:
-            raise ValueError(
-                f"{self.name}: {what} before the device accepted the upgrade; wait for opened"
-            )
+        self._ready(what)
 
     def _frame(self, opcode: int, payload: bytes) -> None:
-        self.connection.write(encode_frame(opcode, payload, key=self._keys.next()))
+        self._write(encode_frame(opcode, payload, key=self._key()))
         what = OPCODES[opcode]
         if opcode == CLOSE:
             what += "" if not payload else f" {struct.unpack_from('>H', payload)[0]}"
         else:
             what += f" {len(payload)} bytes"
-        self._log(f"websocket: {self.connection.identity} → {what}")
+        self._log(f"websocket: {self._identity} → {what}")
 
     def _over(self) -> str | None:
         """Why the device can send nothing more, or `None`: its close frame, or the end of TCP."""
@@ -488,32 +499,7 @@ class WebSocketConnection:
             return "the device closed it" + (f" with {code}" if code is not None else "")
         return self._over_tcp()
 
-    def _over_tcp(self) -> str | None:
-        """How the TCP connection ended or the device closed its end, or `None`."""
-        c = self.connection
-        if c._end is not None:
-            return f"{c.name} was {c._how}"
-        if c.closed_at is not None:
-            return f"{c.name} was closed by the device"
-        return None
-
     # Conditions.
-
-    @property
-    def opened(self) -> Condition[WebSocketOpen | None]:
-        """A condition returning the device's `101`. Raises `ConnectionEnded` once the device
-        answered another status or the connection ended first, and `ValueError` for a `101` that
-        is wrong: its `Sec-WebSocket-Accept`, `Upgrade` or `Connection`, a subprotocol the test did
-        not offer, or an extension."""
-
-        def find() -> WebSocketOpen | None:
-            if self._open is not None:
-                return self._open
-            if self._error is not None:
-                raise self._error
-            return None
-
-        return Condition(find, f"{self.name} opened", "WebSocket", self.connection.unanswered)
 
     @property
     def closed(self) -> Condition[WebSocketClose | None]:
@@ -527,9 +513,7 @@ class WebSocketConnection:
             self._check("a close frame")
             return None
 
-        return Condition(
-            find, f"{self.name} closed by the device", "WebSocket", self.connection.unanswered
-        )
+        return Condition(find, f"{self.name} closed by the device", "WebSocket", self._unanswered)
 
     def next_message(
         self, *, text: str | Pattern[str] | None = None
@@ -564,10 +548,7 @@ class WebSocketConnection:
             return found
 
         return Condition(
-            find,
-            f"the next message on {self.name}{saying}",
-            "WebSocket",
-            self.connection.unanswered,
+            find, f"the next message on {self.name}{saying}", "WebSocket", self._unanswered
         )
 
     def next_pong(
@@ -593,7 +574,7 @@ class WebSocketConnection:
             return found
 
         return Condition(
-            find, f"the next pong on {self.name}{saying}", "WebSocket", self.connection.unanswered
+            find, f"the next pong on {self.name}{saying}", "WebSocket", self._unanswered
         )
 
     def _check(self, what: str) -> None:
@@ -603,6 +584,165 @@ class WebSocketConnection:
         over = self._over()
         if over is not None:
             raise ConnectionEnded(f"{self.name}: {over} before the device sent {what}")
+
+    # The network's side.
+
+    def _feed(self, data: bytes) -> None:
+        """Read `data`, the device's next bytes after the handshake, up to its close frame, or up
+        to the frame whose handler reset the connection; raises the `ProtocolError` of a frame that
+        breaks RFC 6455, once the frames before it are taken."""
+        if self._device_close is not None or self._reset or not data:
+            return
+        for frame in self._decoder.feed(data):
+            received = self._reader.take(frame)
+            if received is not None:
+                self._on(received)
+            if self._device_close is not None or self._reset:
+                # What follows its close frame is not read (RFC 6455 §5.5.1), nor what follows the
+                # message whose handler reset the connection: the RST went before it.
+                break
+        # An error behind the frames it returned, unless a close frame or a reset came first.
+        if self._device_close is None and not self._reset and self._decoder.failed is not None:
+            raise self._decoder.failed
+
+    def _note_end(self) -> None:
+        """Log, once, an end of the TCP connection that came with no close frame, unless the
+        test's `reset()` ended it, which logged its own event."""
+        over = self._over()
+        if self._device_close is None and not self._ended and not self._reset and over is not None:
+            self._ended = True
+            self._log(f"websocket: {self._identity} ended with no close frame: {over}")
+
+    def _fail(self, error: ValueError | ConnectionEnded, code: int | None) -> None:
+        self._error = error
+        self._log(f"websocket: {self._identity} failed: {error}")
+        if code is not None and not self._close_sent and self._over() is None:
+            self._close_sent = True
+            self._frame(CLOSE, close_payload(code))
+        self._end_tcp()
+
+    def _on(self, received: Received) -> None:
+        at = Duration(self._now())
+        kind = received.kind
+        if kind == "close":
+            self._device_close = WebSocketClose(at, received.code, received.text or "")
+            shown = f" {received.code}" if received.code is not None else ""
+            if received.text:
+                shown += f" {received.text!r}"
+            self._log(f"websocket: {self._identity} ← close{shown}")
+            if not self._close_sent and self._over_tcp() is None:
+                # Its code echoed, as RFC 6455 §5.5.1 has it.
+                self._close_sent = True
+                self._frame(CLOSE, close_payload(received.code))
+            self._closed_by_device()
+            return
+        self._log(f"websocket: {self._identity} ← {kind} {len(received.data)} bytes")
+        if kind == "ping":
+            # Answered until the device's close frame, the network's own close sent or not
+            # (§5.5.2).
+            if self._over_tcp() is None:
+                self._frame(PONG, received.data)
+        elif kind == "pong":
+            self._pongs.append(WebSocketPong(at, received.data))
+        else:
+            message = WebSocketMessage(at, received.text, received.data)
+            self._messages.append(message)
+            self._received_message(message)
+
+
+class WebSocketConnection(_WebSocket):
+    """One WebSocket the test opened to the device's server, on `connection`, its TCP connection.
+
+    The upgrade request goes at once; `opened` returns the `101`. From then on the test sends with
+    `send_text`, `send_binary`, `ping` and `close`, and what the device sends is recorded as it
+    arrives, whether or not the test polls: whole messages in `messages`, pongs in `pongs`, and
+    the device's close frame, which `closed` returns. A ping from the device is answered at once
+    with a pong (RFC 6455 §5.5.2), and its close with a close frame carrying its code (§5.5.1).
+    A protocol error from the device fails the connection: a close frame with 1002, 1007 or 1009
+    goes, the test's end of the TCP connection closes, and every condition raises the
+    `ValueError`. Before `opened` holds, `send_text`, `send_binary`, `ping` and `close` raise
+    `ValueError`."""
+
+    def __init__(
+        self,
+        connection: TcpConnection,
+        path: str,
+        subprotocols: tuple[str, ...],
+        keys: KeySequence,
+        log: Callable[[str], None],
+    ) -> None:
+        super().__init__(log, masked=False)
+        self.connection, self.path, self.subprotocols = connection, path, subprotocols
+        self._keys = keys
+        self._accept = accept_value(keys.handshake)
+        # How far `connection.received` has been read: searched for the end of the 101's head,
+        # then fed to the decoder.
+        self._fed = 0
+        self._open: WebSocketOpen | None = None
+        connection._observers.append(self._update)
+
+    @property
+    def name(self) -> str:
+        """`WebSocket device:80/1 /ws`, as conditions and errors name it."""
+        return f"WebSocket {self.connection.identity} {self.path}"
+
+    @property
+    def _identity(self) -> str:
+        return self.connection.identity
+
+    def _now(self) -> int:
+        return self.connection._now()
+
+    def _write(self, data: bytes) -> None:
+        self.connection.write(data)
+
+    def _key(self) -> bytes | None:
+        return self._keys.next()
+
+    def _end_tcp(self) -> None:
+        self.connection.close()
+
+    def _unanswered(self) -> str | None:
+        return self.connection.unanswered()
+
+    def _ready(self, what: str) -> None:
+        if self._open is None:
+            raise ValueError(
+                f"{self.name}: {what} before the device accepted the upgrade; wait for opened"
+            )
+
+    def reset(self) -> None:
+        """End the TCP connection with a RST at once, with no close frame, as a client that
+        vanishes: the device's next send on it fails. Nothing once it has ended."""
+        if self.connection._end is not None:
+            return
+        self._reset = True
+        self._log(f"websocket: {self.connection.identity} reset by the test")
+        self.connection._abort()
+
+    def _over_tcp(self) -> str | None:
+        c = self.connection
+        if c._end is not None:
+            return f"{c.name} was {c._how}"
+        if c.closed_at is not None:
+            return f"{c.name} was closed by the device"
+        return None
+
+    @property
+    def opened(self) -> Condition[WebSocketOpen | None]:
+        """A condition returning the device's `101`. Raises `ConnectionEnded` once the device
+        answered another status or the connection ended first, and `ValueError` for a `101` that
+        is wrong: its `Sec-WebSocket-Accept`, `Upgrade` or `Connection`, a subprotocol the test did
+        not offer, or an extension."""
+
+        def find() -> WebSocketOpen | None:
+            if self._open is not None:
+                return self._open
+            if self._error is not None:
+                raise self._error
+            return None
+
+        return Condition(find, f"{self.name} opened", "WebSocket", self.connection.unanswered)
 
     # The network's side, on the TCP connection's notifications.
 
@@ -618,39 +758,15 @@ class WebSocketConnection:
                         " before the device answered the upgrade"
                     )
                 return
-            if self._device_close is None and len(c._received) > self._fed:
+            if len(c._received) > self._fed:
                 data = bytes(c._received[self._fed :])
                 self._fed = len(c._received)
-                for frame in self._decoder.feed(data):
-                    received = self._reader.take(frame)
-                    if received is not None:
-                        self._on(received)
-                    if self._device_close is not None:
-                        break  # what follows its close frame is not read (RFC 6455 §5.5.1)
-                # An error behind the frames it returned, unless a close frame came first.
-                if self._device_close is None and self._decoder.failed is not None:
-                    raise self._decoder.failed
-            if (
-                self._device_close is None
-                and not self._ended
-                and not self._reset
-                and self._over() is not None
-            ):
-                self._ended = True
-                self._log(f"websocket: {c.identity} ended with no close frame: {self._over()}")
+                self._feed(data)
+            self._note_end()
         except ProtocolError as error:
             self._fail(ValueError(f"{self.name}: {error}"), error.code)
         except (ValueError, ConnectionEnded) as error:
             self._fail(type(error)(f"{self.name}: {error}"), None)
-
-    def _fail(self, error: ValueError | ConnectionEnded, code: int | None) -> None:
-        self._error = error
-        c = self.connection
-        self._log(f"websocket: {c.identity} failed: {error}")
-        if code is not None and not self._close_sent and self._over() is None:
-            self._close_sent = True
-            self._frame(CLOSE, close_payload(code))
-        c.close()
 
     def _handshake(self) -> bool:
         """Read the device's answer to the upgrade once its head has arrived: True once open."""
@@ -704,31 +820,6 @@ class WebSocketConnection:
         )
         return True
 
-    def _on(self, received: Received) -> None:
-        c = self.connection
-        at = Duration(c._now())
-        kind = received.kind
-        if kind == "close":
-            self._device_close = WebSocketClose(at, received.code, received.text or "")
-            shown = f" {received.code}" if received.code is not None else ""
-            if received.text:
-                shown += f" {received.text!r}"
-            self._log(f"websocket: {c.identity} ← close{shown}")
-            if not self._close_sent and self._over_tcp() is None:
-                # Its code echoed, as RFC 6455 §5.5.1 has it.
-                self._close_sent = True
-                self._frame(CLOSE, close_payload(received.code))
-            return
-        self._log(f"websocket: {c.identity} ← {kind} {len(received.data)} bytes")
-        if kind == "ping":
-            # Answered until the device's close frame, the test's own close sent or not (§5.5.2).
-            if self._over_tcp() is None:
-                self._frame(PONG, received.data)
-        elif kind == "pong":
-            self._pongs.append(WebSocketPong(at, received.data))
-        else:
-            self._messages.append(WebSocketMessage(at, received.text, received.data))
-
 
 # Header fields the client writes itself: the upgrade's, and the framing it never sends.
 _CONTROLLED = frozenset(
@@ -770,7 +861,7 @@ def open_websocket(
         raise TypeError(f"{call}: subprotocols is a sequence of names, not one name")
     offered = tuple(subprotocols)
     for name in offered:
-        if not isinstance(name, str) or not _TOKEN.fullmatch(name):
+        if not isinstance(name, str) or not TOKEN.fullmatch(name):
             raise ValueError(f"{call}: subprotocol {name!r} is not a token")
     if len(set(offered)) != len(offered):
         raise ValueError(f"{call}: subprotocols {offered!r} name one twice")
@@ -779,7 +870,7 @@ def open_websocket(
         if (
             not isinstance(name, str)
             or not isinstance(value, str)
-            or not _TOKEN.fullmatch(name)
+            or not TOKEN.fullmatch(name)
             or any(ord(c) < 32 or ord(c) == 127 for c in value)
         ):
             raise ValueError(f"{call}: invalid request header: {name!r}: {value!r}")

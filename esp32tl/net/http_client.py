@@ -11,7 +11,7 @@ from esp32tl.interfaces.history import History
 from esp32tl.net.client import ConnectionEnded, TcpConnection
 from esp32tl.net.http import MAX_BODY, MAX_HEAD
 
-_TOKEN = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+\Z")
+TOKEN = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+\Z")
 
 
 @dataclass(frozen=True)
@@ -34,7 +34,7 @@ def _fields(lines: list[str]) -> dict[str, str]:
         name, colon, value = line.partition(":")
         if (
             not colon
-            or not _TOKEN.fullmatch(name)
+            or not TOKEN.fullmatch(name)
             or any((ord(c) < 32 and c != "\t") or ord(c) == 127 for c in value)
         ):
             raise ValueError(f"malformed header field: {line!r}")
@@ -279,7 +279,7 @@ class HttpClient:
         port: int = 80,
         headers: dict[str, str] | None = None,
     ) -> HttpExchange:
-        if not isinstance(method, str) or not _TOKEN.fullmatch(method):
+        if not isinstance(method, str) or not TOKEN.fullmatch(method):
             raise ValueError(f"http_client.request: invalid method {method!r}")
         if method == "CONNECT":
             raise ValueError(
@@ -339,7 +339,7 @@ class HttpClient:
             )
         fields = dict(headers or {})
         for name, value in fields.items():
-            if not _TOKEN.fullmatch(name) or any(ord(c) < 32 or ord(c) == 127 for c in value):
+            if not TOKEN.fullmatch(name) or any(ord(c) < 32 or ord(c) == 127 for c in value):
                 raise ValueError(f"invalid request header: {name!r}: {value!r}")
             if name.lower() in ("connection", "content-length", "transfer-encoding"):
                 raise ValueError(f"http_client controls {name}; keep-alive is unsupported")

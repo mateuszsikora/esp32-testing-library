@@ -48,6 +48,7 @@ whatever `FIRMWARE_OUT` the shell exports, because the tests read the images the
 | `mqtt_session` | `firmware/mqtt_session`: esp-mqtt with CleanSession=0, a 60 s keepalive and a retained Will over the LilyGO modem route, which prints Session Present and each message's DUP, and publishes a QoS 1 backlog on command ([below](#mqtt_session)) |
 | `http_request` | ESP-IDF's `examples/protocols/http_request`, unmodified, with its default `sdkconfig`, for target `esp32`: joins a Wi-Fi access point and fetches `http://example.com/` over and over ([below](#http_request)) |
 | `http_server` | `firmware/http_server`, this repository's own project, for target `esp32`: a Wi-Fi station that serves `GET /status`, `POST /echo`, `PUT /echo`, `DELETE /echo` and `POST /refuse` as JSON on port 80 with ESP-IDF's `esp_http_server`, for a test that opens the connection ([below](#http_server)) |
+| `websocket_client` | `firmware/websocket_client`, this repository's own project, for target `esp32`: a Wi-Fi station whose `esp_websocket_client` 1.4.0, from the pinned esp-protocols archive, connects to `ws://10.64.0.1/ws`, says `hello`, prints what it receives, answers `ping-app` with `pong-app` and connects again 2 s after the connection drops ([below](#websocket_client)) |
 | `persistence` | `firmware/persistence`: counts its boots in NVS, RTC memory, RAM and on an SD card, prints them with its reset reason and the `note` a test wrote in NVS, and restarts itself once ([below](#persistence)) |
 | `ota_state` | `firmware/ota_state`: copies its app to the next OTA slot, boots it, marks it valid, then does it again and rolls back, reporting its state at each step ([below](#ota_state)) |
 | `timer_wake` | `firmware/timer_wake`: sleeps in deep sleep twice with a 2 s timer wake, counting its boots in RTC memory ([below](#timer_wake)) |
@@ -1053,6 +1054,45 @@ reset with `later` pending followed by a new connection on the same socket numbe
 does not reach.
 `tests/test_firmware_images.py::test_http_server_is_a_wifi_station_with_esp_http_server` checks the
 build's flash layout.
+
+## `websocket_client`
+
+`firmware/build.sh websocket_client` builds `firmware/websocket_client`, this repository's own
+project, with ESP-IDF's default `sdkconfig`, and `esp_websocket_client` 1.4.0 from esp-protocols:
+its build runs `firmware/pppos_client/prepare.py`, which downloads the esp-protocols archive pinned
+by revision and SHA-256 (`modem-v1.4.1`, which holds `esp_websocket_client` 1.4.0) into the build's
+`dependencies/` and checks it, and the build stops unless the component in it is version 1.4.0.
+`make firmware` and `make test` include it. It joins `myssid` with `mypassword` over WPA2-PSK, joins
+again whenever it is disconnected (`websocket_client: Wi-Fi disconnected <reason>`), and at its
+first address (`websocket_client: got address 10.64.0.2`) connects to `ws://<its gateway>/ws`,
+`ws://10.64.0.1/ws` behind the access point, the network's HTTP server, which a test serves with
+[`network.http.websocket("/ws")`](network-user.md#answer-the-devices-websocket-client). It prints:
+
+| Line | When |
+|---|---|
+| `websocket_client: connecting to ws://10.64.0.1/ws` | it starts the client, at the first address and after each close |
+| `websocket_client: connected`, then `websocket_client: sent hello` | the server answered the upgrade with `101`, and the client sent the text `hello` |
+| `websocket_client: <- text "<text>"` | a text message arrived in one frame, up to the client's 1024-byte buffer |
+| `websocket_client: sent pong-app` | it answered the text `ping-app` with the text `pong-app` |
+| `websocket_client: <- binary <n> bytes` | a binary message arrived |
+| `websocket_client: <- close <code>` or `websocket_client: <- close` | the server's close frame arrived, with its code or empty |
+| `websocket_client: error, handshake status <status>` | the connection failed: `<status>` is the status of a refused upgrade, as `401`, or `0` for a transport error, as a reset |
+| `websocket_client: disconnected` | the connection dropped; the client connects again by itself, more than 2 s and at most 3 s after it gave the connection up (`reconnect_timeout_ms` 2000, checked every second) |
+| `websocket_client: closed`, then `websocket_client: starting again` | after the server's close, `esp_websocket_client` answers with an empty close frame, waits for the server to close the TCP connection and stops; the firmware starts it again 2 s later |
+
+The component sends a ping once 10 s pass with nothing received from the server, since every
+read restarts that wait, and answers the server's pings itself. A message in fragments, none of
+its frames, or a frame over 1024 bytes, is not printed, and is not answered even when it is
+`ping-app`.
+
+`tests/test_websocket_client.py` runs it with the `wifi` fixture: the upgrade and `hello`, a push
+printed, the same message pushed twice and printed twice, `on_message` answering `hello` and
+`pong-app`, an upgrade refused with `401` and the next attempt accepted, and `reset()` and the
+next connection, each more than 2 s and at most about 3 s later (the test allows up to 3.1 s), and
+a close with `1001` answered with an empty close and the connection 2 s later.
+`tests/test_firmware_images.py::test_websocket_client_is_a_wifi_station_with_esp_websocket_client`
+checks the build's flash layout and `CONFIG_WS_TRANSPORT`; the component's version is checked
+when the build configures, since CI's firmware tarballs leave `build/dependencies/` out.
 
 ## `arduino_shell`
 

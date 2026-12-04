@@ -1,8 +1,9 @@
 """An HTTP/1.1 server the test runs (RFC 9110, 9112): one request per connection, answered from
 what the test serves at each path, a fixed response or one its handler makes from the request,
 now or `after` a delay on the board's clock, and closed; or, for an `HttpHangUp`, ended with no
-response at all, by a FIN or a RST. Every request is kept, stamped with the board's time, for the
-test to look at.
+response at all, by a FIN or a RST. A path served by `websocket` takes the connection over once it
+answers its upgrade with a `101` (`Upgrading`, `esp32tl.net.websocket_server`). Every request is
+kept, stamped with the board's time, for the test to look at.
 """
 
 from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -13,7 +14,7 @@ from typing import Literal
 from esp32tl.interfaces.condition import Condition, FirstFrom
 from esp32tl.interfaces.history import History
 from esp32tl.net.handlers import handling, reraise
-from esp32tl.net.ip import StreamClose
+from esp32tl.net.ip import Connection, StreamClose
 from esp32tl.units import Duration
 
 # The statuses whose response ends with its head (RFC 9112 6.3): no body, and no Content-Length.
@@ -127,6 +128,37 @@ class HttpHangUp:
 Handler = Callable[[HttpRequest], HttpResponse | HttpHangUp]
 
 
+@dataclass(frozen=True)
+class Switch:
+    """An upgrade accepted: `head`, the `101 Switching Protocols` to write, and `open`, called
+    with the connection's `write` and `close` once it is written, which returns the `Connection`
+    that reads the rest of the stream."""
+
+    head: bytes
+    open: Callable[[Callable[[bytes], None], StreamClose], Connection]
+
+
+class Upgrading:
+    """What serves a path by taking its connections over, as `HttpServer.websocket`'s endpoint:
+    `_upgrade(request, peer)`, with the request read in full and the device's address and port,
+    returns the response that refuses it or the `Switch` that accepts it."""
+
+    def _upgrade(self, request: HttpRequest, peer: tuple[str, int]) -> "HttpResponse | Switch":
+        raise NotImplementedError
+
+
+def served_path(path: str, what: str) -> str:
+    """Checks a path to serve; `what` names the call in the errors, as `http.serve`."""
+    if not isinstance(path, str) or not path.startswith("/"):
+        raise ValueError(f"{what}: {path!r} is not a path, which starts with /")
+    if "?" in path:
+        raise ValueError(
+            f"{what}: {path!r} holds a query, which a path does not:"
+            " serving the path answers it whatever the query"
+        )
+    return path
+
+
 def _fill(
     response: HttpResponse,
     what: str,
@@ -221,7 +253,7 @@ class HttpServer:
         self._log = log
         self._test_error = test_error
         self._requests: list[HttpRequest] = []
-        self._served: dict[str, HttpResponse | HttpHangUp | Handler] = {}
+        self._served: dict[str, HttpResponse | HttpHangUp | Handler | Upgrading] = {}
         # The exchanges whose response or hang-up waits for its `after`, in the order their
         # requests came.
         self._waiting: list[_Exchange] = []
@@ -248,13 +280,7 @@ class HttpServer:
         text goes as UTF-8, `text/plain` unless `content_type` says otherwise, bytes as
         `application/octet-stream`. A 204, 205 or 304 takes no body; a 204 or 304 is sent
         without `Content-Type` and `Content-Length`."""
-        if not path.startswith("/"):
-            raise ValueError(f"http.serve: {path!r} is not a path, which starts with /")
-        if "?" in path:
-            raise ValueError(
-                f"http.serve: {path!r} holds a query, which a path does not:"
-                " serving the path answers it whatever the query"
-            )
+        served_path(path, "http.serve")
         if isinstance(response, HttpResponse | HttpHangUp) or callable(response):
             given = [
                 name
@@ -290,6 +316,34 @@ class HttpServer:
         )
         self._served[path] = fixed
 
+    def websocket(
+        self,
+        path: str,
+        *,
+        subprotocol: str | None = None,
+        refuse: HttpResponse | None = None,
+        on_message: "_websocket_server.MessageHandler | None" = None,
+    ) -> "_websocket_server.WebSocketEndpoint":
+        """Accepts the device's WebSocket upgrade for `path` from now on, replacing what was
+        served there, and returns the `WebSocketEndpoint` whose `connections` are the device's
+        connections to it: a valid upgrade gets `101 Switching Protocols`, with `subprotocol` when
+        the device offered it; with `refuse`, an `HttpResponse`, every upgrade gets that response
+        instead; a request for the path that is no valid upgrade gets `400 Bad Request`.
+        `on_message`, when given, is called with each whole message from the device and its
+        `WebSocketPeer`, at the message's time on the board's clock, as a handler of `serve` is
+        with its request."""
+        endpoint = _websocket_server.WebSocketEndpoint(
+            path,
+            subprotocol=subprotocol,
+            refuse=refuse,
+            on_message=on_message,
+            now=self._now,
+            log=self._log,
+            test_error=self._test_error,
+        )
+        self._served[path] = endpoint
+        return endpoint
+
     def next_request(
         self, path: str | None = None, *, method: str | None = None
     ) -> Condition[HttpRequest | None]:
@@ -317,7 +371,7 @@ class HttpServer:
     def accept(
         self, peer: tuple[str, int], write: Callable[[bytes], None], close: StreamClose
     ) -> "_Exchange":
-        return _Exchange(self, write, close)
+        return _Exchange(self, peer, write, close)
 
     def poll(self) -> None:
         """Writes each response, and ends each connection hung up, whose `after` has run out by
@@ -332,16 +386,23 @@ class HttpServer:
         return min((exchange.due for exchange in self._waiting), default=None)
 
     def _answer(
-        self, request: HttpRequest
-    ) -> tuple[HttpResponse | HttpHangUp, BaseException | None]:
+        self, request: HttpRequest, peer: tuple[str, int]
+    ) -> tuple[HttpResponse | HttpHangUp | Switch, BaseException | None]:
         """Records `request` and makes its response: the served one or hang-up, the handler's,
-        or `404`; a `500` and the error for a handler that raised or returned something else."""
+        an endpoint's `101` or refusal, or `404`; a `500` and the error for a handler that raised
+        or returned something else."""
         self._requests.append(request)
         served = self._served.get(request.path)
         what = f"http: {request.method} {request.target}"
         response: HttpResponse | HttpHangUp
         if served is None:
             response = HttpResponse(404, "not found\n")
+        elif isinstance(served, Upgrading):
+            upgrade = served._upgrade(request, peer)
+            if isinstance(upgrade, Switch):
+                self._log(f"{what} → 101")
+                return upgrade, None
+            response = upgrade
         elif isinstance(served, HttpResponse | HttpHangUp):
             response = served
         else:
@@ -370,9 +431,15 @@ class HttpServer:
 
 class _Exchange:
     def __init__(
-        self, server: HttpServer, write: Callable[[bytes], None], close: StreamClose
+        self,
+        server: HttpServer,
+        peer: tuple[str, int],
+        write: Callable[[bytes], None],
+        close: StreamClose,
     ) -> None:
-        self._server, self._write, self._close = server, write, close
+        self._server, self._peer, self._write, self._close = server, peer, write, close
+        # What took the connection over after a `101`: everything from then on goes to it.
+        self._upgraded: Connection | None = None
         self._buffer = bytearray()
         self._head: tuple[str, str, str, tuple[tuple[str, str], ...]] | None = None
         self._length = 0
@@ -383,6 +450,9 @@ class _Exchange:
         self.due = 0
 
     def on_data(self, data: bytes) -> None:
+        if self._upgraded is not None:
+            self._upgraded.on_data(data)
+            return
         if self._done:
             return
         self._buffer += data
@@ -431,9 +501,18 @@ class _Exchange:
             bytes(self._buffer[: self._length]),
         )
         self._done = True
-        response, error = self._server._answer(request)
+        response, error = self._server._answer(request, self._peer)
         head_only = method == "HEAD"
-        if error is not None:
+        if isinstance(response, Switch):
+            # The bytes after the request are the new protocol's: none, from a client that waits
+            # for the 101, as RFC 6455's does.
+            rest = bytes(self._buffer[self._length :])
+            self._buffer.clear()
+            self._write(response.head)
+            self._upgraded = response.open(self._write, self._close)
+            if rest:
+                self._upgraded.on_data(rest)
+        elif error is not None:
             assert isinstance(response, HttpResponse)
             self._respond(response, head_only=head_only)
             self._server._test_error(error)
@@ -490,6 +569,9 @@ class _Exchange:
 
     def on_close(self) -> None:
         self._done = True
+        if self._upgraded is not None:
+            self._upgraded.on_close()
+            return
         if self._waiting is not None:
             what, response = self._waiting[:2]
             self._unwait()
@@ -543,3 +625,9 @@ def _head(text: str) -> tuple[str, str, str, tuple[tuple[str, str], ...]] | None
             return None
         headers.append((name, value.strip()))
     return parts[0], parts[1], parts[2], tuple(headers)
+
+
+# Last, as the endpoint is built on what this module defines. A module import, whose names are
+# read only when `websocket` runs or its annotations are evaluated: it binds the module even while
+# it is still being imported, so this works whichever of the two is imported first.
+import esp32tl.net.websocket_server as _websocket_server  # noqa: E402
