@@ -1543,6 +1543,20 @@ before, so the board keeps only the changes:
   test that compares it with a reference image of its own. Only `image()` brings the pixels over the
   link.
 
+What a frame's time means: on esp32sim, a frame ends when the LCD_CAM has sent its last active
+byte, and the firmware's VSYNC interrupt comes at that same instant of the board's time, so `at` is
+when the firmware sees the frame end, give or take its interrupt's latency. Frames come at the
+period of the panel's timings: the clocks of a line, HSYNC pulse and porches included, times the
+lines of a frame, VSYNC pulse and porches included, over the pixel clock the LCD_CAM divides to,
+which may be a rounding of the one the firmware asks for. At the esp32sim pin the period is a
+fraction of a percent long, with the frame buffers in internal RAM, in PSRAM, or in PSRAM behind
+bounce buffers ([measured](validation-firmware-technical.md#frame-timing)).
+The blanking is spread over the frame rather than kept at its end, which moves where in the period
+a frame ends but not the period. The harness corrects none of it: `at` is the board's time, which is
+the firmware's. What esp32sim does not model is the PSRAM's bandwidth: a pixel clock too fast for
+the PSRAM to feed, which drifts on a real panel without bounce buffers, still comes whole and on
+time here.
+
 ```python
 from pathlib import Path
 

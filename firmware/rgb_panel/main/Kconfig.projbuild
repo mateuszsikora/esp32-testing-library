@@ -1,10 +1,39 @@
-# The rgb_panel_psram image sets it, with the S3 devkit's octal PSRAM on
-# (firmware/rgb_panel_psram/sdkconfig.defaults).
+# The defaults are the rgb_panel image's. rgb_panel_psram sets RGB_PANEL_FB_IN_PSRAM, with the S3
+# devkit's octal PSRAM on (firmware/rgb_panel_psram/sdkconfig.defaults); rgb_panel_bounce also
+# sets the size, the pixel clock, the VSYNC timings and the bounce buffers of an 800 x 480 panel
+# (firmware/rgb_panel_bounce/sdkconfig.defaults).
 menu "rgb_panel"
 
 config RGB_PANEL_FB_IN_PSRAM
     bool "Frame buffers in PSRAM"
     depends on SPIRAM
     default n
+
+config RGB_PANEL_WIDTH
+    int "Active pixels a line"
+    default 160
+
+config RGB_PANEL_HEIGHT
+    int "Active lines a frame"
+    default 120
+
+config RGB_PANEL_PCLK_HZ
+    int "Pixel clock, in Hz"
+    default 2000000
+
+config RGB_PANEL_VSYNC_PULSE
+    int "VSYNC pulse, in lines"
+    default 2
+
+config RGB_PANEL_VSYNC_PORCH
+    int "VSYNC back porch and front porch, each, in lines"
+    default 4
+
+config RGB_PANEL_BOUNCE_LINES
+    int "Bounce buffer height, in lines; 0 for none"
+    default 0
+    help
+        Each of the driver's two bounce buffers in internal RAM holds this many lines; the
+        frame's height must be an even multiple of it, as ESP-IDF v5.3.6's driver wants.
 
 endmenu

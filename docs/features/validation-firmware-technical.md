@@ -54,10 +54,11 @@ the containers, and once inside each, which builds. With `IDF_LOCAL=1` it runs o
    (`project_of`: ESP-IDF's `hello_world`), then `reset_reasons` on each of `esp32s3`, `esp32c3`,
    `esp32c6`, `esp32p4` and `esp32s31` (`project_of`: `$PWD/firmware/reset_reasons`), then
    `i2c_devices` on each of `esp32s3`, `esp32c3` and `esp32c6` (`project_of`:
-   `$PWD/firmware/i2c_devices`), then `rgb_panel@esp32s3` and `rgb_panel_psram@esp32s3`
-   (`project_of`: `$PWD/firmware/rgb_panel`, the second with
-   `firmware/rgb_panel_psram/sdkconfig.defaults`); `gpio_echo@esp32` is unknown there. `--chip CHIP,...`
-   right after `--chips` keeps the entries whose chip it names, in their order
+   `$PWD/firmware/i2c_devices`), then `rgb_panel@esp32s3`, `rgb_panel_psram@esp32s3` and
+   `rgb_panel_bounce@esp32s3` (`project_of`: `$PWD/firmware/rgb_panel`, the second with
+   `firmware/rgb_panel_psram/sdkconfig.defaults`, the third with
+   `firmware/rgb_panel_bounce/sdkconfig.defaults`); `gpio_echo@esp32` is unknown there.
+   `--chip CHIP,...` right after `--chips` keeps the entries whose chip it names, in their order
    (`--chip esp32h2: no images for these chips` when none is left). The family's output tree
    is `firmware/` for `--chips` as without a family, `examples/` for `--examples`.
 2. **Mode**, decided before anything is written:
@@ -137,7 +138,7 @@ the containers, and once inside each, which builds. With `IDF_LOCAL=1` it runs o
      ([`http_request`](#http_request)), `pppos_client` what `firmware/pppos_client/prepare.py`
      prints ([Pinned esp-protocols source](#pinned-esp-protocols-source)), `nmea_reader` is `$PWD/firmware/nmea_reader`,
      `gpio_echo` `$PWD/firmware/gpio_echo`, `sd_remount` `$PWD/firmware/sd_remount`, `modem_at`
-     `$PWD/firmware/modem_at`, `modem_recovery` `$PWD/firmware/modem_recovery`, `nvs_reader` `$PWD/firmware/nvs_reader`, `websocket_client` `$PWD/firmware/websocket_client`, `uart_rate_switch` `$PWD/firmware/uart_rate_switch`, `reset_reasons` `$PWD/firmware/reset_reasons`, `i2c_devices` `$PWD/firmware/i2c_devices`, `rgb_panel` and `rgb_panel_psram` `$PWD/firmware/rgb_panel`, and `softap` `$PWD/firmware/softap`, the working directory being the repository's
+     `$PWD/firmware/modem_at`, `modem_recovery` `$PWD/firmware/modem_recovery`, `nvs_reader` `$PWD/firmware/nvs_reader`, `websocket_client` `$PWD/firmware/websocket_client`, `uart_rate_switch` `$PWD/firmware/uart_rate_switch`, `reset_reasons` `$PWD/firmware/reset_reasons`, `i2c_devices` `$PWD/firmware/i2c_devices`, `rgb_panel`, `rgb_panel_psram` and `rgb_panel_bounce` `$PWD/firmware/rgb_panel`, and `softap` `$PWD/firmware/softap`, the working directory being the repository's
      root: in
      the container `/project/firmware/nmea_reader`, in a local build the checkout's own path), the
      build directory `$out/IMAGE/build`, or `$out/IMAGE/build-CHIP` for `IMAGE@CHIP`, whose
@@ -198,10 +199,11 @@ The chips' images have one pattern rule per chip, `firmware/%/build-esp32s3/esp3
 `esp32p4` and `esp32s31`;
 `test` also depends on `$(CHIP_IMAGES:%=%/esp32tl-built)`, `CHIP_IMAGES` being the build
 directories `firmware/IMAGE/build-CHIP` of `firmware/build.sh --chips`, `console_repl_usb`'s
-`i2c_devices`' three and `rgb_panel`'s and `rgb_panel_psram`'s one each among them. GNU make 3.81, macOS's,
-takes the rule whose pattern matches: `firmware/%/build/esp32tl-built` never matches a
-`build-CHIP` directory, nor the reverse. `make firmware` runs `firmware/build.sh --chips` between
-the classic chip's images and the PlatformIO ones.
+`i2c_devices`' three and `rgb_panel`'s, `rgb_panel_psram`'s and `rgb_panel_bounce`'s one each
+among them. GNU make 3.81, macOS's, takes the rule whose pattern matches:
+`firmware/%/build/esp32tl-built` never matches a `build-CHIP` directory, nor the reverse. `make
+firmware` runs `firmware/build.sh --chips` between the classic chip's images and the PlatformIO
+ones.
 
 `nmea_reader`, `gpio_echo`, `sd_remount`, `modem_at`, `mqtt_session`, `nvs_reader`, `uart_rate_switch`, `i2c_devices`, `rgb_panel` and `softap` are built from the read-only `/project`
 mount like any other project. They take no components from the component manager, and with `sdkconfig` and the
@@ -553,45 +555,115 @@ run on a real board.
 
 ## `rgb_panel`
 
-`firmware/rgb_panel/main/main.c` depends on `esp_lcd`, `esp_mm` and `console` and uses ESP-IDF's
-default `sdkconfig` and partition table; it is built for `esp32s3` alone, the one chip whose LCD_CAM
-esp32sim hands the board the frames of. `CHIP_IMAGES` holds it after the `i2c_devices` entries, then
-`rgb_panel_psram`, the same project with `firmware/rgb_panel_psram/sdkconfig.defaults` as its only
-defaults file (`CONFIG_SPIRAM`, `CONFIG_SPIRAM_MODE_OCT` and the project's own
-`CONFIG_RGB_PANEL_FB_IN_PSRAM`, from `main/Kconfig.projbuild`, which depends on `SPIRAM`): its frame
-buffers are in PSRAM (`flags.fb_in_psram`), without bounce buffers, as a panel too large for
-internal RAM has them.
+`firmware/rgb_panel/main/main.c` depends on `esp_lcd`, `esp_mm`, `esp_timer` and `console` and uses
+ESP-IDF's default `sdkconfig` and partition table; it is built for `esp32s3` alone, the one chip
+whose LCD_CAM esp32sim hands the board the frames of. Its panel is set by the options of
+`main/Kconfig.projbuild`, whose defaults make the `rgb_panel` image:
 
-`app_main` makes the panel with `esp_lcd_new_rgb_panel`: `LCD_CLK_SRC_DEFAULT`, a 2 MHz pixel clock,
-160 x 120 active pixels, an HSYNC pulse of 4 and porches of 8 and 8 clocks, a VSYNC pulse of 2 and
-porches of 4 and 4 lines, 16 data lines and 16 bits a pixel, `num_fbs` 2 in internal RAM (two
-38,400-byte frame buffers; in PSRAM with `CONFIG_RGB_PANEL_FB_IN_PSRAM`), HSYNC on GPIO 47, VSYNC on 48, PCLK on 21, no DE and no DISP
-line, the data lines on GPIO 1, 2, 10 to 18 and 38 to 42: none of the devkit profile's routes, the
-strapping pins 0, 3, 45 and 46, the flash's 26 to 32, the octal PSRAM's 33 to 37 or the console's
-43 and 44. That is 180 x 130 clocks a frame, about 85 frames a second. It fills the first frame
-buffer, which `esp_lcd_rgb_panel_get_frame_buffer` gives, with the quadrants before
+| Option | Default | What it sets |
+|---|---|---|
+| `CONFIG_RGB_PANEL_FB_IN_PSRAM` | `n` (depends on `SPIRAM`) | `flags.fb_in_psram`: the two frame buffers in PSRAM |
+| `CONFIG_RGB_PANEL_WIDTH`, `CONFIG_RGB_PANEL_HEIGHT` | 160, 120 | `h_res`, `v_res` |
+| `CONFIG_RGB_PANEL_PCLK_HZ` | 2000000 | `pclk_hz` |
+| `CONFIG_RGB_PANEL_VSYNC_PULSE` | 2 | `vsync_pulse_width`, in lines |
+| `CONFIG_RGB_PANEL_VSYNC_PORCH` | 4 | `vsync_back_porch` and `vsync_front_porch`, each |
+| `CONFIG_RGB_PANEL_BOUNCE_LINES` | 0 | `bounce_buffer_size_px`, this many lines of `WIDTH` pixels; 0 for none. The height must be an even multiple of it, or the build stops at an `#error`: ESP-IDF v5.3.6's driver refuses a frame buffer of an odd number of bounce buffers (`fb size must be even multiple of bounce buffer size`, `ESP_ERR_INVALID_ARG`), v5.5.5's only one that is not a whole number of them |
+
+`CHIP_IMAGES` holds `rgb_panel` after the `i2c_devices` entries, then two images of the same
+project, each with its own `sdkconfig.defaults` as its only defaults file:
+
+- `rgb_panel_psram`, `firmware/rgb_panel_psram/sdkconfig.defaults`: `CONFIG_SPIRAM`,
+  `CONFIG_SPIRAM_MODE_OCT` and `CONFIG_RGB_PANEL_FB_IN_PSRAM`. Its frame buffers are in PSRAM,
+  without bounce buffers, as a panel too large for internal RAM has them.
+- `rgb_panel_bounce`, `firmware/rgb_panel_bounce/sdkconfig.defaults`: the same three, the CPU at
+  240 MHz (`CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240`) and the PSRAM at 80 MHz
+  (`CONFIG_SPIRAM_SPEED_80M`), as ESP-IDF's own `rgb_panel` example has them for bounce buffers,
+  and an 800 x 480 panel at 16 MHz with a VSYNC pulse of 4 and porches of 16 and 16 lines and
+  10-line bounce buffers. Its frame buffers are 768,000 bytes each, in PSRAM; the driver's two
+  bounce buffers, 16,000 bytes each, are in internal RAM, and at each EOF interrupt of the GDMA
+  the driver copies the next 10 lines of the frame buffer into the bounce buffer just sent
+  (`lcd_rgb_panel_eof_handler`, 48 a frame).
+
+`app_main` makes the panel with `esp_lcd_new_rgb_panel`: `LCD_CLK_SRC_DEFAULT` (the 160 MHz PLL),
+the options' pixel clock and size, an HSYNC pulse of 4 and porches of 8 and 8 clocks, the options'
+VSYNC pulse and porches, 16 data lines and 16 bits a pixel, `num_fbs` 2, HSYNC on GPIO 47, VSYNC on
+48, PCLK on 21, no DE and no DISP line, the data lines on GPIO 1, 2, 10 to 18 and 38 to 42: none of
+the devkit profile's routes, the strapping pins 0, 3, 45 and 46, the flash's 26 to 32, the octal
+PSRAM's 33 to 37 or the console's 43 and 44. That is 180 x 130 clocks a frame for `rgb_panel` and
+`rgb_panel_psram`, 11,700 µs at 2 MHz, and 820 x 516 for `rgb_panel_bounce`, 26,445 µs at 16 MHz;
+the LCD_CAM divides its 160 MHz exactly to both pixel clocks, by 80 and by 10. It fills the first
+frame buffer, which `esp_lcd_rgb_panel_get_frame_buffer` gives, with the quadrants before
 `esp_lcd_panel_reset` and `esp_lcd_panel_init`, which starts the transmission, so the first frame
 the LCD_CAM sends holds them; with the buffers in PSRAM it writes them back from the data cache
 first (`esp_cache_msync`, `ESP_CACHE_MSYNC_FLAG_DIR_C2M`), since the GDMA reads PSRAM. An `on_vsync`
-callback (`esp_lcd_rgb_panel_register_event_callbacks`) gives a binary semaphore at every VSYNC. The
-REPL is ESP-IDF's `esp_console_new_repl_uart` on UART0 with the
-prompt `rgb_panel>` and one command, `fill`: it fills the frame buffer the panel does not show and
-passes it to `esp_lcd_panel_draw_bitmap` whole. The driver, seeing one of its own frame buffers,
-does not copy it: in stream mode it relinks the last DMA descriptor of every frame buffer to the
-first of that one (`gdma_link_concat` in `rgb_panel_draw_bitmap`, the same in v5.3.6 and v5.5.5),
-so the GDMA moves to it at the end of the frame under way, and no frame holds both colours; for an
-fb in PSRAM the driver writes it back from the cache first. `fill` then waits for two VSYNCs, each
-for at most 100 ms (`ESP_ERR_TIMEOUT` otherwise): the first ends the frame under way, after which the
-GDMA reads the new buffer, the second the frame the driver's comment says a DMA prefetch may still
-send from the old one. Only then does it print, so the next `fill` writes a buffer no DMA reads.
+callback (`esp_lcd_rgb_panel_register_event_callbacks`) counts the VSYNCs, keeps
+`esp_timer_get_time` of the last, both under a spinlock, and gives a binary semaphore. The REPL is
+ESP-IDF's `esp_console_new_repl_uart` on UART0 with the prompt `rgb_panel>` and two commands.
 
-`tests/test_rgb_panel.py` was run on builds of both images in the pinned ESP-IDF v5.3.6
+`fill` fills the frame buffer the panel does not show and passes it to `esp_lcd_panel_draw_bitmap`
+whole. The driver, seeing one of its own frame buffers, does not copy it: in stream mode without
+bounce buffers it relinks the last DMA descriptor of every frame buffer to the first of that one
+(`gdma_link_concat` in `rgb_panel_draw_bitmap`, the same in v5.3.6 and v5.5.5), so the GDMA moves to
+it at the end of the frame under way, and no frame holds both colours; for an fb in PSRAM the driver
+writes it back from the cache first. With bounce buffers it only makes the buffer the current one
+(`cur_fb_index`), and the EOF handler takes it when it wraps to the frame's first lines
+(`bb_fb_index`), copying through the data cache, so nothing is written back; both versions do the
+same. `fill` then waits for two
+VSYNCs, each for at most ten frames of the timings, 100 ms at least (`ESP_ERR_TIMEOUT` otherwise):
+the first ends the frame under way, after which the GDMA reads the new buffer, the second the frame
+the driver's comment says a DMA prefetch may still send from the old one. Only then does it print,
+so the next `fill` writes a buffer no DMA reads.
+
+`vsync N` takes the semaphore without waiting, so a VSYNC given before the command does not count,
+waits for the next VSYNC and reads the count and the time the interrupt kept, then waits until the
+count has gone at least N past it. The mean is the difference of the two times over the difference
+of the two counts, rounded to the microsecond, so a VSYNC the task sleeps through is still counted;
+each wait has the same limit as `fill`'s. The expected period is `LINE_CLOCKS * FRAME_LINES *
+1000000 / PCLK_HZ`, rounded, the clocks being those the LCD_CAM counts: the HSYNC pulse, the porches
+and the active pixels of a line, the VSYNC pulse, the porches and the active lines of a frame.
+
+### Frame timing
+
+`tests/test_rgb_panel.py` was run on builds of the three images in the pinned ESP-IDF v5.3.6
 container, and with ESP-IDF v5.5.5 (`IDF_LOCAL=1`), against the runner at the esp32sim pin
-`cecd69c`. At this
-image's 2 MHz pixel clock the frames from PSRAM come whole, as from internal RAM; esp32sim's
-`dma_lcd_step` cuts frames by byte count, not at VSYNC, so a pixel clock the GDMA cannot keep up with
-from PSRAM would shift every frame's start for good, TODO(owner): not measured. None of it has been
-run on a real panel.
+`cecd69c`, on an M2 Pro. `vsync 20` printed the same on both ESP-IDF versions, within a
+microsecond:
+
+| Image | Expected | Measured | Long by |
+|---|---|---|---|
+| `rgb_panel` | 11,700 µs | 11,714 µs | 0.12 % |
+| `rgb_panel_psram` | 11,700 µs | 11,714 µs | 0.12 % |
+| `rgb_panel_bounce` | 26,445 µs | 26,475 to 26,476 µs | 0.11 to 0.12 % |
+
+esp32sim's `dma_lcd_step` (`esp32s3/src/bus/dma.rs` at the pin) paces the panel by the frame's
+length in CPU cycles, `frame_px * CPU_HZ / pclk` from the LCD_CAM's registers: at each step it
+turns the cycles since the last into the active bytes due, `lcd_acc * frame_bytes / frame_cycles`
+rounded down, and once at least 512 are due it sends them and sets `lcd_acc` to 0, dropping the
+part of a byte's time the rounding left. A byte is 8.26 CPU cycles at 16 MHz and 73.1 at 2 MHz,
+blanking included; a frame is at most 1,500 and 75 steps of 512 bytes, so the panel loses at most
+about 52 µs and 23 µs a frame, half that on average, against the 30 µs and 14 µs measured.
+TODO(owner): not traced step by step. It raises
+`LCD_VSYNC_INT` in the step whose bytes complete a frame, the same step in which the runner's
+board takes the frame, so the firmware's VSYNC and `DisplayFrame.at` are one instant of the
+board's time; the blanking is spread over the frame, not kept at its end, which moves where in the
+period the VSYNC falls but not the period.
+
+Variants of `rgb_panel_bounce` built locally with ESP-IDF v5.5.5 and not kept gave 26,475 to
+26,476 µs each: a task redrawing the hidden frame buffer without a break on either core; the CPU at
+160 or 80 MHz; `CONFIG_SPIRAM_XIP_FROM_PSRAM` with 64-byte data cache lines; `CONFIG_PM_ENABLE`,
+with and without `CONFIG_FREERTOS_USE_TICKLESS_IDLE`; `CONFIG_LCD_RGB_ISR_IRAM_SAFE` with
+`on_vsync` in IRAM; a DE line and `pclk_active_neg`; a SoftAP started, with and without that task;
+and no bounce buffers, the GDMA reading the 768,000-byte frame buffers from PSRAM at 16 MHz.
+esp32sim's GDMA reads PSRAM as fast as the panel asks, so a pixel clock that the PSRAM's bandwidth
+could not feed on silicon, where ESP-IDF's documentation has the frames drift without bounce
+buffers, still comes whole and on time here. With `CONFIG_LCD_RGB_RESTART_IN_VSYNC`, the driver
+restarting its DMA at every VSYNC, the period held and the restarts' skipped
+`LCD_FIFO_PRESERVE_SIZE_PX` pixels made every frame differ from the one before.
+
+A firmware on 0.6.0 with an 800 x 480 panel at 16 MHz and these timings, its frame buffers in PSRAM
+behind bounce buffers, has been reported to measure its `on_vsync` period at 91,695 µs, 3.5 times
+the timings'; none of the variants above reproduces it, TODO(owner): what that firmware does that
+they do not. None of it has been run on a real panel.
 
 ## `deep_sleep`
 
@@ -1242,9 +1314,9 @@ write their arguments to `$FAKE_LOG`, with a `PATH` holding only them and `cat`,
   with `SDKCONFIG_DEFAULTS` naming the project's `sdkconfig.defaults` and then the image's own for
   `pppos_client` and `bt_spp_initiator_psram`, and the image's own alone for `hello_world_8mb`;
   `test_chip_images_build_their_projects_for_the_chip` the same of `--chips`, `hello_world_8mb`
-  and `i2c_devices` on the three chips and `rgb_panel` and `rgb_panel_psram` on the S3 included,
-  the records with `"container": null`, the markers, the "not for goldens" warning and the
-  `built in` lines;
+  and `i2c_devices` on the three chips and `rgb_panel`, `rgb_panel_psram` and `rgb_panel_bounce`
+  on the S3 included, the records with `"container": null`, the markers, the "not for goldens"
+  warning and the `built in` lines;
 - reuse of a build directory with the same record, and removal of one with another record;
 - a kept `sdkconfig` older than `firmware/http_server/sdkconfig.defaults` removed, with its line,
   and one newer than it kept;

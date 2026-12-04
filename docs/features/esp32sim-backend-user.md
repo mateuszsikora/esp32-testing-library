@@ -548,9 +548,16 @@ the link's socket in the turn the test holds, the board's time not moving, and r
 read ([protocol 5.28](../protocol.md#528-lcd_frame-lcd_read-and-lcd_read_ack-ext-379)). The image is
 that of the last frame the link has brought, so `image().digest` is always that of
 `board.display.frames[-1]`, and only one of the boot under way: between a reset of the chip and the
-new boot's first frame, and with the supply off, there is no image. Each call is a step of the run's log, `board.display.image()`. What a
-test does with it: [pytest plugin](pytest-plugin-user.md#the-display). On the classic ESP32 and the
-other chips, `board.display` skips the test (`CHIP_GAPS`), and so does it on the serial backend.
+new boot's first frame, and with the supply off, there is no image. Each call is a step of the
+run's log, `board.display.image()`. A frame's `at` is the board's time of the step in which
+esp32sim's LCD_CAM sent its last active byte and raised `LCD_VSYNC_INT`; esp32sim paces the bytes
+by the frame's length that the LCD_CAM's timing and clock registers give, so the frames, and the
+firmware's VSYNCs, come at the panel's period, a fraction of a percent long at the esp32sim pin
+with or without PSRAM and bounce buffers
+([measured](validation-firmware-technical.md#frame-timing)), and the backend leaves `at` as it is.
+What a test does with it: [pytest plugin](pytest-plugin-user.md#the-display). On the classic ESP32
+and the other chips, `board.display` skips the test (`CHIP_GAPS`), and so does it on the serial
+backend.
 
 ### A console on USB-Serial/JTAG
 

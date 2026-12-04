@@ -391,6 +391,7 @@ guide](../guides/documentation.md#decisions-docsdecisionsdomainmd) says how to a
 | [The test talks WebSocket to the device's server with network.websocket, on the network's TCP](harness.md#the-test-talks-websocket-to-the-devices-server-with-networkwebsocket-on-the-networks-tcp) | `harness.md` | decided (#380) |
 | [The test's WebSocket client masks with keys that repeat from run to run](harness.md#the-tests-websocket-client-masks-with-keys-that-repeat-from-run-to-run) | `harness.md` | decided (#380) |
 | [A test reads the display as changes of the picture and the pixels of the last one](harness.md#a-test-reads-the-display-as-changes-of-the-picture-and-the-pixels-of-the-last-one) | `harness.md` | decided (#379) |
+| [A frame's time is esp32sim's, and the harness does not correct it](harness.md#a-frames-time-is-esp32sims-and-the-harness-does-not-correct-it) | `harness.md` | decided (#390) |
 | [The network's HTTP server answers the device's WebSocket client at a path](harness.md#the-networks-http-server-answers-the-devices-websocket-client-at-a-path) | `harness.md` | decided (#381) |
 
 ## The runner crate and esp32sim

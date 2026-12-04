@@ -1,14 +1,16 @@
-"""firmware/rgb_panel on the ESP32-S3, with its frame buffers in internal RAM and, as
-rgb_panel_psram, in PSRAM: the frames it streams to its RGB panel through the LCD_CAM reach
-`board.display` as changes of the picture, with their pixels on request: the first frame's
-quadrants, no entry while the panel refreshes the same picture, the frames after two `fill`s, a PNG
-of the picture, and the first frame of a boot after a reset, with no image between the reset and
-it nor while the board is off. Other chips skip a test that asks for the display. Needs `make
-firmware` (rgb_panel and rgb_panel_psram for the S3, hello_world for the C3).
-`tests/test_display.py` has the same without the emulator."""
+"""firmware/rgb_panel on the ESP32-S3, with its frame buffers in internal RAM, as rgb_panel_psram
+in PSRAM, and as rgb_panel_bounce an 800 x 480 panel with its frame buffers in PSRAM behind bounce
+buffers: the frames it streams to its RGB panel through the LCD_CAM reach `board.display` as changes
+of the picture, with their pixels on request: the first frame's quadrants, no entry while the panel
+refreshes the same picture, the frames after two `fill`s, a PNG of the picture, and the first frame
+of a boot after a reset, with no image between the reset and it nor while the board is off; and the
+VSYNC period the firmware measures against the one the panel's timings give. Other chips skip a test
+that asks for the display. Needs `make firmware` (rgb_panel, rgb_panel_psram and rgb_panel_bounce
+for the S3, hello_world for the C3). `tests/test_display.py` has the same without the emulator."""
 
 import struct
 import zlib
+from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
@@ -20,21 +22,51 @@ from esp32tl.interfaces.display import Display, DisplayFrame
 from esp32tl.units import ms, seconds
 
 RED, GREEN, BLUE, WHITE = (255, 0, 0), (0, 255, 0), (0, 0, 255), (255, 255, 255)
-WIDTH, HEIGHT = 160, 120
 
 
-# The image, and the line it prints once its panel is on.
+@dataclass(frozen=True)
+class Image:
+    """A build of firmware/rgb_panel: its name, its panel's size, the line it prints once its
+    panel is on, and the VSYNC period its timings give, in microseconds."""
+
+    name: str
+    width: int
+    height: int
+    line: str
+    period_us: int
+
+
 IMAGES = [
-    ("rgb_panel", "rgb_panel: 160x120 quadrants"),
-    ("rgb_panel_psram", "rgb_panel: 160x120 quadrants, frame buffers in PSRAM"),
+    # 180 x 130 clocks a frame at 2 MHz
+    Image("rgb_panel", 160, 120, "rgb_panel: 160x120 quadrants", 11_700),
+    Image(
+        "rgb_panel_psram",
+        160,
+        120,
+        "rgb_panel: 160x120 quadrants, frame buffers in PSRAM",
+        11_700,
+    ),
+    # 820 x 516 clocks a frame at 16 MHz
+    Image(
+        "rgb_panel_bounce",
+        800,
+        480,
+        "rgb_panel: 800x480 quadrants, frame buffers in PSRAM, 10-line bounce buffers",
+        26_445,
+    ),
 ]
 
+# How far the period the firmware measures may be from the timings', as a fraction of them: at the
+# esp32sim pin, every image's comes about 0.12 % long (validation-firmware-technical.md, "Frame
+# timing").
+PERIOD_TOLERANCE = 0.01
 
-def first_frame(board: Esp32Sim, console: Console) -> DisplayFrame:
+
+def first_frame(board: Esp32Sim, console: Console, line: str) -> DisplayFrame:
     """Powers the board on and waits for the panel's first frame."""
     first = board.display.next_frame()
     board.power_on()
-    console.expect_exact("rgb_panel: 160x120 quadrants", timeout=2)
+    console.expect_exact(line, timeout=2)
     return board.wait_until(first, within=seconds(1))
 
 
@@ -48,15 +80,18 @@ def fill(board: Esp32Sim, console: Console, colour: str) -> DisplayFrame:
 
 def corners(display: Display) -> tuple[tuple[int, int, int], ...]:
     image = display.image()
-    return tuple(image.pixel(x, y) for x, y in ((0, 0), (WIDTH - 1, 0), (0, HEIGHT - 1)))
+    return tuple(
+        image.pixel(x, y) for x, y in ((0, 0), (image.width - 1, 0), (0, image.height - 1))
+    )
 
 
-def on_the_s3(image: str, line: str) -> type:
+def on_the_s3(build: Image) -> type:
     """The tests of one image, as a class: its build on the class, where esp32tl reads the markers
     at collection, not through `pytest.param`."""
+    WIDTH, HEIGHT, line = build.width, build.height, build.line
 
     @pytest.mark.board_profile("esp32-s3-devkitc")
-    @pytest.mark.app_path(f"../firmware/{image}", build_dir="build-esp32s3")
+    @pytest.mark.app_path(f"../firmware/{build.name}", build_dir="build-esp32s3")
     class Tests:
         def test_the_first_frame_shows_the_quadrants(
             self, board: Esp32Sim, console: Console
@@ -79,13 +114,13 @@ def on_the_s3(image: str, line: str) -> type:
         def test_a_panel_that_refreshes_the_same_picture_adds_no_frame(
             self, board: Esp32Sim, console: Console
         ) -> None:
-            first_frame(board, console)
-            # about 85 refreshes a second at the image's 2 MHz pixel clock
+            first_frame(board, console, line)
+            # about 85 refreshes a second at 160 x 120 and 2 MHz, 38 at 800 x 480 and 16 MHz
             board.wait(seconds(0.5))
             assert len(board.display.frames) == 1
 
         def test_each_fill_is_the_next_frame_whole(self, board: Esp32Sim, console: Console) -> None:
-            first = first_frame(board, console)
+            first = first_frame(board, console, line)
             # the REPL reads the console from its prompt on
             console.expect_exact("rgb_panel>", timeout=1)
             # an argument without a digit is no colour: the screen stays as it is
@@ -109,7 +144,7 @@ def on_the_s3(image: str, line: str) -> type:
         def test_save_png_writes_the_picture(
             self, board: Esp32Sim, console: Console, tmp_path: Path
         ) -> None:
-            first_frame(board, console)
+            first_frame(board, console, line)
             path = board.display.image().save_png(tmp_path / "screen.png")
             data = path.read_bytes()
             assert data[:8] == b"\x89PNG\r\n\x1a\n"
@@ -135,7 +170,7 @@ def on_the_s3(image: str, line: str) -> type:
         def test_the_first_frame_after_a_reset_is_a_frame_whatever_it_shows(
             self, board: Esp32Sim, console: Console
         ) -> None:
-            first = first_frame(board, console)
+            first = first_frame(board, console, line)
             again = board.display.next_frame()
             board.reset()
             # asked for, not reached yet: the old boot's frames are gone all the same
@@ -149,7 +184,7 @@ def on_the_s3(image: str, line: str) -> type:
                 LookupError, match=r"no complete frame since boot 2 began, at \d+\.\d+ s"
             ):
                 board.display.image()
-            console.expect_exact("rgb_panel: 160x120 quadrants", timeout=2)
+            console.expect_exact(line, timeout=2)
             frame = board.wait_until(again, within=seconds(1))
             assert frame.digest == first.digest
             assert frame.at > first.at
@@ -159,7 +194,7 @@ def on_the_s3(image: str, line: str) -> type:
         def test_the_board_off_has_no_image_nor_the_boot_before_a_power_cycle(
             self, board: Esp32Sim, console: Console
         ) -> None:
-            first_frame(board, console)
+            first_frame(board, console, line)
             board.power_off()
             with pytest.raises(BoardOff, match="the board is off, and the panel with it"):
                 board.display.image()
@@ -182,11 +217,32 @@ def on_the_s3(image: str, line: str) -> type:
             ):
                 board.display.image()
 
-    Tests.__name__ = Tests.__qualname__ = f"TestOn{image.title().replace('_', '')}"
+        def test_the_vsync_period_is_the_panel_timings(
+            self, board: Esp32Sim, console: Console
+        ) -> None:
+            first_frame(board, console, line)
+            console.expect_exact("rgb_panel>", timeout=1)
+            console.sendline("vsync 0")
+            console.expect_exact("rgb_panel: vsync takes a number of frames, 1 to 1000", timeout=1)
+            console.sendline("vsync 20")
+            # 20 frames of the firmware's own time, whatever it is
+            found = console.expect(
+                r"rgb_panel: vsync (\d+) frames, (\d+) us a frame, expected (\d+) us",
+                timeout=seconds(10),
+            )
+            frames, mean, expected = (int(group) for group in found.groups())
+            # a late wake-up of the firmware's task times one frame more, and the mean holds
+            assert frames >= 20
+            assert expected == build.period_us
+            assert abs(mean - expected) <= expected * PERIOD_TOLERANCE, (
+                f"a frame every {mean} us, the panel's timings give {expected} us"
+            )
+
+    Tests.__name__ = Tests.__qualname__ = f"TestOn{build.name.title().replace('_', '')}"
     return Tests
 
 
-TestOnRgbPanel, TestOnRgbPanelPsram = (on_the_s3(*image) for image in IMAGES)
+TestOnRgbPanel, TestOnRgbPanelPsram, TestOnRgbPanelBounce = (on_the_s3(image) for image in IMAGES)
 
 
 @pytest.mark.board_profile("esp32-c3-devkitm")
