@@ -5255,3 +5255,45 @@ fn an_i2c_set_that_comes_due_with_the_supply_off_is_dropped() {
     assert_eq!(num(ack, "t"), 2 * MS);
     assert_eq!(devices.borrow().devices[0].contents(0, 1), [0xaa]);
 }
+
+#[test]
+fn a_set_for_an_idle_device_does_not_wait_for_another_devices_transfer() {
+    let devices = i2c_devices(&[]);
+    let other = i2c::Spec {
+        sda: 8,
+        scl: 9,
+        address: 0x21,
+        pointer: 1,
+        contents: None,
+    };
+    devices
+        .borrow_mut()
+        .devices
+        .push(i2c::Device::new(&other, &[]).unwrap());
+    let guest =
+        FakeGuest::new(vec![(2 * MS_CYCLES, Act::I2cWrite(0x22, vec![]))]).with_i2c(&devices);
+    // 0x20 takes a write that a START to 0x22, which nobody answers, ends at 2 ms
+    devices.borrow_mut().devices[0].start(0, true, false);
+    devices.borrow_mut().devices[0].write(0x00);
+    let mut first = true;
+    let peer = FakePeer::new(&[], move |turn| {
+        let mut out = Vec::new();
+        if std::mem::take(&mut first) {
+            out.push(i2c_set(MS, 0x20, 0, &[0x55]));
+            out.push(i2c_set(MS, 0x21, 0, &[0x66]));
+        }
+        out.push(wait(turn.seq, Some(turn.t + 10 * MS), None));
+        out
+    });
+    let r = run_with_i2c(0.004, guest, peer, &devices);
+    let acks: Vec<(u64, u64)> = r
+        .peer
+        .of("i2c_set_ack")
+        .into_iter()
+        .map(|a| (num(a, "address"), num(a, "t")))
+        .collect();
+    assert_eq!(acks.len(), 2, "{acks:?}");
+    assert_eq!(acks[0], (0x21, MS));
+    assert_eq!(acks[1].0, 0x20);
+    assert!(acks[1].1 >= ns(2 * MS_CYCLES), "{acks:?}");
+}

@@ -1008,11 +1008,12 @@ The run's bytes are the runner's, in its order: `i2c_write` and `i2c_read` reach
 interface by the message's `sda` and `scl`, and fails the link when no interface is that bus.
 `i2c_transfer` fails the link on an address with no device, and on a `register` that is `None` for a
 device with a pointer or a number for one without; it appends an `I2cWrite` or `I2cRead`, and a
-write goes into the run's bytes, wrapping at the end. `i2c_set_acked` takes the next set of `_sent`,
-fails the link when there is none or it is for another address, removes it from `_unacknowledged`
-and, with `applied`, puts it into the run's bytes. `contents` reads the run's bytes with
-`_unacknowledged` on top, in order, so a `set` shows at once and takes its place among the
-firmware's writes when the runner says where it went in.
+write goes into the run's bytes, wrapping at the end. `i2c_set_acked` takes the oldest set of
+`_sent` for the acknowledged address, since the runner answers each device's sets in order but may
+answer another device's while one waits for a transfer, fails the link when there is none, removes
+it from `_unacknowledged` and, with `applied`, puts it into the run's bytes. `contents` reads the
+run's bytes with `_unacknowledged` on top, in order, so a `set` shows at once and takes its place
+among the firmware's writes when the runner says where it went in.
 
 `power_off(t)` restores the run's bytes, drops `_pending` and `_unacknowledged`, since the link
 sends the `power` ahead of the sets and the runner drops what waits then, and makes `set` raise

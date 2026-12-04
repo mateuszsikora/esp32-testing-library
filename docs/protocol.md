@@ -1432,7 +1432,9 @@ error (section 9): `i2c_set` without `--i2c-device`; one for an address and bus 
 `i2c_set: register 255 and 2 bytes run past the device's 256 bytes`; an address over 7 bits, a
 `register` over 65,535 and `data` of no byte. The example sets register 0 of the device at 0x68.
 
-`i2c_set_ack`, from the runner, answers each `i2c_set` once, in the order they came due: `t` is the
+`i2c_set_ack`, from the runner, answers each `i2c_set` once, for each device in the order its sets
+came due; a set for another device on the bus may be answered sooner, while this one waits for a
+transfer. `t` is the
 slice boundary its bytes went into the device at, with `applied` `true`, or the one it was dropped
 at, with `applied` `false`. It is not an event: nothing answers it, it carries no `seq` and sets no
 block point, and it reaches the peer in `t` order with the other messages, after every `i2c_write`
@@ -1463,8 +1465,9 @@ power.
 
 `BoardLink` hands each `i2c_write`, `i2c_read` and `i2c_set_ack` to the interface that is that bus
 (`Interface.i2c_bus`), which fails the link on an address the test declared no device at, on a
-`register` that is not what the device's pointer gives, and on an acknowledgement for another device
-than its next set sent; only that interface may send `i2c_set` for its pins.
+`register` that is not what the device's pointer gives, and on an acknowledgement for a device it
+has sent no set for that is not acknowledged yet, matching each to the oldest such set of that
+device; only that interface may send `i2c_set` for its pins.
 
 ## 6. Rules
 

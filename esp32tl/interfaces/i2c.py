@@ -419,13 +419,14 @@ class I2cBus(Interface):
 
     def i2c_set_acked(self, message: I2cSetAck) -> None:
         with self._lock:
-            sent = self._sent.popleft() if self._sent else None
-            if sent is None or sent.address != message.address:
-                asked = "none" if sent is None else f"one for {sent.address:#04x}"
+            # In order for one device: a set for another may wait for that device's transfer.
+            sent = next((m for m in self._sent if m.address == message.address), None)
+            if sent is None:
                 raise LinkError(
                     f"{self.name}: the runner acknowledged a set for {message.address:#04x},"
-                    f" and the next the link sent was {asked}"
+                    " and the link sent none for it that is not acknowledged"
                 )
+            self._sent.remove(sent)
             if sent in self._unacknowledged:
                 self._unacknowledged.remove(sent)
             if message.applied and not self._lost:

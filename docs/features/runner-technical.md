@@ -1628,6 +1628,7 @@ against the real binary. The rest:
   the peer's bytes, no `seq`), `the_devices_hold_their_declared_bytes_again_when_the_supply_goes_off`,
   `a_reset_ends_the_transfer_under_way_before_the_reset_goes_out`,
   `an_i2c_set_waits_for_the_transfer_under_way_and_is_acknowledged_after_it`,
+  `a_set_for_an_idle_device_does_not_wait_for_another_devices_transfer`,
   `an_i2c_set_that_comes_due_with_the_supply_off_is_dropped` and
   `i2c_set_needs_a_device_there_and_room_for_its_bytes`, on a `FakeGuest` that clocks transactions
   to the proxies of a real `SocketBoard`. `runner/src/i2c/tests.rs` covers the pointer arithmetic,

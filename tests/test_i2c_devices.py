@@ -370,7 +370,7 @@ def test_a_dropped_set_leaves_the_runners_bytes_and_an_acknowledgement_nobody_as
     assert device.contents(0) == b"\x01"
     link.receive(ack(5 * MS, 0x20))
     assert link.error is not None
-    assert "acknowledged a set for 0x20, and the next the link sent was none" in link.error
+    assert "acknowledged a set for 0x20, and the link sent none for it" in link.error
 
 
 def test_a_set_the_runner_put_in_before_restoring_the_device_is_lost_with_it(
@@ -390,3 +390,24 @@ def test_a_set_the_runner_put_in_before_restoring_the_device_is_lost_with_it(
     link.receive(Sync(4 * MS))
     link.receive(ack(4 * MS + 10, 0x20))
     assert device.contents(0) == b"\x01"
+
+
+def test_a_set_for_an_idle_device_may_be_acknowledged_before_one_that_waits(
+    bus: I2cBus, board: Board
+) -> None:
+    busy = bus.device(0x20)
+    idle = bus.device(0x21)
+    board.started = True
+    link = started(bus)
+    link.receive(Sync(0))
+    board.now = 3 * MS
+    busy.set(0, b"\x01")
+    idle.set(0, b"\x02")
+    link.receive(Sync(3 * MS))
+    # 0x20 waits for its transfer; 0x21's set goes in first
+    link.receive(ack(3 * MS, 0x21))
+    assert link.error is None
+    link.receive(write(4 * MS, 0x20, 0, b"\x09"))
+    link.receive(ack(4 * MS, 0x20))
+    assert link.error is None
+    assert (busy.contents(0), idle.contents(0)) == (b"\x01", b"\x02")

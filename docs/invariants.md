@@ -3074,8 +3074,9 @@ clones, and rejection of serial distributed execution before accessing hardware.
   bytes at once, inside the transaction, without a turn of the link: a write after the register
   pointer goes into its bytes from the pointer on, a read reads from it, both wrapping at the end,
   and the next read sees bytes the test set before it. A `set` goes in between two transfers of the
-  device, never inside one, and `i2c_set_ack` says where, so `contents()` holds the runner's bytes
-  in the runner's order. The runner reports each transfer as `i2c_write` or `i2c_read`, with no
+  device, never inside one, and `i2c_set_ack` says where, in order for each device, though a set for
+  another device on the bus may go in sooner, so `contents()` holds the runner's bytes in the
+  runner's order. The runner reports each transfer as `i2c_write` or `i2c_read`, with no
   `seq`, once it has ended; a write of the pointer alone is none.
   `runner/src/i2c/tests.rs::an_8_bit_pointer_selects_the_register_and_reads_and_writes_go_on_from_it`,
   `runner/src/i2c/tests.rs::a_16_bit_pointer_is_big_endian_and_the_cells_wrap`,
@@ -3084,6 +3085,8 @@ clones, and rejection of serial distributed execution before accessing hardware.
   `tests/test_i2c_devices.py::test_the_runners_transfers_reach_the_device_and_its_bytes`,
   `runner/src/session/tests.rs::an_i2c_set_waits_for_the_transfer_under_way_and_is_acknowledged_after_it`,
   `tests/test_i2c_devices.py::test_a_set_is_shown_at_once_and_takes_the_runners_order_at_its_acknowledgement`,
+  `tests/test_i2c_devices.py::test_a_set_for_an_idle_device_may_be_acknowledged_before_one_that_waits`,
+  `runner/src/session/tests.rs::a_set_for_an_idle_device_does_not_wait_for_another_devices_transfer`,
   `tests/test_i2c_firmware.py::TestOnESP32::test_bytes_the_test_sets_reach_the_next_read_and_next_write_sees_the_answer`
   (and on the S3, C3 and C6)
 - **322.** An address with no device on the bus gets a NACK, and ESP-IDF's `i2c_master` returns
