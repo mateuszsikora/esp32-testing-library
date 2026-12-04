@@ -388,6 +388,8 @@ guide](../guides/documentation.md#decisions-docsdecisionsdomainmd) says how to a
 | [A test resets the chip warm by naming the event, not the cause](harness.md#a-test-resets-the-chip-warm-by-naming-the-event-not-the-cause) | `harness.md` | decided (#358) |
 | [An HTTP response cut short names how far it got, and is never returned](harness.md#an-http-response-cut-short-names-how-far-it-got-and-is-never-returned) | `harness.md` | decided (#377) |
 | [A test puts register devices on a profile's I2C bus and writes a part's behaviour on top](harness.md#a-test-puts-register-devices-on-a-profiles-i2c-bus-and-writes-a-parts-behaviour-on-top) | `harness.md` | decided (#378) |
+| [The test talks WebSocket to the device's server with network.websocket, on the network's TCP](harness.md#the-test-talks-websocket-to-the-devices-server-with-networkwebsocket-on-the-networks-tcp) | `harness.md` | decided (#380) |
+| [The test's WebSocket client masks with keys that repeat from run to run](harness.md#the-tests-websocket-client-masks-with-keys-that-repeat-from-run-to-run) | `harness.md` | decided (#380) |
 
 ## The runner crate and esp32sim
 

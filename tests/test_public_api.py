@@ -238,6 +238,8 @@ HAPPENED = {
     (esp32tl.TcpConnection, "timed_out"),
     (esp32tl.Tls, "handshake_started"),
     (esp32tl.Tls, "handshake_completed"),
+    (esp32tl.WebSocketConnection, "opened"),
+    (esp32tl.WebSocketConnection, "closed"),
 }
 # Named for what they return: the console's next line keeps `line` beside pytest-embedded's
 # `expect` (#200); an HTTP exchange's `response` is the outcome of the request that made it.

@@ -798,17 +798,18 @@ Wi-Fi options in `config/sdkconfig.json`. `tests/test_http_request.py` and
 
 `firmware/http_server/main/main.c`, one file; `main/CMakeLists.txt` asks for `esp_wifi`,
 `esp_netif`, `esp_event`, `esp_timer`, `nvs_flash`, `esp_http_server` and `json` (cJSON), and the
-project has no `sdkconfig.defaults`. Its `CMakeLists.txt` sets `PROJECT_VER` to `1`, so the boot
-prints `App version:      1` whatever the checkout: from `git describe`, the version would be a
-commit hash in CI and `1` in a worktree whose `.git` the container cannot read, and its length moves
-the times `tests/test_http_server.py` quotes by a millisecond. `app_main` initialises NVS (erasing
-it when it has no free pages or a new version), the default event loop and the Wi-Fi station netif,
-registers `on_event` for every `WIFI_EVENT` and for `IP_EVENT_STA_GOT_IP`, and starts the station
-with `SSID` `myssid`, `PASSWORD` `mypassword` and an auth mode threshold of `WIFI_AUTH_WPA2_PSK`.
-`on_event` calls `esp_wifi_connect()` at `WIFI_EVENT_STA_START` and after every
-`WIFI_EVENT_STA_DISCONNECTED`, and at the first `IP_EVENT_STA_GOT_IP` calls `start_server`, which
-registers `/status` (`HTTP_GET`), `/echo` with `HTTP_POST` and `HTTP_PUT` (both `echo`), `/echo`
-with `HTTP_DELETE` (`forget`) and `/refuse` with `HTTP_POST` (`refuse`), five of the default eight
+project's `sdkconfig.defaults` sets `CONFIG_HTTPD_WS_SUPPORT=y` alone. Its `CMakeLists.txt` sets
+`PROJECT_VER` to `1`, so the boot prints `App version:      1` whatever the checkout: from `git
+describe`, the version would be a commit hash in CI and `1` in a worktree whose `.git` the container
+cannot read, and its length moves the times `tests/test_http_server.py` quotes by a millisecond.
+`app_main` initialises NVS (erasing it when it has no free pages or a new version), the default
+event loop and the Wi-Fi station netif, registers `on_event` for every `WIFI_EVENT` and for
+`IP_EVENT_STA_GOT_IP`, and starts the station with `SSID` `myssid`, `PASSWORD` `mypassword` and an
+auth mode threshold of `WIFI_AUTH_WPA2_PSK`. `on_event` calls `esp_wifi_connect()` at
+`WIFI_EVENT_STA_START` and after every `WIFI_EVENT_STA_DISCONNECTED`, and at the first
+`IP_EVENT_STA_GOT_IP` calls `start_server`, which registers `/status` (`HTTP_GET`), `/echo` with
+`HTTP_POST` and `HTTP_PUT` (both `echo`), `/echo` with `HTTP_DELETE` (`forget`), `/refuse` with
+`HTTP_POST` (`refuse`) and `/ws` with `HTTP_GET` and `is_websocket` (`ws`), six of the default eight
 URI handlers, on `HTTPD_DEFAULT_CONFIG()`: port 80, seven sockets, no LRU purge and no TCP
 keep-alive, so the device sends nothing the test did not ask for.
 
@@ -841,12 +842,34 @@ the whole response. `httpd_resp_send` sent the status line, `Content-Type` and `
 first and the other header fields in sends of their own, which Nagle holds behind the unacknowledged
 first: those 84 bytes are what the test receives.
 
+`ws` is called once with `HTTP_GET` after `esp_http_server` has answered the upgrade (`httpd_uri.c`,
+`httpd_ws_respond_server_handshake`), and prints the socket; then once per data frame, since the URI
+does not set `handle_ws_control_frames`: `httpd_ws_get_frame_type` (`httpd_ws.c`) answers a ping
+with a pong of its payload and a close with an empty close frame, and `httpd_req_new`
+(`httpd_parse.c`) marks the session `ws_close` at a close frame, which `httpd_req_delete` turns into
+`httpd_sess_trigger_close`. `ws` reads the frame's length with `httpd_ws_recv_frame(req, &frame,
+0)`, refuses one over `MAX_BODY` with `ESP_FAIL`, which closes the session, and reads the payload
+into a static buffer of `MAX_BODY + 1` bytes with a second call only when the length is not 0: a
+second call with a length of 0 would read the next frame's header. A binary frame and any text but
+the three below go back with `httpd_ws_send_frame`, the same type, FIN set. `twice` goes back with
+two calls. `bye` sends a close frame, payload `03 e8` and `bye`, and leaves the session open: the
+client's close frame in answer then gets the server's own empty one and the close above, a FIN.
+`later` stores the socket in `later_fd` and starts `later_timer`, a one-shot `esp_timer` of
+`LATER_US` (2 s), stopping it first; its callback, `send_later`, on the `esp_timer` task, queues
+`later` with `httpd_ws_send_data_async`, whose callback, `later_sent`, prints the result with
+`esp_err_to_name`. When the client reset the connection meanwhile, the server's select found the
+socket readable, `httpd_ws_get_frame_type` failed to read a byte and took it as a close, and the
+session was deleted (read from the sources), so `httpd_ws_send_frame_async` finds no session for the
+socket and returns `ESP_ERR_INVALID_ARG` (measured on the emulator). `esp_http_server` sends a
+frame's header and its payload in two sends, which Nagle may join.
+
 `tests/test_firmware_images.py::test_http_server_is_a_wifi_station_with_esp_http_server` checks
 target `esp32`, the flash files `0x1000` `bootloader/bootloader.bin`, `0x8000`
 `partition_table/partition-table.bin` and `0x10000` `http_server.bin`, all present, and ESP-IDF's
-default `HTTPD_MAX_REQ_HDR_LEN` of 512. `tests/test_http_server.py` runs it against the access
-point of the `wifi` fixture ([network](network-technical.md#connections-the-test-opens)).
-`tests/test_firmware_build.py` checks that the local build builds it from `firmware/http_server`.
+default `HTTPD_MAX_REQ_HDR_LEN` of 512, and `HTTPD_WS_SUPPORT` on. `tests/test_http_server.py` runs
+it against the access point of the `wifi` fixture
+([network](network-technical.md#connections-the-test-opens)). `tests/test_firmware_build.py` checks
+that the local build builds it from `firmware/http_server`.
 
 ## `arduino_shell`
 

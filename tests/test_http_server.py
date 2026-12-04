@@ -6,6 +6,7 @@ import json
 
 import pytest
 
+from esp32tl import WebSocketConnection
 from esp32tl.backends.esp32sim import Esp32Sim
 from esp32tl.interfaces import NeverHappened
 from esp32tl.interfaces.console import Console
@@ -250,21 +251,21 @@ def test_a_wait_on_a_syn_with_no_answer_yet_says_so(board: Esp32Sim, wifi: Wifi)
     with pytest.raises(NeverHappened) as error:
         board.wait_until(get.response, within=ms(500))
     assert str(error.value) == (
-        "HTTP GET /status response did not happen within 0.5 s: the SYN at 1.032 s has had no"
-        " answer in 0.5 s (no SYN-ACK, no RST); waited from 1.032 s to 1.532 s of the board's time"
+        "HTTP GET /status response did not happen within 0.5 s: the SYN at 1.033 s has had no"
+        " answer in 0.5 s (no SYN-ACK, no RST); waited from 1.033 s to 1.533 s of the board's time"
     )
     assert network.report()[-3:] == [
         "TCP connections the test opened:",
-        "  device:80/1  TCP 10.64.0.1:49152 → 10.64.0.2:80  connecting: the SYN at 1.032 s has had"
+        "  device:80/1  TCP 10.64.0.1:49152 → 10.64.0.2:80  connecting: the SYN at 1.033 s has had"
         " no answer in 0.5 s (no SYN-ACK, no RST)",
-        "  device:8080/1  TCP 10.64.0.1:49153 → 10.64.0.2:8080  connecting: the SYN at 1.032 s has"
+        "  device:8080/1  TCP 10.64.0.1:49153 → 10.64.0.2:8080  connecting: the SYN at 1.033 s has"
         " had no answer in 0.5 s (no SYN-ACK, no RST)",
     ]
     # Once the device has its address, the SYNs that go again find the server, and no listener.
     assert board.wait_until(get.response, within=seconds(3)).status == 200
     assert network.report()[-2:] == [
-        "  device:80/1  TCP 10.64.0.1:49152 → 10.64.0.2:80  established at 2.036 s",
-        "  device:8080/1  TCP 10.64.0.1:49153 → 10.64.0.2:8080  refused at 2.036 s",
+        "  device:80/1  TCP 10.64.0.1:49152 → 10.64.0.2:80  established at 2.037 s",
+        "  device:8080/1  TCP 10.64.0.1:49153 → 10.64.0.2:8080  refused at 2.037 s",
     ]
 
 
@@ -335,3 +336,103 @@ def test_a_refusal_with_nothing_left_unread_arrives_whole(
         assert response.json() == {"error": "locked"}
         assert console.lines(rf"^http_server: POST /refuse -> 429, {length} body bytes, none read")
     assert board.link.warnings == [] and board.link.error is None
+
+
+# WebSocket on /ws, with network.websocket.
+
+
+def websocket(board: Esp32Sim, wifi: Wifi, console: Console) -> WebSocketConnection:
+    network = listening(board, wifi, console)
+    ws = network.websocket("/ws")
+    opened = board.wait_until(ws.opened, within=seconds(5))
+    assert opened.subprotocol is None and opened.headers["upgrade"] == "websocket"
+    assert console.lines(r"^http_server: ws open on socket \d+$")
+    return ws
+
+
+def test_a_websocket_echoes_and_a_reply_can_come_twice(
+    board: Esp32Sim, wifi: Wifi, console: Console
+) -> None:
+    ws = websocket(board, wifi, console)
+    ws.send_text("hello")
+    echo = board.wait_until(ws.next_message(text="hello"), within=seconds(1))
+    assert echo.data == b"hello"
+    ws.send_binary(b"\x00\x01\x02")
+    binary = board.wait_until(ws.next_message(), within=seconds(1))
+    assert binary.text is None and binary.data == b"\x00\x01\x02"
+    ws.send_text("twice")
+    first = board.wait_until(ws.next_message(text="twice"), within=seconds(1))
+    board.wait(ms(500))
+    assert [m.text for m in ws.messages] == ["hello", None, "twice", "twice"]
+    assert ws.messages[2] is first and ws.messages[3].at >= first.at
+    assert console.lines(r'^http_server: ws <- text "twice"$')
+    assert board.link.warnings == [] and board.link.error is None
+    report = board.report()
+    assert "websocket: device:80/1 GET /ws open" in report
+    assert "websocket: device:80/1 → text 5 bytes" in report
+    assert "websocket: device:80/1 ← text 5 bytes" in report
+
+
+def test_a_late_reply_misses_a_short_deadline_and_meets_a_longer_one(
+    board: Esp32Sim, wifi: Wifi, console: Console
+) -> None:
+    ws = websocket(board, wifi, console)
+    later = ws.next_message(text="later")
+    sent = board.now
+    ws.send_text("later")
+    with pytest.raises(NeverHappened):
+        board.wait_until(later, within=seconds(1))
+    message = board.wait_until(later, within=seconds(2))
+    assert message.at - sent >= seconds(2)
+    assert console.lines(r"^http_server: ws later to socket \d+ -> ESP_OK$")
+
+
+def test_a_ping_gets_its_pong(board: Esp32Sim, wifi: Wifi, console: Console) -> None:
+    ws = websocket(board, wifi, console)
+    pong = ws.next_pong(b"beat")
+    ws.ping(b"beat")
+    assert board.wait_until(pong, within=seconds(1)).data == b"beat"
+    assert ws.pongs == [pong()]
+
+
+def test_the_test_closes_and_the_device_answers_and_hangs_up(
+    board: Esp32Sim, wifi: Wifi, console: Console
+) -> None:
+    ws = websocket(board, wifi, console)
+    ws.close(1000, "done")
+    closed = board.wait_until(ws.closed, within=seconds(1))
+    # esp_http_server answers with an empty close frame, then closes the connection.
+    assert (closed.code, closed.reason) == (None, "")
+    board.wait_until(ws.connection.closed, within=seconds(1))
+    board.wait(ms(100))
+    assert ws.connection.state == "closed"
+
+
+def test_the_device_closes_with_1000_on_bye(board: Esp32Sim, wifi: Wifi, console: Console) -> None:
+    ws = websocket(board, wifi, console)
+    ws.send_text("bye")
+    closed = board.wait_until(ws.closed, within=seconds(1))
+    assert (closed.code, closed.reason) == (1000, "bye")
+    # The test's close frame in answer gets esp_http_server's own, and its close.
+    board.wait_until(ws.connection.closed, within=seconds(1))
+    board.wait(ms(100))
+    assert ws.connection.state == "closed"
+    with pytest.raises(ConnectionEnded, match="the device closed it with 1000"):
+        ws.send_text("again")
+
+
+def test_a_reset_with_a_reply_pending_makes_the_devices_send_fail(
+    board: Esp32Sim, wifi: Wifi, console: Console
+) -> None:
+    ws = websocket(board, wifi, console)
+    pending = ws.next_message(text="later")
+    received = console.line(r'^http_server: ws <- text "later"$')
+    ws.send_text("later")
+    board.wait_until(received, within=seconds(1))
+    ws.reset()
+    with pytest.raises(ConnectionEnded, match="was reset by the test before the device sent"):
+        board.wait_until(pending, within=seconds(1))
+    failed = console.line(r"^http_server: ws later to socket \d+ -> ESP_ERR_INVALID_ARG$")
+    board.wait_until(failed, within=seconds(3))
+    assert ws.connection.state == "aborted"
+    assert board.link.error is None

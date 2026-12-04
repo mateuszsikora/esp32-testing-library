@@ -330,12 +330,14 @@ threads; a connect in progress ends within `CONNECT_SECONDS`. The backend calls 
   object has no `__qualname__`; `__bool__` raises
   `TypeError("call the <service> condition with (), or pass it to board.wait_until")`, `service`
   being `MQTT`, `HTTP`, `DHCP`, `TLS`, `NTP`, `DNS`, `DHCP station` for `is_leased` and the
-  station's `next_lease()`, or `TCP` for `accepting`.
+  station's `next_lease()`, `WebSocket` for a `WebSocketConnection`'s, or `TCP` for `accepting`.
 - How a "next …" condition scans: MQTT's `next_message`, `next_delivery` and `next_subscribe`,
-  HTTP's `next_request`, NTP's `next_exchange` and DNS's `next_question` take as their `find` a
+  HTTP's `next_request`, NTP's `next_exchange`, DNS's `next_question` and a WebSocket's
+  `next_message` take as their `find` a
   `FirstFrom` of `esp32tl/interfaces/condition.py`
   ([described conditions](pytest-plugin-technical.md#described-conditions)) over their history,
-  `messages`, `deliveries`, `subscribe_requests`, `requests`, `exchanges` or `questions`. A poll
+  `messages`, `deliveries`, `subscribe_requests`, `requests`, `exchanges` or `questions`, the
+  WebSocket's `messages` too. A poll
   reads, by index and without copying the list, only the records appended since the last poll
   ended; a record it refused is not read again, since the histories are only appended to. Once one
   matches, every later poll returns that record and reads nothing else. So a wait of N polls over
@@ -892,14 +894,16 @@ ends. The device's own flows keep acknowledging such a segment again, as before.
 `_drop(flow, kind, why=None)` takes `"closed"`, `"refused"`, `"reset"`, `"lost"` (`Network.reset`,
 which no link calls and the unit tests use as a transport loss, and
 `Network.forget_device(why=None, *, address=None)`, and `Network._retransmit` with `why`), for a
-client flow only `"timed out"` (`Network.poll`), or, for a device flow only, `"abandoned"`
+client flow only `"timed out"` (`Network.poll`), for either `"aborted"` (`Network._abort`), or,
+for a device flow only, `"abandoned"`
 (`Network._close` on an orphaned flow, a reset one included, and `Network._unfinished`),
-`"aborted"` (`Network._abort`), `"unanswered"`
+`"unanswered"`
 (`Network._unfinished`) and `"unacknowledged"` (`Network._retransmit`), and logs it
 through `_ENDS`: `closed`, `refused by the device`, `reset by the device`, `link lost`, `closed by
 its service with no device to answer`, `reset by its service`, `lost before the device answered its SYN-ACK`, `timed out:
 no answer to 7 SYNs`, `timed out: 15 retransmissions unacknowledged`, or `lost: <why>` when `why`
-is given. `_drop` removes the flow from `_flows` only while it is the one
+is given; a client flow's `"aborted"` reads `reset by the test` instead of `_ENDS`'s `reset by its
+service`. `_drop` removes the flow from `_flows` only while it is the one
 there for its key, and `_write`, `_close` and `_flush` do nothing for a flow that is not
 (`_current`): a service may call the `close` of a flow that has ended after the device opened
 another on the same addresses and ports, and that must not end the new one. A client flow's line
@@ -923,9 +927,14 @@ ABORT only deletes the connection, as Linux's `tcp_need_reset` does: `_abort` se
 drops the flow as `"closed"`. On a port
 blocked with `drop` (`_held`) the RST is not sent, logged `net: TCP <device>:<port> →
 <ours>:<port> RST dropped: port <port> is blocked`, as the network it stands for would lose it and
-nothing sends a RST again; an orphaned flow is dropped as `"abandoned"`, with no segment. A reset
-is for the device's flows: `Network.connect` hands the test's own connection a `close` of no
-arguments.
+nothing sends a RST again; an orphaned flow is dropped as `"abandoned"`, with no segment.
+`Network.connect` hands the test's own connection a `StreamClose` too, and `TcpConnection._abort()`
+calls it with `reset=True` (`WebSocketConnection.reset()` is its one caller): on an established
+flow the same RST goes, from `snd_nxt` acknowledging `rcv_nxt`, the `dropped <n> bytes` line naming
+the test's end first, and the flow ends as `"aborted"`, `TcpConnection.state` too, its `_HOW`
+`reset by the test`; a client flow still connecting is dropped as `"aborted"` with no segment, as
+ABORT in SYN-SENT only deletes the connection, logged from `ABORTED_BY_TEST`: `abandoned by the
+test before it was established`.
 
 `Internet.device_reset(t, why)`, with `_at` set to `t`, calls `Network.forget_device(why)`, which
 drops every client flow as `lost`, drops the device's flows that cannot finish (`_unfinished`,
@@ -1461,6 +1470,100 @@ terminating separator, including a possible incomplete separator while waiting f
 Boundary tests split separators at the limit and one byte over it for heads, chunk size lines
 and trailers. A 32,000 one-byte-chunk regression test bounds callback time with a generous
 5-second timeout.
+
+## WebSocket client
+
+`esp32tl/net/websocket.py` holds the RFC 6455 codec, which either side uses (the device's WebSocket
+client, #381, takes it too), and the test's client. The codec:
+
+- `encode_frame(opcode, payload, *, fin=True, key=None)` builds one frame: FIN, the opcode, the
+  length in 7 bits under 126, in 16 under 65,536, else in 64, and the payload masked with `key`
+  when given. It refuses a reserved opcode and a control frame over 125 bytes or without FIN.
+  `mask(payload, key)` XORs with the key repeated, as one integer operation, so a large payload
+  costs no Python loop.
+- `FrameDecoder(masked=..., limit=MAX_MESSAGE)` takes one direction's bytes in `feed(data)`, at any
+  boundary, and returns the frames that are whole, unmasked. It keeps the bytes not yet consumed in
+  a `bytearray`, parses frames by offset and deletes the consumed prefix once per `feed`. A frame is
+  checked as its header arrives, before its payload: reserved bits (`first & 0x70`, no extension
+  being negotiated), a reserved opcode, a mask bit that is not `masked` (a client's frames are
+  masked, a server's are not), a control frame without FIN or over 125 bytes, a 64-bit length with
+  its top bit set, and a length over `limit` (code 1009). A non-minimal length encoding is read:
+  `esp_http_server` itself sends a 65,535-byte payload with a 64-bit length. The frames whole
+  before an error in the same bytes are returned, the error kept in `failed`; with none before it,
+  `feed` raises it at once, and after it the decoder raises it again at every `feed`.
+- `MessageReader(limit=MAX_MESSAGE).take(frame)` returns a `Received`: a whole `"text"` (decoded
+  strictly as UTF-8, surrogates refused) or `"binary"` message, a `"ping"`, a `"pong"` or a
+  `"close"` with its `code` and reason, or `None` for a fragment. It holds the opcode and the bytes
+  of the fragmented message in progress; control frames pass through it between fragments. A
+  continuation with nothing to continue, a data frame inside a fragmented message, a message over
+  `limit`, a 1-byte close payload, a close code outside `is_close_code` (1000 to 1003, 1007 to 1014,
+  3000 to 4999) and invalid UTF-8 raise `ProtocolError`.
+- `ProtocolError(ValueError)` carries `code`: 1002, 1007 for invalid UTF-8, 1009 for a frame or a
+  message over the limit. `MAX_MESSAGE` is `http.MAX_BODY`, 1 MiB.
+- `accept_value(key)` is base64 of SHA-1 of the key and RFC 6455's GUID. `KeySequence(identity)`
+  derives `handshake`, the first 16 bytes of SHA-256 of `esp32tl websocket key <identity>` in
+  base64, and from `next()` the n-th masking key, the first 4 bytes of SHA-256 of `esp32tl websocket
+  mask <n> <identity>`. The identity is the connection's, `device:<port>/<n>`, so a key depends only
+  on which connection of the run it is and how many frames it sent before
+  ([decision](../decisions/harness.md#the-tests-websocket-client-masks-with-keys-that-repeat-from-run-to-run)).
+
+`Internet.websocket(path, *, port=80, headers=None, subprotocols=())` calls `open_websocket`, which
+checks the path as `HttpClient._request` does, the subprotocols against `http_client._TOKEN`, and
+the headers against the same token pattern and `_CONTROLLED`, the fields the client writes itself,
+before `Internet._open(port, None, "websocket", call)` opens the connection, so a refusal opens
+none. `call`, `network.websocket('/ws')` (with `, port=…` when it is not 80), names the call in the
+checks' errors and in `NotReachable` alike. It writes the upgrade request in one `write`.
+
+`WebSocketConnection` registers `_update` among the `TcpConnection`'s observers, as `HttpExchange`
+does, so everything happens on the connection's notifications, during the board's turns, whether or
+not the test polls. Before the `101`, `_update` searches `received` for the head's blank line from
+where its last search ended (less 3 bytes), up to `MAX_HEAD` (64 KiB). The status line is matched by
+`_STATUS` and the header fields parsed by `http_client._fields`. A status other than 101 fails the
+connection with `ConnectionEnded`; a `101` without `Upgrade: websocket`, `Connection` with
+`Upgrade`, the right `Sec-WebSocket-Accept`, with `Sec-WebSocket-Extensions` or a subprotocol not
+offered fails it with `ValueError`. An end of the TCP connection before the `101` fails it with
+`ConnectionEnded`. Once open, `_fed` is the offset after the head, and each notification feeds the
+bytes from `_fed` to the end of `received` to the decoder, then each frame to the reader, and stops
+reading at the device's close frame. Only then does it raise the decoder's `failed`, the error
+behind the frames it returned, unless a close frame came first. `_on` stamps each event with the
+connection's `_now()`, the segment's time: a message is appended to `_messages`, a pong to `_pongs`,
+a ping answered with a pong, and a close frame recorded and answered with a close frame carrying its
+code unless the test's close went first. A failure (`_fail`) keeps the error, logs `websocket:
+<identity> failed: <error>`, sends a close frame with the `ProtocolError`'s code when the connection
+can still carry one and none went yet, and closes the test's end of the TCP connection. Every frame
+the test sends goes through `_frame`, which masks it with `KeySequence.next()`, writes it and logs
+it. `_over()` says why the device can send nothing more: its close frame, else `_over_tcp()`, the
+TCP connection's end or the device's FIN. The first time a notification finds `_over()` without a
+close frame, the end is logged once, `websocket: <identity> ended with no close frame: <why>`,
+unless the test's `reset()` ended it, which logged its own event.
+
+The conditions are built at each read, as `TcpConnection`'s: `opened` and `closed` are properties,
+`next_message(*, text=None)` a method whose `find` is a `FirstFrom` over `messages` from its
+length at the call, and whose description is `the next message on WebSocket device:80/1 /ws`
+with ` saying 'x'` or ` matching '<pattern>'`; `next_pong(data=None)` the same over `pongs`,
+`the next pong on … with b'beat'`. Their `waiting` is the connection's `unanswered`.
+`opened` returns `_open` once set, else raises the stored error; `closed` and the `next_*` raise
+the stored error first, then `ConnectionEnded` naming `_over()`. `send_text`, `send_binary` and
+`ping` raise the stored error, then `ConnectionEnded` once `_over()` says so, `ValueError` before
+the `101` and after `close()`. `close` does nothing once a close frame went, the connection failed
+or `_over()` says so. `reset()` logs `websocket: <identity> reset by the test` and calls
+`TcpConnection._abort()` ([above](#connections-the-test-opens)), whose `_how` for a connection
+never established is `abandoned by the test`.
+
+`tests/test_net_websocket.py` covers RFC 6455's examples both ways (§1.3's accept value, §5.7's
+frames), a stream of every frame kind split at every byte boundary and fed a byte at a time masked,
+a 64-bit length split in its header, each protocol error with its close code, checks on a header
+before its payload, the close codes read, the keys from the identity, the upgrade request byte for
+byte, the `101` split at every byte with a frame behind it, each wrong answer to the upgrade, the
+refusals before connecting, the client's messages, masks, pings, pongs, both closes, an end with no
+close frame, a protocol error, the frames before a bad frame in one segment, what follows the
+device's close frame in one, and `next_pong` against handmade bytes; and against handmade TCP
+segments behind PPP and Ethernet, the test's RST, a reset while connecting, the device's close and
+FIN, and two runs of one exchange that put the same bytes on the wire. `tests/test_http_server.py`
+runs it against `firmware/http_server`'s `/ws` ([validation
+firmware](validation-firmware-technical.md#http_server)): an echo, a binary echo, a reply twice, a
+late reply past a short deadline, a ping, a close from either side, and a reset with a reply
+pending, which the device's console shows failing with `ESP_ERR_INVALID_ARG`.
 
 ## Host link behind a virtual station
 

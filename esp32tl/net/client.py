@@ -13,7 +13,7 @@ from collections.abc import Callable, Sequence
 
 from esp32tl.interfaces.condition import Condition
 from esp32tl.interfaces.history import History
-from esp32tl.net.ip import SYN_RETRIES
+from esp32tl.net.ip import SYN_RETRIES, StreamClose
 from esp32tl.units import Duration
 
 
@@ -35,6 +35,7 @@ _HOW = {
     "reset": "reset by the device",
     "lost": "lost with the link",
     "timed out": f"timed out with no answer to its {1 + SYN_RETRIES} SYNs",
+    "aborted": "reset by the test",
 }
 
 
@@ -50,10 +51,11 @@ class TcpConnection:
     `state` is `"connecting"` until the device answers, then `"established"`, and at the end
     `"closed"` (both ends closed), `"refused"` (the device answered the SYN with a RST), `"reset"`
     (a RST later), `"lost"` (the link went down, the device reset or lost its power, or 15
-    retransmissions went unacknowledged) or
-    `"timed out"` (no answer to any of its SYNs). `syns` holds when each SYN went, and `received`
-    every byte the device sent, in order. Calls run while the board is held; the network calls
-    back during the board's turns."""
+    retransmissions went unacknowledged),
+    `"timed out"` (no answer to any of its SYNs) or `"aborted"` (the test reset it, as
+    `WebSocketConnection.reset()` does, with a RST once established, with none before). `syns`
+    holds when each SYN went, and `received` every byte the device sent, in order. Calls run while
+    the board is held; the network calls back during the board's turns."""
 
     def __init__(
         self,
@@ -71,7 +73,7 @@ class TcpConnection:
         self._now = now
         self._record = record
         self._write: Callable[[bytes], None] = lambda data: None
-        self._close: Callable[[], None] = lambda: None
+        self._close: StreamClose = lambda *, reset=False: None
         self._received = bytearray()
         self._observers: list[Callable[[], None]] = []
         self._closing = False
@@ -86,9 +88,7 @@ class TcpConnection:
     def syns(self) -> Sequence[Duration]:
         return History(self._syns)
 
-    def _opened(
-        self, local_port: int, write: Callable[[bytes], None], close: Callable[[], None]
-    ) -> None:
+    def _opened(self, local_port: int, write: Callable[[bytes], None], close: StreamClose) -> None:
         self.local_port, self._write, self._close = local_port, write, close
 
     @property
@@ -112,6 +112,8 @@ class TcpConnection:
         assert self._end is not None
         if self._end == "lost" and self._why is not None:
             return f"lost when {self._why}"
+        if self._end == "aborted" and self.established_at is None:
+            return "abandoned by the test"
         return _HOW[self._end]
 
     def unanswered(self) -> str | None:
@@ -179,6 +181,15 @@ class TcpConnection:
         self._closing = True
         self._close()
 
+    def _abort(self) -> None:
+        """End the connection with a RST at once, dropping what is still unsent or unacknowledged,
+        as RFC 9293's ABORT; one still connecting is only forgotten, with no RST. Its state becomes
+        `"aborted"`. Nothing once it has ended."""
+        if self._end is not None:
+            return
+        self._closing = True
+        self._close(reset=True)
+
     # Conditions. What has happened to the connection, once and for good, is a property named for
     # it, `established`, that returns when it happened however long ago; the next bytes are
     # `next_data(...)`, a method, since the call is where it starts looking.
@@ -215,20 +226,22 @@ class TcpConnection:
     @property
     def refused(self) -> Condition[Duration | None]:
         """A condition returning when the device answered the connection's SYN with a RST. Raises
-        `ConnectionEnded` once the device accepted it instead, or it was lost first."""
+        `ConnectionEnded` once the device accepted it instead, or it was lost or the test reset it
+        first."""
         return self._ended_by("refused")
 
     @property
     def reset(self) -> Condition[Duration | None]:
         """A condition returning when the device reset the established connection. Raises
-        `ConnectionEnded` once it ended another way: closed, refused, lost or timed out."""
+        `ConnectionEnded` once it ended another way: closed, refused, lost, timed out or reset by
+        the test."""
         return self._ended_by("reset")
 
     @property
     def timed_out(self) -> Condition[Duration | None]:
         """A condition returning when the connection timed out with no answer to any of its SYNs,
         127 s after the first. Raises `ConnectionEnded` once the device answered instead,
-        accepting or refusing it, or it was lost first."""
+        accepting or refusing it, or it was lost or the test reset it first."""
         return self._ended_by("timed out")
 
     def _ended_by(self, kind: str) -> Condition[Duration | None]:

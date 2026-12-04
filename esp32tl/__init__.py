@@ -160,6 +160,11 @@ from esp32tl.net.station import HostLease as HostLease
 from esp32tl.net.station import Station as Station
 from esp32tl.net.tls import CertificateAuthority as CertificateAuthority
 from esp32tl.net.tls import Tls as Tls
+from esp32tl.net.websocket import WebSocketClose as WebSocketClose
+from esp32tl.net.websocket import WebSocketConnection as WebSocketConnection
+from esp32tl.net.websocket import WebSocketMessage as WebSocketMessage
+from esp32tl.net.websocket import WebSocketOpen as WebSocketOpen
+from esp32tl.net.websocket import WebSocketPong as WebSocketPong
 from esp32tl.sources.model import IdleFramedModel as IdleFramedModel
 from esp32tl.sources.model import Model as Model
 from esp32tl.sources.model import ReactiveModel as ReactiveModel
@@ -334,6 +339,11 @@ __all__ = [
     "UnderWay",
     "UnknownCommand",
     "UptimeZero",
+    "WebSocketClose",
+    "WebSocketConnection",
+    "WebSocketMessage",
+    "WebSocketOpen",
+    "WebSocketPong",
     "Wifi",
     "WrittenLine",
     "condition",

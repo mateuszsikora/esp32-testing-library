@@ -3,10 +3,14 @@
  * `POST /echo` and `PUT /echo` parse a JSON body and answer it back, `DELETE /echo` answers
  * `204 No Content` with no body, or `401 Unauthorized` with a JSON body when the request has no
  * `Authorization` header, and `POST /refuse` answers 429 without reading the body and returns
- * ESP_FAIL, as a handler that refuses a request during a lockout does. It joins `myssid` with
- * `mypassword`, the defaults of ESP-IDF's examples, over WPA2, joins again whenever it loses the
- * access point, and starts the server once, at its first address. A request that asks for
- * `Connection: close` gets it: the server closes the connection after the response. */
+ * ESP_FAIL, as a handler that refuses a request during a lockout does. `/ws` is a WebSocket
+ * endpoint (CONFIG_HTTPD_WS_SUPPORT): it echoes each text or binary message, answers the text
+ * `twice` with `twice` twice, `later` with `later` 2 s later, and `bye` with a close frame, code
+ * 1000 and reason `bye`; esp_http_server itself answers a ping with a pong and a close with an
+ * empty close, then closes the connection. It joins `myssid` with `mypassword`, the defaults of
+ * ESP-IDF's examples, over WPA2, joins again whenever it loses the access point, and starts the
+ * server once, at its first address. A request that asks for `Connection: close` gets it: the
+ * server closes the connection after the response. */
 #include <stdio.h>
 #include <string.h>
 #include <strings.h>
@@ -22,9 +26,12 @@
 #define SSID "myssid"
 #define PASSWORD "mypassword"
 #define MAX_BODY 2048
+#define LATER_US 2000000
 
 static httpd_handle_t server;
 static int served;
+static esp_timer_handle_t later_timer;
+static int later_fd = -1;
 
 /* Sends `json`, or no body when it is NULL, as application/json either way. */
 static esp_err_t respond(httpd_req_t *req, const char *status, const char *json) {
@@ -102,6 +109,60 @@ static esp_err_t refuse(httpd_req_t *req) {
     return ESP_FAIL;
 }
 
+static void later_sent(esp_err_t err, int fd, void *arg) {
+    printf("http_server: ws later to socket %d -> %s\n", fd, esp_err_to_name(err));
+}
+
+/* From the timer, 2 s after `later`: queued to the server's task, which finds the socket's session
+ * gone when the client has reset the connection in the meantime, and the send fails. */
+static void send_later(void *arg) {
+    httpd_ws_frame_t frame = {.type = HTTPD_WS_TYPE_TEXT, .payload = (uint8_t *)"later", .len = 5};
+    esp_err_t err = httpd_ws_send_data_async(server, later_fd, &frame, later_sent, NULL);
+    if (err != ESP_OK) later_sent(err, later_fd, NULL);
+}
+
+static esp_err_t ws(httpd_req_t *req) {
+    int fd = httpd_req_to_sockfd(req);
+    if (req->method == HTTP_GET) {
+        /* The handshake is done: esp_http_server sent the 101. */
+        printf("http_server: ws open on socket %d\n", fd);
+        return ESP_OK;
+    }
+    static uint8_t payload[MAX_BODY + 1];
+    httpd_ws_frame_t frame = {0};
+    esp_err_t err = httpd_ws_recv_frame(req, &frame, 0);
+    if (err != ESP_OK) return err;
+    if (frame.len > MAX_BODY) {
+        printf("http_server: ws message of %d bytes, over %d\n", (int)frame.len, MAX_BODY);
+        return ESP_FAIL;
+    }
+    frame.payload = payload;
+    /* A second call with a length of 0 would read the next frame's header. */
+    if (frame.len > 0 && (err = httpd_ws_recv_frame(req, &frame, frame.len)) != ESP_OK) return err;
+    payload[frame.len] = '\0';
+    if (frame.type != HTTPD_WS_TYPE_TEXT) {
+        printf("http_server: ws <- binary %d bytes\n", (int)frame.len);
+        return httpd_ws_send_frame(req, &frame);
+    }
+    printf("http_server: ws <- text \"%s\"\n", (char *)payload);
+    if (strcmp((char *)payload, "twice") == 0) {
+        err = httpd_ws_send_frame(req, &frame);
+        return err == ESP_OK ? httpd_ws_send_frame(req, &frame) : err;
+    }
+    if (strcmp((char *)payload, "later") == 0) {
+        later_fd = fd;
+        esp_timer_stop(later_timer);
+        return esp_timer_start_once(later_timer, LATER_US);
+    }
+    if (strcmp((char *)payload, "bye") == 0) {
+        /* The client's close frame in answer gets esp_http_server's empty one, and the close. */
+        static uint8_t bye[] = {0x03, 0xe8, 'b', 'y', 'e'};
+        httpd_ws_frame_t close = {.type = HTTPD_WS_TYPE_CLOSE, .payload = bye, .len = sizeof bye};
+        return httpd_ws_send_frame(req, &close);
+    }
+    return httpd_ws_send_frame(req, &frame);
+}
+
 static void start_server(void) {
     httpd_config_t config = HTTPD_DEFAULT_CONFIG();
     ESP_ERROR_CHECK(httpd_start(&server, &config));
@@ -110,11 +171,15 @@ static void start_server(void) {
     httpd_uri_t put = {.uri = "/echo", .method = HTTP_PUT, .handler = echo};
     httpd_uri_t delete = {.uri = "/echo", .method = HTTP_DELETE, .handler = forget};
     httpd_uri_t locked = {.uri = "/refuse", .method = HTTP_POST, .handler = refuse};
+    httpd_uri_t websocket = {.uri = "/ws", .method = HTTP_GET, .handler = ws, .is_websocket = true};
+    esp_timer_create_args_t later = {.callback = send_later, .name = "later"};
+    ESP_ERROR_CHECK(esp_timer_create(&later, &later_timer));
     ESP_ERROR_CHECK(httpd_register_uri_handler(server, &get));
     ESP_ERROR_CHECK(httpd_register_uri_handler(server, &post));
     ESP_ERROR_CHECK(httpd_register_uri_handler(server, &put));
     ESP_ERROR_CHECK(httpd_register_uri_handler(server, &delete));
     ESP_ERROR_CHECK(httpd_register_uri_handler(server, &locked));
+    ESP_ERROR_CHECK(httpd_register_uri_handler(server, &websocket));
     printf("http_server: listening on port %d\n", config.server_port);
 }
 

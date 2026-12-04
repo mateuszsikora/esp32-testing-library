@@ -138,8 +138,9 @@ class TcpClient(Protocol):
     """The test's side of a connection it opened: told of each SYN as it goes onto the link
     (`on_syn`), when the device accepts it, each piece of what the test wrote as it goes onto the
     link (`on_sent`), each in-order byte the device sends, the device's FIN (`on_close`), and the
-    connection's end, once, with its kind, `"closed"`, `"refused"`, `"reset"`, `"lost"` or
-    `"timed out"`, and for `"lost"` why, as `the link went down`."""
+    connection's end, once, with its kind, `"closed"`, `"refused"`, `"reset"`, `"lost"`,
+    `"timed out"` or `"aborted"` (the test's own reset), and for `"lost"` why, as `the link went
+    down`."""
 
     def on_syn(self) -> None: ...
 
@@ -171,6 +172,12 @@ _ENDS = {
     "gapped": "lost with what it had on its way when the link went",
     "timed out": f"timed out: no answer to {1 + SYN_RETRIES} SYNs",
     "unacknowledged": f"timed out: {RETRIES} retransmissions unacknowledged",
+}
+# How a connection the test reset itself ended, by whether it was established: a RST went, or the
+# connection was only forgotten in SYN-SENT (RFC 9293, 3.10.5).
+ABORTED_BY_TEST = {
+    True: "reset by the test",
+    False: "abandoned by the test before it was established",
 }
 # Why a connection the test opened was lost when its retransmissions went unacknowledged.
 UNACKNOWLEDGED = f"its {RETRIES} retransmissions went unacknowledged"
@@ -353,10 +360,10 @@ class Network:
 
     def connect(
         self, device: str, port: int, ours: str, client: TcpClient
-    ) -> tuple[int, Callable[[bytes], None], Callable[[], None]]:
+    ) -> tuple[int, Callable[[bytes], None], StreamClose]:
         """Open a connection from `ours` to `device`:`port`: the SYN enters the path now. Returns
         the port it comes from, the next ephemeral one, and the `write` and `close` of the test's
-        side."""
+        side; `close(reset=True)` is the test's ABORT, as a service's."""
         if self._port > 65535:
             raise RuntimeError("net: the test has used every ephemeral port, 49152 to 65535")
         local, self._port = self._port, self._port + 1
@@ -365,7 +372,11 @@ class Network:
         self._flows[flow.key] = flow
         self._log(f"net: TCP {ours}:{local} → {device}:{port} connecting")
         self._syn(flow)
-        return local, lambda out: self._write(flow, out), lambda: self._close(flow)
+
+        def close(*, reset: bool = False) -> None:
+            self._close(flow, reset=reset)
+
+        return local, lambda out: self._write(flow, out), close
 
     def _syn(self, flow: _Flow) -> None:
         """Send a client's SYN, the first or again: the same segment each time."""
@@ -722,8 +733,13 @@ class Network:
         acknowledging `rcv_nxt`, as Linux's. Once both FINs have crossed (CLOSING, LAST-ACK),
         ABORT only deletes the connection, with no RST, as Linux's `tcp_need_reset` does. On a
         port blocked with `drop` the RST is lost, as on the network it stands for, and nothing
-        sends it again; on an orphaned flow there is no stack to send it to."""
+        sends it again; on an orphaned flow there is no stack to send it to. A connection the test
+        opened that is still connecting is only deleted (3.10.5: in SYN-SENT, no RST); once it is
+        established, its RST goes as a service's and it ends as `"aborted"`."""
         device, dport, ours, oport = flow.key
+        if flow.client is not None and not flow.established:
+            self._drop(flow, "aborted")
+            return
         unsent = len(flow.pending) + len(flow.unacked)
         flow.pending.clear()
         flow.unacked.clear()
@@ -731,10 +747,12 @@ class Network:
             self._drop(flow, "abandoned")
             return
         if unsent:
-            self._log(
-                f"net: TCP {device}:{dport} → {ours}:{oport} dropped {unsent} bytes the device"
-                " had not acknowledged"
+            name = (
+                f"{ours}:{oport} → {device}:{dport}"
+                if flow.client is not None
+                else f"{device}:{dport} → {ours}:{oport}"
             )
+            self._log(f"net: TCP {name} dropped {unsent} bytes the device had not acknowledged")
         if flow.fin_sent and flow.peer_closed:
             self._drop(flow, "closed")
             return
@@ -790,8 +808,8 @@ class Network:
     def _drop(self, flow: _Flow, kind: str, why: str | None = None) -> None:
         """End `flow`: `kind` is `"closed"`, `"refused"`, `"reset"` or `"lost"`, and for a client's
         lost flow `why` says why, the link going down unless given; `"timed out"` is for the
-        test's flows only, and `"abandoned"`, `"aborted"`, `"unanswered"` and `"unacknowledged"`
-        for the device's only."""
+        test's flows only, `"aborted"` for either, the test's logged as `ABORTED_BY_TEST` says, and
+        `"abandoned"`, `"unanswered"` and `"unacknowledged"` for the device's only."""
         if self._current(flow):
             del self._flows[flow.key]
         device, dport, ours, oport = flow.key
@@ -804,7 +822,13 @@ class Network:
             # Before `_notify`, so that the client's `on_close` stands for a FIN only.
             flow.client.on_end(kind, why)
             self._notify(flow)
-            end = f"lost: {why}" if why is not None else _ENDS[kind]
+            end = (
+                f"lost: {why}"
+                if why is not None
+                else ABORTED_BY_TEST[flow.established]
+                if kind == "aborted"
+                else _ENDS[kind]
+            )
             self._log(f"net: TCP {ours}:{oport} → {device}:{dport} {end}")
         else:
             self._notify(flow)

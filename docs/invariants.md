@@ -3111,3 +3111,53 @@ clones, and rejection of serial distributed execution before accessing hardware.
   `tests/test_i2c_devices.py::test_a_set_the_supply_switch_overtakes_is_dropped_and_none_is_taken_while_it_is_off`,
   `tests/test_i2c_firmware.py::TestOnESP32::test_a_reset_keeps_the_devices_bytes_and_a_power_cycle_restores_the_declared_ones`
   (and on the S3, C3 and C6)
+
+## A WebSocket the test opened
+
+- **324.** Every frame the test sends is masked, with a key of its connection's `KeySequence`, and
+  every frame from the device must be unmasked: a masked one, as an unmasked one from a client to a
+  server, is a protocol error. The codec reads any stream at every byte boundary, a 64-bit length
+  split in its header included, and each protocol error (a reserved bit or opcode, the wrong
+  masking, a control frame over 125 bytes or fragmented, a 64-bit length with its top bit set, a
+  continuation with nothing to continue, a message inside a fragmented one, a frame or a message
+  over 1 MiB, invalid UTF-8 in a text message or a close reason, a 1-byte close payload, a close
+  code not sent on the wire) raises `ValueError` with its reason and the close code it calls for,
+  1002, 1007 or 1009, checked on a frame's header before its payload; the frames whole before it in
+  the same bytes are returned first. Two runs of the same exchange put the same bytes on the wire.
+  `tests/test_net_websocket.py::test_frames_encode_as_rfc_6455_s_examples`,
+  `tests/test_net_websocket.py::test_rfc_6455_s_examples_decode`,
+  `tests/test_net_websocket.py::test_the_codec_reads_a_stream_split_at_every_byte_boundary`,
+  `tests/test_net_websocket.py::test_a_64_bit_length_is_read_across_every_header_boundary`,
+  `tests/test_net_websocket.py::test_every_protocol_error_names_its_reason_and_close_code`,
+  `tests/test_net_websocket.py::test_a_frame_s_header_is_checked_before_its_payload_arrives`,
+  `tests/test_net_websocket.py::test_frames_before_a_protocol_error_in_the_same_bytes_are_returned`,
+  `tests/test_net_websocket.py::test_keys_and_masks_come_from_the_connection_s_identity`,
+  `tests/test_net_websocket.py::test_messages_are_recorded_on_receipt_and_sends_are_masked`,
+  `tests/test_net_websocket.py::test_a_whole_exchange_puts_the_same_bytes_on_the_wire_in_two_runs`
+- **325.** What the device sends on a WebSocket is recorded as it arrives, whether or not the test
+  polls: each whole message in `messages`, each pong in `pongs`, its close frame for `closed`, with
+  the segment's time, and the events `← text <n> bytes`, `← pong <n> bytes`, `← close <code>` in the
+  transcript. A ping is answered at once with a pong of its payload, and a close frame, unless the
+  test's went first, with one carrying its code; nothing after the device's close frame is read, and
+  a message before a bad frame in the same segment is recorded before the error. `next_message` and
+  `next_pong` see only what comes after their call. A non-101 answer to the upgrade and an end of
+  the TCP connection without a close frame raise `ConnectionEnded`; a wrong `101` and a protocol
+  error raise `ValueError`, the latter after a close frame with its code and the test's FIN. On
+  `firmware/http_server`, a reply sent twice is two messages, a reply 2 s late misses a 1 s deadline
+  and meets the next, and the test's reset with a reply pending makes the device's send fail.
+  `tests/test_net_websocket.py::test_the_upgrade_request_and_the_101`,
+  `tests/test_net_websocket.py::test_an_answer_that_is_not_a_101_fails_the_upgrade`,
+  `tests/test_net_websocket.py::test_a_wrong_101_is_a_value_error`,
+  `tests/test_net_websocket.py::test_next_message_matches_text_or_a_pattern`,
+  `tests/test_net_websocket.py::test_a_ping_from_the_device_is_answered_at_once`,
+  `tests/test_net_websocket.py::test_the_test_closes_and_the_device_answers`,
+  `tests/test_net_websocket.py::test_the_device_closes_and_the_test_echoes_its_code`,
+  `tests/test_net_websocket.py::test_an_end_with_no_close_frame_is_a_connection_ended`,
+  `tests/test_net_websocket.py::test_a_protocol_error_fails_the_connection_with_its_close_code`,
+  `tests/test_net_websocket.py::test_a_message_before_a_bad_frame_in_one_segment_is_recorded`,
+  `tests/test_net_websocket.py::test_what_follows_the_devices_close_frame_in_one_segment_is_not_read`,
+  `tests/test_net_websocket.py::test_next_pong_sees_the_pongs_after_its_call`,
+  `tests/test_net_websocket.py::test_a_reset_by_the_test_sends_a_rst_and_ends_the_connection`,
+  `tests/test_http_server.py::test_a_websocket_echoes_and_a_reply_can_come_twice`,
+  `tests/test_http_server.py::test_a_late_reply_misses_a_short_deadline_and_meets_a_longer_one`,
+  `tests/test_http_server.py::test_a_reset_with_a_reply_pending_makes_the_devices_send_fail`

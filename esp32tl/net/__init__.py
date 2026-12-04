@@ -3,7 +3,7 @@
 import math
 import struct
 from collections import deque
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from ipaddress import IPv4Address
@@ -37,6 +37,7 @@ from esp32tl.net.ntp import DEFAULT_UTC, Ntp
 from esp32tl.net.ppp import Ppp, PppStage
 from esp32tl.net.station import DEFAULT_MAC, HostLease, Station
 from esp32tl.net.tls import CertificateAuthority, Tls
+from esp32tl.net.websocket import WebSocketConnection, open_websocket
 from esp32tl.report import board_time
 from esp32tl.units import NS_PER_S, Duration, Rate, shown
 
@@ -472,6 +473,33 @@ class Internet:
         behind the access point before the station has sent a frame."""
         return self._open(port, address, "connect")
 
+    def websocket(
+        self,
+        path: str,
+        *,
+        port: int = 80,
+        headers: dict[str, str] | None = None,
+        subprotocols: Iterable[str] = (),
+    ) -> WebSocketConnection:
+        """Open a WebSocket to the device's server at `path` on `port`: a connection, as `connect`
+        opens it, and the upgrade request on it at once, with `headers`, a `Sec-WebSocket-Key`
+        from the connection's identity, `Sec-WebSocket-Version: 13` and, when given,
+        `subprotocols` offered in `Sec-WebSocket-Protocol`. Returns the `WebSocketConnection`,
+        whose `opened` returns the device's `101`. The path, the headers and the subprotocols are
+        checked before the connection opens, and raise `ValueError`; the client writes the
+        upgrade's own header fields, and refuses them in `headers`. Raises `NotReachable` as
+        `connect` does."""
+        call = f"network.websocket({path!r}" + (f", port={port!r})" if port != 80 else ")")
+        return open_websocket(
+            lambda port: self._open(port, None, "websocket", call),
+            self.log,
+            call,
+            path,
+            port,
+            headers,
+            subprotocols,
+        )
+
     def accepting(
         self, port: int, *, address: str | None = None
     ) -> Condition[TcpConnection | None]:
@@ -486,10 +514,15 @@ class Internet:
         self._accepting.append(accepting)
         return Condition(accepting.find, accepting.description, "TCP", accepting.waiting)
 
-    def _open(self, port: int, address: str | None, name: str) -> TcpConnection:
-        call = f"network.{name}({port!r}" + (
-            f", address={address!r})" if address is not None else ")"
-        )
+    def _open(
+        self, port: int, address: str | None, name: str, call: str | None = None
+    ) -> TcpConnection:
+        """`connect` and its kin, `call` naming the public call in errors unless the default does:
+        `network.<name>(<port>[, address=…])`."""
+        if call is None:
+            call = f"network.{name}({port!r}" + (
+                f", address={address!r})" if address is not None else ")"
+            )
         if isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65535:
             raise ValueError(f"{call}: the TCP port must be between 1 and 65535")
         if address is not None:

@@ -16,7 +16,7 @@ def client() -> tuple[HttpClient, TcpConnection, list[bytes], Internet]:
         "10.64.0.2", 80, "10.64.0.1", "device:80/1", lambda: 42, lambda direction, data: None
     )
     sent: list[bytes] = []
-    connection._opened(49152, sent.append, lambda: None)
+    connection._opened(49152, sent.append, lambda *, reset=False: None)
     return HttpClient(lambda port: connection, network.log), connection, sent, network
 
 

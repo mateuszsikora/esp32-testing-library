@@ -940,11 +940,12 @@ bootloader offset.
 ## `http_server`
 
 `firmware/build.sh http_server` builds `firmware/http_server`, this repository's own project, with
-ESP-IDF's default `sdkconfig`. `make firmware` and `make test` include it. It joins `myssid` with
-`mypassword` over WPA2-PSK, the defaults of ESP-IDF's examples, and joins again whenever it is
-disconnected, printing `http_server: Wi-Fi disconnected <reason>`. At its first address it prints
-`http_server: got address 10.64.0.2`, starts `esp_http_server` with `HTTPD_DEFAULT_CONFIG()` and
-prints `http_server: listening on port 80`; a later address does not start it again.
+ESP-IDF's default `sdkconfig` and `CONFIG_HTTPD_WS_SUPPORT=y`, for its WebSocket endpoint. `make
+firmware` and `make test` include it. It joins `myssid` with `mypassword` over WPA2-PSK, the
+defaults of ESP-IDF's examples, and joins again whenever it is disconnected, printing `http_server:
+Wi-Fi disconnected <reason>`. At its first address it prints `http_server: got address 10.64.0.2`,
+starts `esp_http_server` with `HTTPD_DEFAULT_CONFIG()` and prints `http_server: listening on port
+80`; a later address does not start it again.
 
 | Request | Response |
 |---|---|
@@ -955,6 +956,7 @@ prints `http_server: listening on port 80`; a later address does not start it ag
 | `PUT /echo` | as `POST /echo` |
 | `DELETE /echo` with an `Authorization` header | `204 No Content`, no body |
 | `DELETE /echo` without an `Authorization` header | `401 Unauthorized`, `WWW-Authenticate: Bearer`, `{"error":"unauthorized"}` |
+| `GET /ws` with a WebSocket upgrade | `101 Switching Protocols`, then the WebSocket below |
 | `POST /refuse` | `429 Too Many Requests`, `Retry-After: 30`, `Connection: close`, `{"error":"locked"}`, without reading the body; a request with bytes past the 128-byte block that completes its head, sent in one piece as `http_client` sends it, gets a reset after the response's first segment |
 
 Every response is `application/json`, the 204 too (with `Content-Length: 0`). The connection stays
@@ -976,12 +978,35 @@ completes the head (an 8-byte body in a 123-byte request in the test), the whole
 response the device cuts off](network-user.md#a-response-the-device-cuts-off) says why and what a
 firmware can do instead; `POST /echo`'s 413 is the other way, and arrives whole.
 
+`/ws` is a WebSocket endpoint of `esp_http_server`'s own, with no subprotocol, which
+[`network.websocket("/ws")`](network-user.md#talk-websocket-to-the-devices-server) talks to. At the
+upgrade it prints `http_server: ws open on socket <fd>`. It takes messages of up to 2048 bytes in
+one frame each, and prints each, `http_server: ws <- text "<text>"` or `http_server: ws <- binary
+<n> bytes`:
+
+| Message | Answer |
+|---|---|
+| a binary message | the same message back |
+| the text `twice` | `twice`, twice: a duplicate reply |
+| the text `later` | `later`, 2 s later, from a timer; it prints `http_server: ws later to socket <fd> -> ESP_OK`, or `-> ESP_ERR_INVALID_ARG` when the client has reset the connection meanwhile and the server has closed the socket |
+| the text `bye` | a close frame with code 1000 and reason `bye`; the client's close frame in answer gets `esp_http_server`'s empty one, and the server closes the connection |
+| any other text | the same text back |
+| a message over 2048 bytes | it prints `http_server: ws message of <n> bytes, over 2048`, and the server closes the connection |
+
+A message in fragments is not handled: `ws` would answer each fragment as a whole message, a
+continuation as binary; `network.websocket` sends none. `esp_http_server` answers a ping itself with
+a pong carrying its payload, and a close frame with an empty close frame, after which it closes the
+connection. Only one `later` is pending at a time: a second restarts the timer and the first answer
+is not sent.
+
 `tests/test_http_server.py` runs it with the `wifi` fixture and is its client
 ([network](network-user.md#open-a-tcp-connection-to-the-device)): a `GET` closed on request, two
 `POST`s on one connection, a body over 2048 bytes, a refused port, connecting before the lease,
 connecting again after a reset and a power cycle, with `network.http_client` a `GET`, a `POST`, a
 `PUT` and a `DELETE` with and without `Authorization`, and `POST /refuse` with a long body, a short
-one and none.
+one and none; with `network.websocket`, an echo, a binary echo, `twice`, `later` past a 1 s deadline
+and within 2 s more, a ping and its pong with `next_pong`, a close from the test and `bye`, and a
+reset with `later` pending.
 `tests/test_firmware_images.py::test_http_server_is_a_wifi_station_with_esp_http_server` checks the
 build's flash layout.
 
