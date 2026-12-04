@@ -659,7 +659,9 @@ class WebSocketConnection:
         end = received.find(b"\r\n\r\n", max(0, self._fed - 3))
         if end < 0:
             self._fed = len(received)
-            if len(received) > MAX_HEAD:
+            # The end may be the start of the blank line, which the limit does not count.
+            pending = next((n for n in (3, 2, 1) if received.endswith(b"\r\n\r\n"[:n])), 0)
+            if len(received) - pending > MAX_HEAD:
                 raise ValueError(f"the device's answer to the upgrade exceeds {MAX_HEAD} bytes")
             return False
         if end > MAX_HEAD:
@@ -719,7 +721,8 @@ class WebSocketConnection:
             return
         self._log(f"websocket: {c.identity} ← {kind} {len(received.data)} bytes")
         if kind == "ping":
-            if not self._close_sent and self._over_tcp() is None:
+            # Answered until the device's close frame, the test's own close sent or not (§5.5.2).
+            if self._over_tcp() is None:
                 self._frame(PONG, received.data)
         elif kind == "pong":
             self._pongs.append(WebSocketPong(at, received.data))

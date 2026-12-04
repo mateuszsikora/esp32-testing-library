@@ -396,6 +396,20 @@ def test_websocket_takes_a_static_address_and_names_it_in_its_errors() -> None:
         network.websocket("/ws", port=81, address="x")
 
 
+def test_a_101_head_of_exactly_64_kib_opens_with_its_blank_line_split(wire: Wire) -> None:
+    ws = wire.open()
+    fields = wire.switching()[:-2]  # the status line and the fields, each with its CRLF
+    head = fields + b"X-Pad: " + b"a" * (65_536 - len(fields) - len(b"X-Pad: "))
+    assert len(head) == 65_536
+    # The blank line comes a byte or two at a time: its start does not count against the limit.
+    for piece in (head, b"\r", b"\n\r"):
+        wire.connection.on_data(piece)
+        assert ws.opened() is None
+    wire.connection.on_data(b"\n" + HELLO)
+    assert ws.opened() is not None
+    assert [m.text for m in ws.messages] == ["Hello"]
+
+
 def test_an_end_before_the_101_is_a_connection_ended(wire: Wire) -> None:
     ws = wire.open()
     wire.connection.on_data(b"HTTP/1.1 101")
@@ -515,14 +529,15 @@ def test_the_test_closes_and_the_device_answers(wire: Wire) -> None:
     assert wire.frames() == [Frame(CLOSE, struct.pack(">H", 1001) + b"going")]
     with pytest.raises(ValueError, match=r"send_text after close\(\)"):
         ws.send_text("x")
-    # The device may still send before its close; a ping is no longer answered.
+    # The device may still send before its close, and its ping is still answered (§5.5.2).
     wire.connection.on_data(HELLO + PING_HELLO)
     assert closed() is None and ws.messages[-1].text == "Hello"
+    assert wire.frames()[1:] == [Frame(PONG, b"Hello")]
     wire.now = 3_000_000
-    # esp_http_server answers with an empty close frame.
-    wire.connection.on_data(encode_frame(CLOSE, b""))
+    # esp_http_server answers with an empty close frame; a ping after it gets nothing.
+    wire.connection.on_data(encode_frame(CLOSE, b"") + PING_HELLO)
     assert closed() == WebSocketClose(Duration(3_000_000), None, "")
-    assert len(wire.frames()) == 1
+    assert len(wire.frames()) == 2
     with pytest.raises(ConnectionEnded, match="the device closed it before the device sent"):
         ws.next_message()()
     with pytest.raises(ConnectionEnded, match="the device closed it: nothing more reaches"):
@@ -531,6 +546,7 @@ def test_the_test_closes_and_the_device_answers(wire: Wire) -> None:
         "websocket: device:80/1 → close 1001",
         "websocket: device:80/1 ← text 5 bytes",
         "websocket: device:80/1 ← ping 5 bytes",
+        "websocket: device:80/1 → pong 5 bytes",
         "websocket: device:80/1 ← close",
     ]
 

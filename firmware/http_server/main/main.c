@@ -11,6 +11,7 @@
  * ESP-IDF's examples, over WPA2, joins again whenever it loses the access point, and starts the
  * server once, at its first address. A request that asks for `Connection: close` gets it: the
  * server closes the connection after the response. */
+#include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 #include <strings.h>
@@ -32,6 +33,8 @@ static httpd_handle_t server;
 static int served;
 static esp_timer_handle_t later_timer;
 static int later_fd = -1;
+/* Counts `later` requests: the work the timer queued for one that a newer one replaced is stale. */
+static volatile unsigned later_generation;
 /* Its address is the session context of the session that asked for `later`. */
 static char later_owner;
 
@@ -118,10 +121,16 @@ static void later_sent(esp_err_t err, int fd) {
 /* The session context is `later_owner`, static: nothing to free. */
 static void keep_context(void *ctx) {}
 
-/* On the server's task, 2 s after `later`. When the client has reset the connection meanwhile, its
- * session is gone and the send fails; when a new session has taken the socket's number since, the
- * answer is not that session's, and is not sent. */
+/* On the server's task, 2 s after `later`, `arg` the request it was queued for. A newer `later`,
+ * handled before this work ran, replaced it: it sends nothing, and the newer one's timer answers.
+ * When the client has reset the connection meanwhile, its session is gone and the send fails; when
+ * a new session has taken the socket's number since, the answer is not that session's, and is not
+ * sent. */
 static void later_work(void *arg) {
+    if ((uintptr_t)arg != later_generation) {
+        printf("http_server: ws later -> replaced by a newer later, not sent\n");
+        return;
+    }
     if (httpd_ws_get_fd_info(server, later_fd) != HTTPD_WS_CLIENT_INVALID &&
         httpd_sess_get_ctx(server, later_fd) != &later_owner) {
         printf("http_server: ws later to socket %d -> another session, not sent\n", later_fd);
@@ -133,7 +142,7 @@ static void later_work(void *arg) {
 
 /* From the timer: the send goes on the server's task, as esp_http_server's sends must. */
 static void send_later(void *arg) {
-    esp_err_t err = httpd_queue_work(server, later_work, NULL);
+    esp_err_t err = httpd_queue_work(server, later_work, (void *)(uintptr_t)later_generation);
     if (err != ESP_OK) later_sent(err, later_fd);
 }
 
@@ -171,6 +180,7 @@ static esp_err_t ws(httpd_req_t *req) {
     }
     if (is(&frame, "later")) {
         later_fd = fd;
+        later_generation++;
         req->sess_ctx = &later_owner;
         req->free_ctx = keep_context;
         esp_timer_stop(later_timer);

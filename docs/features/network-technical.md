@@ -1520,8 +1520,9 @@ errors and in `NotReachable` alike. It writes the upgrade request in one `write`
 `WebSocketConnection` registers `_update` among the `TcpConnection`'s observers, as `HttpExchange`
 does, so everything happens on the connection's notifications, during the board's turns, whether or
 not the test polls. Before the `101`, `_update` searches `received` for the head's blank line from
-where its last search ended (less 3 bytes), up to `MAX_HEAD` (64 KiB), which a whole head, found
-with its blank line in one segment, is held to as well, the frames behind it not counted. The status
+where its last search ended (less 3 bytes), up to `MAX_HEAD` (64 KiB), not counting a start of the
+blank line at the end (up to 3 bytes), which a whole head, found with its blank line in one segment,
+is held to as well, the frames behind it not counted. The status
 line is matched by `_STATUS` and the header fields parsed by `http_client._fields`. A status other
 than 101 fails the connection with `ConnectionEnded`; a `101` without `Upgrade: websocket`,
 `Connection` with `Upgrade`, the right `Sec-WebSocket-Accept`, with `Sec-WebSocket-Extensions` or a
@@ -1531,7 +1532,8 @@ notification feeds the bytes from `_fed` to the end of `received` to the decoder
 the reader, and stops reading at the device's close frame. Only then does it raise the decoder's
 `failed`, the error behind the frames it returned, unless a close frame came first. `_on` stamps
 each event with the connection's `_now()`, the segment's time: a message is appended to `_messages`,
-a pong to `_pongs`, a ping answered with a pong, and a close frame recorded and answered with a
+a pong to `_pongs`, a ping answered with a pong, after the test's own close too, until the device's
+close frame, and a close frame recorded and answered with a
 close frame carrying its code unless the test's close went first. A failure (`_fail`) keeps the
 error, logs `websocket: <identity> failed: <error>`, sends a close frame with the `ProtocolError`'s
 code when the connection can still carry one and none went yet, and closes the test's end of the TCP

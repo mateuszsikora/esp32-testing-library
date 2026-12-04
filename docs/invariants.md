@@ -3139,15 +3139,16 @@ clones, and rejection of serial distributed execution before accessing hardware.
 - **325.** What the device sends on a WebSocket is recorded as it arrives, whether or not the test
   polls: each whole message in `messages`, each pong in `pongs`, its close frame for `closed`, with
   the segment's time, and the events `← text <n> bytes`, `← pong <n> bytes`, `← close <code>` in the
-  transcript. A ping is answered at once with a pong of its payload, and a close frame, unless the
-  test's went first, with one carrying its code; nothing after the device's close frame is read, and
-  a message before a bad frame in the same segment is recorded before the error. `next_message` and
-  `next_pong` see only what comes after their call. A non-101 answer to the upgrade and an end of
-  the TCP connection without a close frame raise `ConnectionEnded`; a wrong `101` and a protocol
-  error raise `ValueError`, the latter after a close frame with its code and the test's FIN. On
-  `firmware/http_server`, a reply sent twice is two messages, a reply 2 s late misses a 1 s deadline
-  and meets the next, the test's reset with a reply pending makes the device's send fail, and the
-  reply never reaches a new session on the same socket number.
+  transcript. A ping is answered at once with a pong of its payload, after the test's close too,
+  until the device's close frame, and a close frame, unless the test's went first, with one carrying
+  its code; nothing after the device's close frame is read, and a message before a bad frame in the
+  same segment is recorded before the error. `next_message` and `next_pong` see only what comes
+  after their call. A non-101 answer to the upgrade and an end of the TCP connection without a close
+  frame raise `ConnectionEnded`; a wrong `101` and a protocol error raise `ValueError`, the latter
+  after a close frame with its code and the test's FIN. On `firmware/http_server`, a reply sent
+  twice is two messages, a reply 2 s late misses a 1 s deadline and meets the next, the test's reset
+  with a reply pending makes the device's send fail, and the reply never reaches a new session on
+  the same socket number.
   `tests/test_net_websocket.py::test_the_upgrade_request_and_the_101`,
   `tests/test_net_websocket.py::test_an_answer_that_is_not_a_101_fails_the_upgrade`,
   `tests/test_net_websocket.py::test_a_wrong_101_is_a_value_error`,

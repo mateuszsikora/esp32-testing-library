@@ -2362,7 +2362,8 @@ reassembled, with the device's control frames between its fragments taken as the
 answered at once with a pong carrying its payload, as RFC 6455 §5.5.2 asks. A close frame from the
 device is answered with one carrying its code, unless the test sent its own first; what the device
 sends after its close frame is not read. After `close()`, the device's messages still land in
-`messages` until its close frame comes, its pings get no pong, and `send_text`, `send_binary` and
+`messages` until its close frame comes, its pings still get their pong, as §5.5.2 asks until the
+device's close frame, and `send_text`, `send_binary` and
 `ping` raise `ValueError: WebSocket device:80/1 /ws: send_text after close()`. Before `opened`
 holds they and `close` raise `ValueError: … send_text before the device accepted the upgrade; wait
 for opened`, and once the device has closed or the connection has ended, `ConnectionEnded: WebSocket

@@ -1000,7 +1000,10 @@ A message in fragments is not handled: `ws` would answer each fragment as a whol
 continuation as binary; `network.websocket` sends none. `esp_http_server` answers a ping itself with
 a pong carrying its payload, and a close frame with an empty close frame, after which it closes the
 connection. Only one `later` is pending at a time: a second restarts the timer and the first answer
-is not sent. A command is the whole text: `bye` followed by a NUL and more is echoed.
+is not sent, even when its timer had already fired and its send was waiting for the server's task,
+which then prints `http_server: ws later -> replaced by a newer later, not sent`. Each `later` gets
+one answer at most, 2 s after it. A command is the whole text: `bye` followed by a NUL and more is
+echoed.
 
 `tests/test_http_server.py` runs it with the `wifi` fixture and is its client
 ([network](network-user.md#open-a-tcp-connection-to-the-device)): a `GET` closed on request, two
