@@ -483,6 +483,8 @@ def test_chip_images_build_their_projects_for_the_chip(
     entries += [("reset_reasons", chip, resets) for chip in chips]
     i2c = str(ROOT / "firmware" / "i2c_devices")
     entries += [("i2c_devices", chip, i2c) for chip in ("esp32s3", "esp32c3", "esp32c6")]
+    rgb = str(ROOT / "firmware" / "rgb_panel")
+    entries += [("rgb_panel", "esp32s3", rgb), ("rgb_panel_psram", "esp32s3", rgb)]
     expected = []
     for image, chip, project in entries:
         build = out / image / f"build-{chip}"
@@ -490,8 +492,8 @@ def test_chip_images_build_their_projects_for_the_chip(
         expected += ["--preview"] if chip == "esp32s31" else []
         expected += ["-C", project, "-B", str(build), f"-DSDKCONFIG={build}/sdkconfig"]
         expected.append(f"-DIDF_TARGET={chip}")
-        if image in ("hello_world_psram", "hello_world_8mb", "hello_world_rev1"):
-            # ESP-IDF's hello_world has no sdkconfig.defaults: only the image's own
+        if image in ("hello_world_psram", "hello_world_8mb", "hello_world_rev1", "rgb_panel_psram"):
+            # hello_world and rgb_panel have no sdkconfig.defaults: only the image's own
             expected.append(f"-DSDKCONFIG_DEFAULTS={ROOT}/firmware/{image}/sdkconfig.defaults")
         if image == "hello_world_psram" and chip in ("esp32p4", "esp32s31"):
             # hello_world's MINIMAL_BUILD would leave the PSRAM driver out from ESP-IDF v5.5 on

@@ -6196,3 +6196,41 @@ them, would differ between runs of the same test.
 **Rejected:** one sequence per network, shared by its connections. A key would then depend on
 every other connection the test opened before it, so adding one connection to a test would change
 every frame of the next.
+
+## A test reads the display as changes of the picture and the pixels of the last one
+
+Status: decided (#379)
+
+`board.display` is the panel on the chip's RGB interface: `frames`, a history of `DisplayFrame`s,
+each change of the picture with its time on the board's clock, its size and its digest;
+`next_frame()`, the first change after the call; and `image()`, the pixels of the last of `frames`
+as a `DisplayImage`, read from the runner in the turn the link is held at
+([runner decision](runner.md#the-rgb-panels-frames-cross-the-socket-as-changes-and-their-pixels-through-a-file)).
+`pixel(x, y)` reads one as 8-bit RGB, each RGB565 channel scaled up with its top bits repeated, and
+`save_png(path)` writes the picture with the standard library, so that a test compares it with a
+reference image of its own; comparing stays the test's.
+
+- **`next_frame()` takes no `changed=` argument**, which the issue suggested: every entry of
+  `frames` is a change, or the first frame of a boot, so the first one after the call differs from
+  the picture at the call, but at a reset; a "next refresh" would need every frame on the socket.
+- **`image()` raises `LookupError` before the panel's first complete frame**, rather than return
+  `None`, so that a test that waited for a frame reads its pixels without a check for `None`; after
+  the run has ended it raises `RunEnded`, since the pixels went with the runner.
+- **`image()` gives only a frame of the boot under way.** After a reset, until the new boot's first
+  frame, it raises `LookupError` too, and with the supply off `BoardOff`. The reset is the link's
+  last, or one the test asked for with `board.reset()` or `board.power_on()` that the link brings only
+  at the run's next turn, which the backend remembers with its time: the
+  panel takes no frame then, and a test that asserts on the screen after `board.reset()` would
+  otherwise pass on the old boot's picture before the new boot draws anything. The harness decides
+  it from `frames` and the link's resets, so the protocol does not change. **Rejected:** the last
+  frame whatever the boot, documented as such, which leaves that trap.
+- **The ESP32-S3 only, on the esp32sim backend.** The capability declaration gives the esp32sim
+  backend a `display` with the `model` source, the panel the runner's board stands for, and every
+  other chip has it as a gap (`CHIP_GAPS`, `NO_DISPLAY`): esp32sim gives the board the frames of the
+  S3's LCD_CAM alone. The serial backend skips the test: a real board's panel cannot be read back.
+  Both skip at `board.display`, with the reason.
+
+**Rejected:** a comparison with a reference image in esp32tl, tolerances and all: what counts as
+the same picture is the test's, and the PNG and `pixel` give it what it needs. **Rejected:** a
+digest computed in the harness from the pixels: the runner's comes with every change, without the
+pixels.

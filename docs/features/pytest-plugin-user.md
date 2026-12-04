@@ -376,7 +376,8 @@ def test_hello_world(board: Board):
 ```
 
 `board.console`, `board.gnss`, `board.modem`, `board.lines`, `board.sd_card`, `board.wifi` and
-`board.bluetooth` expose the profile's interfaces, and `board.i2c(bus)` its I2C buses. Access does not power on the board or select a
+`board.bluetooth` expose the profile's interfaces, `board.i2c(bus)` its I2C buses, and
+`board.display` the panel on the chip's RGB interface ([the display](#the-display)). Access does not power on the board or select a
 UART source, with one exception: the first access to `board.bluetooth` puts the firmware's
 controller on the air, so it must come before `board.power_on()`. Missing profile interfaces fail
 when accessed; serial capabilities still skip unsupported calls.
@@ -392,10 +393,10 @@ The two styles differ in where a missing interface fails. `board.gnss` on a boar
 `board.bluetooth` with a build that holds no ELF, raises `BackendError` where the test body reaches
 it: the test fails there, after what the body did before, with a traceback through the backend and
 the message without a prefix, as
-`esp32tl.backends.esp32sim.BackendError: the board profile esp32-devkitc has no lines; its interfaces are console, uart.gnss, sd_card, i2c.main, wifi, bluetooth`.
+`esp32tl.backends.esp32sim.BackendError: the board profile esp32-devkitc has no lines; its interfaces are console, uart.gnss, sd_card, i2c.main, wifi, bluetooth, display`.
 The `gnss`, `modem`, `lines`, `sd_card` and `bt` fixtures turn the same `BackendError` into an
 error at setup, before the body runs, with no traceback and the backend's name before the message:
-`esp32sim: the board profile esp32-devkitc has no lines; its interfaces are console, uart.gnss, sd_card, i2c.main, wifi, bluetooth`.
+`esp32sim: the board profile esp32-devkitc has no lines; its interfaces are console, uart.gnss, sd_card, i2c.main, wifi, bluetooth, display`.
 A skip on the serial backend is a skip in either style, at the fixture or where the body reaches
 the interface.
 
@@ -416,7 +417,7 @@ A test imports from three modules, and from no other:
 
 | Module | What it holds |
 |---|---|
-| `esp32tl` | Every class, exception and constant a test names: the board (`Board`, `Boot`, `UptimeZero`, `Sleep`, `POWERON_RESET`, `DEEPSLEEP_RESET`, `RESET_REASONS`, `Condition`, `condition`), its profile (`BoardProfile`, `UartRoute`, `LineRoute`, `SdCardRoute`, `I2cRoute`), the interfaces and what they return (`Console`, `ConsoleLine`, `Uart`, `Gnss`, `Modem`, `Lines`, `OutputLine`, `LineEvent`, `SdCard`, `CardImage`, `CardLayout`, `I2cBus`, `I2cDevice`, `I2cWrite`, `I2cRead`, `Wifi`, `EmulatedMacs` and `emulated_macs`, `Bluetooth`, `Tap`, ...), the sources and models (`Replay`, `Real`, `Model`, `ReactiveModel`, `IdleFramedModel`, `Timed`, `TimedAtRate`, `GnssReceiver`, `CasicFrame`, `ModemModel`, `ModemCommand`, `ModemRestart`, `ModemPower`, `ModeChange`, `Protocol`, `AT`, `PMTK`, `UBX`, `GNSS`), the build and the flash (`Build`, `FlashSnapshot`, `Namespaces`, `Typed`, `u8` to `i64`), the network and its services (`Internet`, `LinkChange`, `Broker`, `Message`, `MqttClient`, `ConnectionEnd`, `TEST_CLIENT`, `Publication`, `Registration`, `HttpServer`, `HttpRequest`, `HttpResponse`, `HttpHangUp`, `NtpExchange`, `DnsQuestion`, `TcpConnection`, `WebSocketConnection`, `WebSocketOpen`, `WebSocketMessage`, `WebSocketPong`, `WebSocketClose`, `StreamService`, `StreamClose`, `CertificateAuthority`, ...), Bluetooth (`Air`, `SppPeer`, `BluetoothDevice`, `ChannelEvent`, `WrittenLine`, `Refusal`, `Pairing`, `BlePeripheral`, `BleCentral`, `BleDevice`, `GattService`, `GattCharacteristic`, `Advertisement`, `LeConnection`, `Disconnection`, `GattRead`, `GattWrite`, `Notification`, `Subscription`, `LePairing`, `Discovery`, `DiscoveredService`, `DiscoveredCharacteristic`, `LeEvent`, ...) and the exceptions (`NeverHappened`, `RunEnded`, `BoardOff`, `SourceError`, `BackendError`, `PeerError`, `AirError`, `BleError`, `ConnectionEnded`, `NotReachable`, ...). `esp32tl.__all__` lists them all |
+| `esp32tl` | Every class, exception and constant a test names: the board (`Board`, `Boot`, `UptimeZero`, `Sleep`, `POWERON_RESET`, `DEEPSLEEP_RESET`, `RESET_REASONS`, `Condition`, `condition`), its profile (`BoardProfile`, `UartRoute`, `LineRoute`, `SdCardRoute`, `I2cRoute`), the interfaces and what they return (`Console`, `ConsoleLine`, `Uart`, `Gnss`, `Modem`, `Lines`, `OutputLine`, `LineEvent`, `SdCard`, `CardImage`, `CardLayout`, `I2cBus`, `I2cDevice`, `I2cWrite`, `I2cRead`, `Display`, `DisplayFrame`, `DisplayImage`, `Wifi`, `EmulatedMacs` and `emulated_macs`, `Bluetooth`, `Tap`, ...), the sources and models (`Replay`, `Real`, `Model`, `ReactiveModel`, `IdleFramedModel`, `Timed`, `TimedAtRate`, `GnssReceiver`, `CasicFrame`, `ModemModel`, `ModemCommand`, `ModemRestart`, `ModemPower`, `ModeChange`, `Protocol`, `AT`, `PMTK`, `UBX`, `GNSS`), the build and the flash (`Build`, `FlashSnapshot`, `Namespaces`, `Typed`, `u8` to `i64`), the network and its services (`Internet`, `LinkChange`, `Broker`, `Message`, `MqttClient`, `ConnectionEnd`, `TEST_CLIENT`, `Publication`, `Registration`, `HttpServer`, `HttpRequest`, `HttpResponse`, `HttpHangUp`, `NtpExchange`, `DnsQuestion`, `TcpConnection`, `WebSocketConnection`, `WebSocketOpen`, `WebSocketMessage`, `WebSocketPong`, `WebSocketClose`, `StreamService`, `StreamClose`, `CertificateAuthority`, ...), Bluetooth (`Air`, `SppPeer`, `BluetoothDevice`, `ChannelEvent`, `WrittenLine`, `Refusal`, `Pairing`, `BlePeripheral`, `BleCentral`, `BleDevice`, `GattService`, `GattCharacteristic`, `Advertisement`, `LeConnection`, `Disconnection`, `GattRead`, `GattWrite`, `Notification`, `Subscription`, `LePairing`, `Discovery`, `DiscoveredService`, `DiscoveredCharacteristic`, `LeEvent`, ...) and the exceptions (`NeverHappened`, `RunEnded`, `BoardOff`, `SourceError`, `BackendError`, `PeerError`, `AirError`, `BleError`, `ConnectionEnded`, `NotReachable`, ...). `esp32tl.__all__` lists them all |
 | `esp32tl.units` | The units: `Duration`, `Speed`, `Distance`, `Rate`, `Heading`, `Position`, their constructors (`ms`, `seconds`, `km_h`, `m`, ...), the compass points and `about` ([units](models-user.md#units)) |
 | `esp32tl.recording` | The recording format: reading and writing a recording, and its `Recording`, `Header`, `Event` and `ClockSwitch` ([the recording format](../recording-format.md)) |
 
@@ -1145,7 +1146,7 @@ def test_the_example_writes_its_files_into_the_image(board: Board):
 - On a board profile without a slot, `board.sd_card` raises `BackendError` where the test body
   reaches it, and the `sd_card` fixture is an error at setup
   ([where it fails](#one-board-and-its-interfaces)), with the message after `esp32sim: `:
-  `esp32sim: the board profile gps-alarm-clock has no sd_card; its interfaces are console, uart.gnss, lines.alarm, wifi, bluetooth`.
+  `esp32sim: the board profile gps-alarm-clock has no sd_card; its interfaces are console, uart.gnss, lines.alarm, wifi, bluetooth, display`.
 
 #### Keeping a prepared card
 
@@ -1424,7 +1425,7 @@ def test_the_firmware_follows_ri_and_drives_pwrkey(board):
 - On a board profile without lines, `board.lines` raises `BackendError` where the test body
   reaches it, and the `lines` fixture is an error at setup
   ([where it fails](#one-board-and-its-interfaces)), with the message after `esp32sim: `:
-  `esp32sim: the board profile esp32-devkitc has no lines; its interfaces are console, uart.gnss, sd_card, i2c.main, wifi, bluetooth`.
+  `esp32sim: the board profile esp32-devkitc has no lines; its interfaces are console, uart.gnss, sd_card, i2c.main, wifi, bluetooth, display`.
 
 `NeverHappened`, `RunEnded`, `BoardOff`, `SourceError` and `LineEvent` are imported from `esp32tl`.
 
@@ -1493,7 +1494,7 @@ What it refuses:
 
 - An unknown bus raises `BackendError` where the test body reaches it, with the profile's
   interfaces: `the board profile gps-alarm-clock has no i2c.main; its interfaces are console,
-  uart.gnss, lines.alarm, wifi, bluetooth`.
+  uart.gnss, lines.alarm, wifi, bluetooth, display`.
 - A device after the first `board.power_on()`, `SourceError: I2cBus.device: declare a device before
   power_on()`; a second one at an address, `SourceError: i2c.main.device: i2c.main has a device at
   0x20 already`; an address outside 0x08 to 0x77, `ValueError: i2c.main.device: address 0x78 is not
@@ -1511,6 +1512,80 @@ What it refuses:
 The report of a test that has devices lists each with its writes and reads, under
 `i2c.<bus>: SDA GPIO N, SCL GPIO N`, and `user_properties` has them under `i2c`
 ([esp32sim backend](esp32sim-backend-user.md)).
+
+### The display
+
+`board.display` is the panel on the chip's RGB (DPI) interface, which the firmware streams its
+frame buffer to through the LCD_CAM peripheral, as ESP-IDF's `esp_lcd_new_rgb_panel` does. Only the
+esp32sim backend gives it, and only on the ESP32-S3: esp32sim gives the board the frames of the S3's
+LCD_CAM alone. The panel refreshes many times a second, nearly always with the picture it showed
+before, so the board keeps only the changes:
+
+- `display.frames` is every frame that changed the picture, oldest first, as `DisplayFrame`: `at`,
+  on the board's clock, when the frame ended; `width` and `height` in pixels; `digest`, FNV-1a of 64
+  bits of the frame's RGB565 bytes as 16 lowercase hexadecimal digits: a fingerprint of the bytes
+  alone, so compare the size too. Two frames with one size and one digest show one picture, short
+  of a collision of the hash; a 160x120 and a 120x160 frame of the same bytes share a digest. A
+  frame that repeats the one before adds nothing, however often the panel
+  refreshes; the first frame of every boot is an entry, whatever it shows, so a test sees the screen
+  come up again after `board.reset()` or a power cycle.
+- `display.next_frame()` is a [described condition](#described-conditions), `the next frame on the
+  display`, for the first entry after the call.
+- `display.image()` is the pixels of the last of `frames`, read from the runner without the board's
+  time moving, and only a frame of the boot under way: from a reset of the chip to the new boot's
+  first frame, and while the board is off, the panel shows nothing, and `image()` raises (below),
+  also right after `board.reset()` or `board.power_on()`, before the run has reached the reset they
+  asked for. It is a `DisplayImage`: `width`, `height`,
+  `digest`, that frame's, and `rgb565`, the bytes row by row from the top left, two a pixel,
+  little-endian. `image.pixel(x, y)` reads one as 8-bit `(red, green, blue)`, each channel scaled up
+  with its top bits repeated, so `0xf800` is `(255, 0, 0)`; `image.save_png(path)` writes the
+  picture as a PNG, 8-bit RGB, and returns the path, a relative one the working directory's, for a
+  test that compares it with a reference image of its own. Only `image()` brings the pixels over the
+  link.
+
+```python
+from pathlib import Path
+
+from esp32tl import Board
+from esp32tl.units import seconds
+
+
+def test_the_screen_turns_blue_on_fill(board: Board, tmp_path: Path):
+    first = board.display.next_frame()
+    board.power_on()
+    board.wait_until(first, within=seconds(1))
+    assert board.display.image().pixel(0, 0) == (255, 0, 0)
+    board.console.expect_exact("rgb_panel>")
+    changed = board.display.next_frame()
+    board.console.sendline("fill 001f")
+    board.wait_until(changed, within=seconds(1))
+    board.display.image().save_png(tmp_path / "screen.png")
+```
+
+What it refuses:
+
+- `image()` before the panel's first complete frame raises `LookupError: board.display.image(): the
+  panel has had no complete frame since power-on: wait for board.display.next_frame() first`, and
+  after a reset of the chip, before the new boot's first frame, `... since boot 2 began, at 1.204 s:
+  ...`, or, before the run has reached the reset, `... since board.reset() at 1.2 s: ...` and `...
+  since board.power_on() at 1.2 s: ...`; before `board.power_on()`, `BoardOff`, and with the board's supply off `BoardOff:
+  board.display.image(): the board is off, and the panel with it: power it on first`; once the run
+  has ended, `RunEnded: board.display.image(): the run has ended, and the panel's pixels with the
+  runner: read them before the run ends`.
+- The panel must be on a 16-bit data bus, two bytes a pixel. esp32sim cuts a panel on an 8-bit bus,
+  RGB565 in two clocks a pixel, into frames of one byte a pixel, whose bytes are half a picture:
+  `board.display.frames` has them, and `image()` raises `BackendError: board.display.image(): a
+  frame of 160x120 RGB565 pixels is 38400 bytes, not 19200`.
+- `pixel` outside the frame raises `IndexError`, as `pixel: x is 160, outside the frame's 160x120`,
+  and a coordinate that is not a whole number `TypeError`.
+- On a chip other than the ESP32-S3 `board.display` skips the test: `esp32sim: display on esp32c3:
+  esp32sim gives the board the frames of the ESP32-S3's LCD_CAM RGB interface only`. On the serial
+  backend it skips with `serial: board.display: a real board's panel cannot be read back`.
+
+`firmware/rgb_panel` is a firmware that does this
+([validation firmware](validation-firmware-user.md)). A panel on SPI or on i8080, an ST7789 or an
+ILI9341, is not read: its frames reach the board as SPI transactions, or are not modelled
+([decision](../decisions/runner.md#the-rgb-panels-frames-cross-the-socket-as-changes-and-their-pixels-through-a-file)).
 
 ### Waking from deep sleep
 
@@ -1870,7 +1945,7 @@ to read only the firmware side. The model adds a 1 ms response latency to the li
 See [the modem guide](modem-user.md) for signal, registration, power, clock and operator, a hung
 modem and RESET, command history and limits.
 There is no default modem route on `esp32-devkitc`: `board.modem` there raises
-`BackendError: the board profile esp32-devkitc has no uart.modem; its interfaces are console, uart.gnss, sd_card, i2c.main, wifi, bluetooth`
+`BackendError: the board profile esp32-devkitc has no uart.modem; its interfaces are console, uart.gnss, sd_card, i2c.main, wifi, bluetooth, display`
 where the test body reaches it, and the `modem` fixture is an error at setup with the same message
 after `esp32sim: ` ([where it fails](#one-board-and-its-interfaces)).
 

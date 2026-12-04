@@ -9,7 +9,16 @@ from collections.abc import Iterable, Iterator, Sequence
 import pytest
 
 from esp32tl.link import boardlink
-from esp32tl.link.boardlink import BoardLink, Direction, Interface, Output, RunTo, Wire
+from esp32tl.link.boardlink import (
+    Answer,
+    BoardLink,
+    Direction,
+    Interface,
+    Output,
+    Request,
+    RunTo,
+    Wire,
+)
 from esp32tl.link.protocol import (
     HCI_MAX,
     MAX_LINE,
@@ -29,6 +38,9 @@ from esp32tl.link.protocol import (
     HciRx,
     HciTx,
     Input,
+    LcdFrame,
+    LcdRead,
+    LcdReadAck,
     Power,
     Release,
     Reset,
@@ -52,6 +64,9 @@ from esp32tl.link.protocol import (
 )
 
 HELLO = RunnerHello(2, "esp32", "emulated-fifo-write", "cecd69c2bd4b2f44c156a601c7aabf74cfd72609")
+HELLO_S3 = RunnerHello(
+    2, "esp32s3", "emulated-fifo-write", "cecd69c2bd4b2f44c156a601c7aabf74cfd72609"
+)
 GNSS = Wire(tx=4, rx=5, baud=9600)
 MODEM = Wire(tx=26, rx=27, baud=115200)
 MS = 1_000_000
@@ -412,7 +427,7 @@ def test_arrivals_come_before_the_hold_and_the_poll_after_it() -> None:
             order.append(f"hold {now}")
             return now + 100
 
-        def answered(self, ack: FlashDumpAck | FlashWriteAck) -> int | None:
+        def answered(self, ack: Answer) -> int | None:
             return None
 
     link = BoardLink("esp32-devkitc", [Ordered()], hold=Hold())
@@ -774,20 +789,18 @@ def test_pins_that_are_not_gpio_numbers_are_refused() -> None:
 class Holder:
     """A `Hold` that returns its `bounds` one per turn, after `entered` is set for the turn."""
 
-    def __init__(self, *bounds: int | RunTo | FlashDump | FlashWrite | None) -> None:
+    def __init__(self, *bounds: int | RunTo | Request | None) -> None:
         self.bounds = list(bounds)
         self.turns: list[int] = []
-        self.acks: list[FlashDumpAck | FlashWriteAck] = []
+        self.acks: list[Answer] = []
         self.go = threading.Event()
 
-    def turn(self, now: int) -> int | RunTo | FlashDump | FlashWrite | None:
+    def turn(self, now: int) -> int | RunTo | Request | None:
         self.turns.append(now)
         assert self.go.wait(5)
         return self.bounds.pop(0)
 
-    def answered(
-        self, ack: FlashDumpAck | FlashWriteAck
-    ) -> int | RunTo | FlashDump | FlashWrite | None:
+    def answered(self, ack: Answer) -> int | RunTo | Request | None:
         self.acks.append(ack)
         return self.bounds.pop(0)
 
@@ -856,7 +869,7 @@ def test_a_hold_that_raises_fails_the_link_naming_the_clock() -> None:
         def turn(self, now: int) -> int | None:
             raise RuntimeError("broken")
 
-        def answered(self, ack: FlashDumpAck | FlashWriteAck) -> int | None:
+        def answered(self, ack: Answer) -> int | None:
             raise RuntimeError("broken")
 
     link = BoardLink("esp32-devkitc", hold=Broken())
@@ -935,6 +948,75 @@ def test_a_flash_dump_goes_out_after_the_board_s_switches_of_the_turn() -> None:
     assert link.error is None
 
 
+def test_the_panel_s_frames_are_kept_and_an_lcd_read_is_answered_in_the_turn() -> None:
+    read = LcdRead("/tmp/lcd.bin")
+    hold = Holder(read, read, 100 * MS)
+    hold.go.set()
+    link = BoardLink("esp32-s3-devkitc", hold=hold, chip="esp32s3")
+    link.receive(HELLO_S3)
+    first = LcdFrame(MS, 160, 120, "00000000000000aa")
+    second = LcdFrame(2 * MS, 160, 120, "00000000000000bb")
+    assert link.receive(first) == []
+    assert link.receive(second) == []
+    assert link.frames == [first, second]
+    # as a read after board.power_off(): the switch goes out first
+    link.board_input(Power(5 * MS, False))
+    assert link.receive(Sync(5 * MS)) == [Power(5 * MS, False), read]
+    ack = LcdReadAck(5 * MS, 160, 120, "00000000000000bb")
+    assert link.receive(ack) == [read]
+    assert link.receive(ack) == [Wait(0, 100 * MS, None)]
+    assert hold.acks == [ack, ack]
+    assert link.error is None
+
+
+def test_an_lcd_read_before_any_frame_is_answered_with_none() -> None:
+    read = LcdRead("/tmp/lcd.bin")
+    hold = Holder(read, None)
+    hold.go.set()
+    link = BoardLink("esp32-s3-devkitc", hold=hold, chip="esp32s3")
+    link.receive(HELLO_S3)
+    assert link.receive(Sync(0)) == [read]
+    assert link.receive(LcdReadAck(0, None, None, None)) == [Stop()]
+    assert link.error is None
+
+
+@pytest.mark.parametrize(
+    ("frames", "ack", "error"),
+    [
+        (
+            [],
+            LcdReadAck(0, 2, 1, "00000000000000aa"),
+            "the runner's lcd_read_ack is of 2x1, digest 00000000000000aa, and the last"
+            " lcd_frame it sent of no frame",
+        ),
+        (
+            [LcdFrame(0, 2, 1, "00000000000000aa")],
+            LcdReadAck(0, 2, 1, "00000000000000bb"),
+            "the runner's lcd_read_ack is of 2x1, digest 00000000000000bb, and the last"
+            " lcd_frame it sent of 2x1, digest 00000000000000aa",
+        ),
+        (
+            [LcdFrame(0, 2, 1, "00000000000000aa")],
+            LcdReadAck(0, None, None, None),
+            "the runner's lcd_read_ack is of no frame, and the last lcd_frame it sent of 2x1,"
+            " digest 00000000000000aa",
+        ),
+    ],
+)
+def test_an_lcd_read_ack_of_another_frame_than_the_last_sent_fails_the_link(
+    frames: list[LcdFrame], ack: LcdReadAck, error: str
+) -> None:
+    hold = Holder(LcdRead("/tmp/lcd.bin"))
+    hold.go.set()
+    link = BoardLink("esp32-s3-devkitc", hold=hold, chip="esp32s3")
+    link.receive(HELLO_S3)
+    for frame in frames:
+        link.receive(frame)
+    assert link.receive(Sync(0)) == [LcdRead("/tmp/lcd.bin")]
+    assert link.receive(ack) == [Stop()]
+    assert link.error == error
+
+
 def test_an_answer_of_the_other_kind_fails_the_link() -> None:
     hold = Holder(FlashDump())
     hold.go.set()
@@ -950,7 +1032,7 @@ def test_a_hold_that_raises_on_the_answer_ends_the_turn_it_is_in() -> None:
         def turn(self, now: int) -> FlashDump:
             return FlashDump()
 
-        def answered(self, ack: FlashDumpAck | FlashWriteAck) -> int | None:
+        def answered(self, ack: Answer) -> int | None:
             raise RuntimeError("broken")
 
     link = BoardLink("esp32-devkitc", hold=Broken())

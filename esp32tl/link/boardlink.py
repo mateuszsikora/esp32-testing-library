@@ -42,11 +42,15 @@ With `--i2c-device`, each interface that is an I2C bus (`Interface.i2c_bus`, its
 what the guest wrote to its devices and read from them (`i2c_write`, `i2c_read`), and alone may
 change their bytes (`i2c_set`); two interfaces on one bus's pins are refused.
 
-A hold may also ask for the flash (`flash_dump`, 5.21), or write a file into it with the board's
-supply off (`flash_write`, 5.25), in the turn it holds: the link sends the message, reads to the
-runner's `flash_dump_ack` or `flash_write_ack` and gives it to the hold, which holds the same turn
-on. Both go out after the board's inputs the turn holds so far, so that the runner has the
-`power` that switched the supply off before it.
+A hold may also ask for the flash (`flash_dump`, 5.21), write a file into it with the board's
+supply off (`flash_write`, 5.25), or ask for the pixels of the RGB panel's last frame (`lcd_read`,
+5.28), in the turn it holds: the link sends the message, reads to the runner's `flash_dump_ack`,
+`flash_write_ack` or `lcd_read_ack` and gives it to the hold, which holds the same turn on. They go
+out after the board's inputs the turn holds so far, so that the runner has the `power` that
+switched the supply off before it.
+
+Each frame of the RGB panel that changed its picture, or came first in its boot (`lcd_frame`), is
+kept in `frames`, in order; an `lcd_read_ack` must name the last of them.
 
 Warnings and the run's `stats` are kept for the test report. What the harness finds wrong with
 the run is kept in `error`, the first cause only; the harness then ends the run with `stop` at the
@@ -90,6 +94,9 @@ from esp32tl.link.protocol import (
     I2cSetAck,
     I2cWriteOp,
     Input,
+    LcdFrame,
+    LcdRead,
+    LcdReadAck,
     Power,
     ProtocolError,
     Release,
@@ -308,22 +315,30 @@ class RunTo:
     latency: int
 
 
+# What a hold may ask of the runner in the turn it holds, and the runner's answers to it.
+Request = FlashDump | FlashWrite | LcdRead
+Answer = FlashDumpAck | FlashWriteAck | LcdReadAck
+ANSWERS: dict[type[Request], type[Answer]] = {
+    FlashDump: FlashDumpAck,
+    FlashWrite: FlashWriteAck,
+    LcdRead: LcdReadAck,
+}
+
+
 class Hold(Protocol):
     """What holds the run in the harness's turns: the test's clock."""
 
-    def turn(self, now: int) -> int | RunTo | FlashDump | FlashWrite | None:
+    def turn(self, now: int) -> int | RunTo | Request | None:
         """Called at the start of the turn at `now`, before the interfaces are polled; returns,
         once the run may go on, the latest time of the next turn, later than `now`, or a `RunTo`
-        that adds a `latency`, or `None` to end the run with `stop` in this turn. Or
-        `FlashDump` or `FlashWrite`, for the link to send it to the runner in this turn, and call
-        `answered` with its answer."""
+        that adds a `latency`, or `None` to end the run with `stop` in this turn. Or a `Request`,
+        `FlashDump`, `FlashWrite` or `LcdRead`, for the link to send it to the runner in this
+        turn, and call `answered` with its answer."""
         ...
 
-    def answered(
-        self, ack: FlashDumpAck | FlashWriteAck
-    ) -> int | RunTo | FlashDump | FlashWrite | None:
-        """The runner has answered the `FlashDump` or `FlashWrite` that `turn`, or this, returned;
-        returns as `turn` does, in the same turn."""
+    def answered(self, ack: Answer) -> int | RunTo | Request | None:
+        """The runner has answered the `Request` that `turn`, or this, returned; returns as `turn`
+        does, in the same turn."""
         ...
 
 
@@ -411,6 +426,8 @@ class BoardLink:
         # When each boot went into deep sleep, by boot number, in order: one per boot at most.
         self.sleep_boots: list[int] = []
         self.sleeps: dict[int, Sleep] = {}
+        # The RGB panel's frames that changed its picture or came first in their boot, in order.
+        self.frames: list[LcdFrame] = []
         # The board's own inputs for the next turn: its supply switched, its EN pulsed.
         self._board_inputs: list[Power | ChipReset] = []
         # What the run told and what the harness found, read once `run` has returned.
@@ -421,9 +438,9 @@ class BoardLink:
         self.error: str | None = None
         self.error_traceback: str | None = None
         self.connected = False
-        # The turn a `flash_dump` or `flash_write` is out in, and the answer it asks for, until
-        # the runner sends it.
-        self._asking: tuple[int, type[FlashDumpAck | FlashWriteAck]] | None = None
+        # The turn a `flash_dump`, a `flash_write` or an `lcd_read` is out in, and the answer it
+        # asks for, until the runner sends it.
+        self._asking: tuple[int, type[Answer]] | None = None
         self._seq = 0
         self._t = 0
         self._stopped = False
@@ -515,7 +532,7 @@ class BoardLink:
     def _awaits_answer(self, message: RunnerMessage) -> bool:
         """Whether the runner stays in the turn after `message` until the harness writes, and the
         harness has not stopped the run yet: a turn left without an answer never ends."""
-        return isinstance(message, Sync | FlashDumpAck | FlashWriteAck) and not self._stopped
+        return isinstance(message, Sync | Answer) and not self._stopped
 
     def _receive(self, message: RunnerMessage) -> list[HarnessMessage]:
         if self.stats is not None:
@@ -617,8 +634,10 @@ class BoardLink:
                     bus.i2c_transfer(message)
         elif isinstance(message, Sync):
             return self._turn(message.t)
-        elif isinstance(message, FlashDumpAck | FlashWriteAck):
-            return self._flash_answered(message)
+        elif isinstance(message, Answer):
+            return self._answered(message)
+        elif isinstance(message, LcdFrame):
+            self.frames.append(message)
         elif isinstance(message, Reset):
             # The interfaces need nothing of it: the board persists across it (5.5), and the
             # routes and pins it resets come again as uart_cfg and gpio_out.
@@ -760,25 +779,32 @@ class BoardLink:
             bound = self.hold.turn(now)
         return self._held(now, bound)
 
-    def _flash_answered(self, ack: FlashDumpAck | FlashWriteAck) -> list[HarnessMessage]:
-        """The runner has answered a `flash_dump` or a `flash_write`, and is still in the turn it
-        came in."""
+    def _answered(self, ack: Answer) -> list[HarnessMessage]:
+        """The runner has answered a `flash_dump`, a `flash_write` or an `lcd_read`, and is still
+        in the turn it came in."""
         asking, self._asking = self._asking, None
         if asking is None or not isinstance(ack, asking[1]) or self.hold is None:
             raise LinkError(f"the runner sent {ack.TYPE}, and the harness asked for none")
+        if isinstance(ack, LcdReadAck):
+            last = self.frames[-1] if self.frames else None
+            read = None if ack.digest is None else (ack.width, ack.height, ack.digest)
+            sent = None if last is None else (last.width, last.height, last.digest)
+            if read != sent:
+                raise LinkError(
+                    f"the runner's lcd_read_ack is of {_frame(read)}, and the last lcd_frame it"
+                    f" sent of {_frame(sent)}"
+                )
         with calling(HOLD, "answered"):
             bound = self.hold.answered(ack)
         return self._held(asking[0], bound)
 
-    def _held(
-        self, now: int, bound: int | RunTo | FlashDump | FlashWrite | None
-    ) -> list[HarnessMessage]:
+    def _held(self, now: int, bound: int | RunTo | Request | None) -> list[HarnessMessage]:
         """What the hold returned of the turn at `now`, once the run may go on."""
-        if isinstance(bound, FlashDump | FlashWrite):
+        if isinstance(bound, Request):
             # the supply's switches of this turn first: the runner writes only with it off, and
             # on the S31 reads what the guest wrote since its last reset only with it off
             board = self._board_now(now)
-            self._asking = (now, FlashDumpAck if isinstance(bound, FlashDump) else FlashWriteAck)
+            self._asking = (now, ANSWERS[type(bound)])
             return [*board, bound]
         if bound is None:
             self._stopped = True
@@ -1109,6 +1135,15 @@ def counted(n: int, noun: str) -> str:
 
 def _pins(pins: Iterable[int]) -> str:
     return ", ".join(f"GPIO {pin}" for pin in pins)
+
+
+def _frame(frame: tuple[int | None, int | None, str] | None) -> str:
+    """A frame of the panel as the link's errors name it: `320x240, digest 00ab…`, or `no
+    frame`."""
+    if frame is None:
+        return "no frame"
+    width, height, digest = frame
+    return f"{width}x{height}, digest {digest}"
 
 
 def _time(t: int) -> str:

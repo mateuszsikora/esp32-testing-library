@@ -1602,3 +1602,43 @@ touches, temperatures, ports, that would need a message each, they are board pre
 parts a profile places, and the part a consumer's board carries (a CH422G expander) is not among
 them. **Rejected:** a `--i2c-device` without pins, which esp32sim would accept on the P4 and the S31
 too: it would answer on any pins the firmware chose, a NACK a real board gives would never come.
+
+## The RGB panel's frames cross the socket as changes, and their pixels through a file
+
+Status: decided (#379)
+
+esp32sim's ESP32-S3 hands the board every complete frame its LCD_CAM RGB engine assembles
+(`BoardModel::lcd_frame`), and `SocketBoard` dropped them, so a test could not see what the device
+shows. An RGB panel refreshes continuously: 800 x 480 at 16 bits is 768,000 bytes a frame, tens of
+frames an emulated second, nearly all of them the picture before. The runner now keeps the last
+frame (`runner/src/display.rs`) and reports only the frames that change it, and their pixels only
+when the peer asks ([protocol 5.28](../protocol.md#528-lcd_frame-lcd_read-and-lcd_read_ack-ext-379)).
+
+- **A change is any frame whose size or bytes differ from the frame before**, compared byte for
+  byte, not by digest, so two pictures cannot be taken for one; the digest, FNV-1a of 64 bits, is
+  computed only for a change, and is fixed by its definition so that one picture has one digest in
+  every run and on every host.
+- **Every reset of the chip forgets the frame before**, so the first frame of a boot is a change
+  whatever it shows: a test that waits for the screen to come up after a reset or a power cycle
+  sees it come, though the firmware draws the same splash as before.
+- **`lcd_frame` is not an event.** Nothing answers it, and an event would set a block point at
+  every change of an animation. As `i2c_write` (5.27), it comes in `t` order before the `sync` of
+  the turn its `t` falls before, stamped with the board's last tick, since the hook is given no
+  cycle.
+- **`lcd_read` is a request in the turn, as `flash_dump`, and the pixels go through a file named
+  in it.** It reads the last frame sent as `lcd_frame`, not the panel's last, so the pixels always
+  belong to the last frame the peer knows of, though the slice may have run past the block point
+  (6.1). The file's path comes in the message, as `flash_write`'s does, so no flag is needed.
+- **No flag, no refusal on other chips.** Only the S3 calls the hook; elsewhere the runner sends no
+  `lcd_frame` and answers `lcd_read` with no frame.
+
+**Rejected:** every frame on the socket, as `lcd_frame` with its pixels or without them: the
+refreshes would dominate the link and the turns, for pictures that do not change. **Rejected:** the
+pixels in base64 in `lcd_read_ack`: 800 x 480 at 16 bits is 1,024,000 bytes of base64, at the edge
+of the 1 MiB line (section 2), and a larger panel is over it. **Rejected:** a count of the refreshes
+between two changes in `lcd_frame`, which the issue suggested: no test has needed it, and a field
+can be added without a version change (section 2). **Postponed:** panels on SPI or on i8080, the
+ST7789, ILI9341 and the like. Their frames reach the board as SPI transactions, or are not modelled
+(esp32sim's `docs/peripherals.md` lists the LCD_CAM's i8080 mode as missing), and would need a
+model of each controller's commands; an issue of their own when a test needs one. Touch input sits
+on I2C, as the register devices of #378.

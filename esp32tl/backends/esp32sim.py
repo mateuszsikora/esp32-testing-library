@@ -38,6 +38,11 @@ through a power-on reset. Its flash keeps what the firmware wrote, in the runner
 files are never written. The board's clock runs on from the first power-on whatever the board does,
 also while it is off; `boots` are the chip's boots, from the link's `reset` messages.
 
+`board.display` is the panel on the ESP32-S3's LCD_CAM RGB interface: its frames that changed the
+picture come as the link's `lcd_frame` messages, and `image()` has the runner write the pixels of
+the last of them to a file beside the link's socket in a held turn (`lcd_read`, protocol 5.28),
+the board's time not moving. The other chips skip a test that asks for it.
+
 `flash()` reads the runner's flash through a file, `--flash-out`, beside the link's socket: in a
 held turn the runner writes it on the link's `flash_dump` and the board's time does not move, and
 after the run the file is what the runner wrote as the run ended (protocol 5.21). `nvs()` after a
@@ -96,6 +101,7 @@ from esp32tl.interfaces.board import (
     warm_reset,
 )
 from esp32tl.interfaces.console import ConsoleInput, ConsoleLines
+from esp32tl.interfaces.display import Display, DisplayFrame, DisplayImage
 from esp32tl.interfaces.gnss import Gnss
 from esp32tl.interfaces.history import History
 from esp32tl.interfaces.i2c import I2cBus
@@ -161,15 +167,16 @@ SUN_PATH_MAX = 104
 # What esp32sim does not model on a chip, by the kind of interface a test asks for. The test is
 # skipped with the reason; each gap esp32sim could close is an entry of
 # https://github.com/mateuszsikora/esp32-testing-library/issues/229, and the reason names it.
-# Every chip of `boards.CHIPS` but the classic ESP32 is named here, with its gaps or with none: a
-# chip added there needs its own decision here (tests/test_pytest_plugin.py checks it).
-CHIP_GAPS: dict[str, dict[str, str]] = {
+# Every chip of `boards.CHIPS` is named here, with its gaps or with none: a chip added there needs
+# its own decision here (tests/test_pytest_plugin.py checks it).
+_GAPS: dict[str, dict[str, str]] = {
     chip: {
         "sd_card": f"esp32sim does not model GP-SPI RX DMA on the {boards.CHIPS[chip].title},"
         " which ESP-IDF's SD SPI driver needs (#229, G2)",
     }
     for chip in ("esp32s3", "esp32c3", "esp32c6")
 } | {
+    "esp32": {},
     "esp32p4": {
         "uart": "esp32sim's ESP32-P4 tells the board nothing its UARTs send or receive on their"
         " pins (#229, G6)",
@@ -189,6 +196,13 @@ CHIP_GAPS: dict[str, dict[str, str]] = {
         "wifi": "esp32sim's ESP32-S31 has no Ethernet relay for the test's network (#229, G7)",
         "bluetooth": "esp32sim models no Bluetooth on the ESP32-S31",
     },
+}
+# esp32sim hands the board the frames of one RGB interface, the S3's: every other chip has no
+# display.
+NO_DISPLAY = "esp32sim gives the board the frames of the ESP32-S3's LCD_CAM RGB interface only"
+CHIP_GAPS: dict[str, dict[str, str]] = {
+    chip: gaps | ({} if chip == "esp32s3" else {"display": NO_DISPLAY})
+    for chip, gaps in _GAPS.items()
 }
 
 
@@ -685,6 +699,10 @@ class Esp32Sim(Board):
         self._utc = POWER_ON_UTC
         # The board's supply, from power_on to power_off; the runner runs from the first.
         self._supply = False
+        # The last reset of the chip the test asked for, `board.reset()` or the power-on of
+        # `board.power_on()` after `power_off()`, and the call: the panel takes no frame of the old
+        # boot from then on, though the link brings the `reset` only at the run's next turn.
+        self._asked_reset: tuple[int, str] | None = None
         # Every route of the profile, listening and silent until the test gives it a source.
         # One mapping of the files they and the SD card read and write: no tap writes over another
         # route's file or the card's image.
@@ -768,6 +786,9 @@ class Esp32Sim(Board):
             console=self._printed,
             clock=self._run_clock,
             on_reset=self._reset,
+        )
+        self._display = Display(
+            History(self.link.frames.__len__, self._frame_at), self._display_image
         )
         self.process: RunnerPopen | None = None
         # The write end of the runner's --parent-fd pipe, from power-on until the runner exits.
@@ -877,6 +898,70 @@ class Esp32Sim(Board):
                 )
             self._bluetooth.use()
         return self._bluetooth
+
+    def _get_display(self) -> Display:
+        """The panel on the chip's RGB interface, from power-on: on the ESP32-S3 only, whose
+        LCD_CAM esp32sim gives the board the frames of."""
+        self._declared(Request("display", source="model"))
+        return self._display
+
+    def _frame_at(self, index: int) -> DisplayFrame:
+        frame = self.link.frames[index]
+        return DisplayFrame(Duration(frame.t), frame.width, frame.height, frame.digest)
+
+    def _display_image(self) -> DisplayImage:
+        """The pixels of the panel's last frame the link has brought, which the runner writes to a
+        file beside the link's socket in the turn the link is held at: only a frame of the boot
+        under way, since the panel took none of the boot before after its reset."""
+        call = "board.display.image()"
+        refuse_board(call)
+        if not self.started:
+            raise BoardOff(f"{call}: the board has not been on: power it on first")
+        if self._hold.ended:
+            raise RunEnded(
+                f"{call}: the run has ended, and the panel's pixels with the runner: read them"
+                " before the run ends"
+            )
+        if not self._supply:
+            raise BoardOff(f"{call}: the board is off, and the panel with it: power it on first")
+        # The link is held: neither list moves under this look.
+        frames, resets = self.link.frames, self.link.resets
+        # The latest reset: one the link brought, or one the test asked for that it has not yet.
+        since: tuple[int, str] | None = None
+        if resets:
+            since = (resets[-1].t, f"boot {len(resets) + 1} began, at {seconds(resets[-1].t)}")
+        if self._asked_reset is not None and (since is None or self._asked_reset[0] > since[0]):
+            asked_at, asked = self._asked_reset
+            since = (asked_at, f"{asked} at {seconds(asked_at)}")
+        if not frames or (since is not None and frames[-1].t <= since[0]):
+            raise LookupError(
+                f"{call}: the panel has had no complete frame since"
+                f" {'power-on' if since is None else since[1]}: wait for"
+                " board.display.next_frame() first"
+            )
+        path = self._socket.parent / "lcd.bin"
+        ack = self._hold.read_display(str(path))
+        if ack is None:
+            raise RunEnded(
+                f"{call}: the run has ended, and the panel's pixels with the runner: read them"
+                " before the run ends"
+            )
+        if ack.error is not None:
+            raise BackendError(f"{call}: the runner cannot write the panel's pixels: {ack.error}")
+        if ack.width is None or ack.height is None or ack.digest is None:
+            # the link checked the acknowledgement against `frames`, which has one
+            raise BackendError(f"{call}: the runner sent no frame, and the link has one")
+        try:
+            pixels = path.read_bytes()
+            path.unlink()
+        except OSError as error:
+            raise BackendError(f"{call}: the runner's pixels: {error.strerror}") from error
+        self.log.test(self._hold.now, call)
+        try:
+            return DisplayImage(ack.width, ack.height, pixels, ack.digest)
+        except ValueError as error:
+            # esp32sim's frame of an 8-bit RGB bus is a byte a pixel
+            raise BackendError(f"{call}: {error}") from None
 
     def write_console(self, data: bytes) -> None:
         clock = self._on()
@@ -1329,6 +1414,7 @@ class Esp32Sim(Board):
             self.link.board_input(ChipReset(now))
         else:
             self.link.board_input(ChipReset(now, warm.cause, warm.hint))
+        self._asked_reset = (now, step)
         self.log.test(now, step)
 
     def _switch(self, on: bool) -> None:
@@ -1339,6 +1425,8 @@ class Esp32Sim(Board):
         now = self._hold.now
         self.link.board_input(Power(now, on))
         self._supply = on
+        if on:
+            self._asked_reset = (now, step)
         if not on:
             # Before the models lose their power, the modem's network with them: the device's
             # loss is the cause.

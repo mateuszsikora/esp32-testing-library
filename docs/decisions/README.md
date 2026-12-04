@@ -390,6 +390,7 @@ guide](../guides/documentation.md#decisions-docsdecisionsdomainmd) says how to a
 | [A test puts register devices on a profile's I2C bus and writes a part's behaviour on top](harness.md#a-test-puts-register-devices-on-a-profiles-i2c-bus-and-writes-a-parts-behaviour-on-top) | `harness.md` | decided (#378) |
 | [The test talks WebSocket to the device's server with network.websocket, on the network's TCP](harness.md#the-test-talks-websocket-to-the-devices-server-with-networkwebsocket-on-the-networks-tcp) | `harness.md` | decided (#380) |
 | [The test's WebSocket client masks with keys that repeat from run to run](harness.md#the-tests-websocket-client-masks-with-keys-that-repeat-from-run-to-run) | `harness.md` | decided (#380) |
+| [A test reads the display as changes of the picture and the pixels of the last one](harness.md#a-test-reads-the-display-as-changes-of-the-picture-and-the-pixels-of-the-last-one) | `harness.md` | decided (#379) |
 
 ## The runner crate and esp32sim
 
@@ -467,3 +468,4 @@ guide](../guides/documentation.md#decisions-docsdecisionsdomainmd) says how to a
 | [The Bluetooth hooks follow the app the bootloader started, by its ELF's SHA-256](runner.md#the-bluetooth-hooks-follow-the-app-the-bootloader-started-by-its-elfs-sha-256) | `runner.md` | decided (#347) |
 | [A Bluetooth controller esp32sim cannot start ends the run](runner.md#a-bluetooth-controller-esp32sim-cannot-start-ends-the-run) | `runner.md` | decided (#355) |
 | [The I2C devices sit in the runner, on its command line, and their transfers are not events](runner.md#the-i2c-devices-sit-in-the-runner-on-its-command-line-and-their-transfers-are-not-events) | `runner.md` | decided (#378) |
+| [The RGB panel's frames cross the socket as changes, and their pixels through a file](runner.md#the-rgb-panels-frames-cross-the-socket-as-changes-and-their-pixels-through-a-file) | `runner.md` | decided (#379) |

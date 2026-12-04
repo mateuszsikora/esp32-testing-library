@@ -399,6 +399,19 @@ The harness declares the devices with `board.i2c(bus).device(...)`
 and the ESP32-S31 ([Chips](#chips)). How the devices sit on esp32sim's controllers is in
 [the technical side](runner-technical.md#i2c-devices).
 
+## An RGB panel
+
+On the ESP32-S3, a guest that streams a frame buffer to an RGB (DPI) panel through the LCD_CAM, as
+ESP-IDF's `esp_lcd_new_rgb_panel` does, has its frames on the socket, with no flag: each complete
+frame that changes the picture, its size or a byte of it, and the first frame of each boot, goes to
+the peer as `lcd_frame`, with its size and a digest of its bytes; a frame that repeats the one
+before sends nothing, however often the panel refreshes. The peer's `lcd_read` has the runner write
+the pixels of the last frame it sent, RGB565, little-endian, row by row, to the file the message
+names, in the turn
+([protocol 5.28](../protocol.md#528-lcd_frame-lcd_read-and-lcd_read_ack-ext-379)). The other chips
+send no frame: esp32sim models no RGB panel interface on them. The harness reads it as
+`board.display` ([pytest plugin](pytest-plugin-user.md#the-display)).
+
 ## Put a Wi-Fi access point on the air
 
 `--wifi SPEC` puts esp32sim's virtual access point on the air for the chip's Wi-Fi station, from

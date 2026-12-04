@@ -1691,7 +1691,7 @@ def test_the_lines_fixture_needs_a_profile_with_lines_and_a_drive_needs_power_on
     result.stdout.fnmatch_lines_random(
         [
             "*esp32sim: the board profile esp32-devkitc has no lines;"
-            " its interfaces are console, uart.gnss, sd_card, i2c.main, wifi, bluetooth",
+            " its interfaces are console, uart.gnss, sd_card, i2c.main, wifi, bluetooth, display",
             "*esp32sim: the test set up the level of modem.ri and the level of modem.pwrkey and"
             " never called board.power_on(): it ran no firmware",
         ]
@@ -2875,11 +2875,15 @@ def test_the_serial_backend_refuses_a_board_with_another_chip(
     )
 
 
-def test_every_chip_but_the_classic_one_has_its_esp32sim_gaps_decided() -> None:
-    assert set(esp32sim.CHIP_GAPS) == set(boards.CHIPS) - {"esp32"}
-    # the S3, C3 and C6 have esp32sim's virtual station and access point (#229, G4 closed)
-    for chip in ("esp32s3", "esp32c3", "esp32c6"):
-        assert set(esp32sim.CHIP_GAPS[chip]) == {"sd_card"}, chip
+def test_every_chip_has_its_esp32sim_gaps_decided() -> None:
+    assert set(esp32sim.CHIP_GAPS) == set(boards.CHIPS)
+    # the classic chip has every interface but the display
+    assert esp32sim.CHIP_GAPS["esp32"] == {"display": esp32sim.NO_DISPLAY}
+    # the S3, C3 and C6 have esp32sim's virtual station and access point (#229, G4 closed), and
+    # the S3 alone the frames of an RGB panel
+    assert set(esp32sim.CHIP_GAPS["esp32s3"]) == {"sd_card"}
+    for chip in ("esp32c3", "esp32c6"):
+        assert set(esp32sim.CHIP_GAPS[chip]) == {"sd_card", "display"}, chip
     # esp32sim's P4 and S31 match no I2C device by its pins: a test that declares one skips
     for chip in ("esp32p4", "esp32s31"):
         assert "does not tell its I2C controller" in esp32sim.CHIP_GAPS[chip]["i2c"], chip

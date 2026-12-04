@@ -109,6 +109,7 @@ CHIP_IMAGES += [
     ("reset_reasons", chip) for chip in ("esp32s3", "esp32c3", "esp32c6", "esp32p4", "esp32s31")
 ]
 CHIP_IMAGES += [("i2c_devices", chip) for chip in ("esp32s3", "esp32c3", "esp32c6")]
+CHIP_IMAGES += [("rgb_panel", "esp32s3"), ("rgb_panel_psram", "esp32s3")]
 
 
 @pytest.mark.parametrize("chip", ["esp32s3", "esp32c3", "esp32c6", "esp32p4", "esp32s31"])
@@ -153,6 +154,21 @@ def test_the_s3_s_psram_image_asks_for_octal_psram() -> None:
         (FIRMWARE / "hello_world_psram" / "build-esp32s3" / "config" / "sdkconfig.json").read_text()
     )
     assert (sdkconfig["SPIRAM"], sdkconfig["SPIRAM_MODE_OCT"]) == (True, True)
+
+
+def test_rgb_panel_psram_has_its_frame_buffers_in_octal_psram_and_rgb_panel_not() -> None:
+    def sdkconfig(image: str) -> dict[str, object]:
+        path = FIRMWARE / image / "build-esp32s3" / "config" / "sdkconfig.json"
+        config: dict[str, object] = json.loads(path.read_text())
+        return config
+
+    psram = sdkconfig("rgb_panel_psram")
+    assert (psram["SPIRAM"], psram["SPIRAM_MODE_OCT"], psram["RGB_PANEL_FB_IN_PSRAM"]) == (
+        True,
+        True,
+        True,
+    )
+    assert "RGB_PANEL_FB_IN_PSRAM" not in sdkconfig("rgb_panel")
 
 
 @pytest.mark.parametrize("chip", ["esp32p4", "esp32s31"])

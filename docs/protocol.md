@@ -26,7 +26,8 @@ HCI with `--bt`, #245 `uptime`, where each boot's `esp_timer` counts zero on the
 boot (5.5), and #278 `flash_write` and `flash_write_ack`, a write of the flash in a turn with the
 board's supply off (5.25), and #308 `sleep`, when each boot went into deep sleep and what it armed
 to wake it (5.26). #378 adds `i2c_set`, `i2c_set_ack`, `i2c_write` and `i2c_read`, the register devices of
-`--i2c-device` on the chip's I2C buses (5.27). `console_rx` and `stats.console_rx_lost` are the console on the chip's
+`--i2c-device` on the chip's I2C buses (5.27). #379 adds `lcd_frame`, `lcd_read` and `lcd_read_ack`, the
+frames of the ESP32-S3's RGB panel and their pixels on request (5.28). `console_rx` and `stats.console_rx_lost` are the console on the chip's
 USB-Serial/JTAG controller, with `--console-port usb`, and since #233 on UART0 of the ESP32-P4 and
 the ESP32-S31, whose UARTs have no pins in esp32sim (5.23).
 
@@ -121,7 +122,7 @@ every end of a run, so the runner's `stats` is written before the socket closes.
 **Turns.** After the handshake the runner and the peer take turns. The runner's turn ends with a
 `sync` whose `t` is the block point `B` it stopped at (rule 1). The peer's turn follows: any number
 of input messages, then exactly one `wait` (or `stop`, section 9), which ends it. A `flash_dump`
-(5.21) or a `flash_write` (5.25) may come among them, and the runner answers it within the turn. The
+(5.21), a `flash_write` (5.25) or an `lcd_read` (5.28) may come among them, and the runner answers it within the turn. The
 runner reads the socket only between its `sync` and the peer's `wait`, never while the guest runs,
 so how fast a peer answers in wall time cannot change what the guest sees (section 6 of the plan:
 two runs of one recording give identical output).
@@ -168,6 +169,7 @@ seen exactly the events up to the block point, however the emulator schedules it
 | runner → harness | `sd_op` *ext* | `t`, `fault`, `op`, `blocks`, `action`, `delay`, `written` | #107 |
 | runner → harness | `i2c_write` *ext* | `t`, `sda`, `scl`, `address`, `register`, `data` | #378 |
 | runner → harness | `i2c_read` *ext* | `t`, `sda`, `scl`, `address`, `register`, `data` | #378 |
+| runner → harness | `lcd_frame` *ext* | `t`, `width`, `height`, `digest` | #379 |
 | runner → harness | `flash_dump_ack` *ext* | `t`, `error` | #131 |
 | runner → harness | `flash_write_ack` *ext* | `t`, `error` | #278 |
 | runner → harness | `uptime` *ext* | `t`, `earliest`, `latest` | #245 |
@@ -191,6 +193,8 @@ seen exactly the events up to the block point, however the emulator schedules it
 | runner → harness | `i2c_set_ack` *ext* | `t`, `sda`, `scl`, `address`, `applied` | #378 |
 | harness → runner | `flash_dump` *ext* | none | #131 |
 | harness → runner | `flash_write` *ext* | `offset`, `path` | #278 |
+| harness → runner | `lcd_read` *ext* | `path` | #379 |
+| runner → harness | `lcd_read_ack` *ext* | `t`, `width`, `height`, `digest`, `error` | #379 |
 | harness → runner | `wait` | `ack`, `quiet_until`, `latency` | M1 |
 | harness → runner | `stop` | none | M1 |
 
@@ -232,6 +236,12 @@ one checkout.
 for the devices of `--i2c-device`, which only a harness that declared them gives it, and without
 the flag `i2c_set` is a protocol error, `i2c_set without --i2c-device`.
 
+`lcd_frame`, `lcd_read` and `lcd_read_ack` (5.28) leave the version at 2: the runner sends
+`lcd_frame` only for a firmware that drives an RGB panel on the ESP32-S3, and `lcd_read_ack` only to
+a peer that asked; a harness built before them refuses `lcd_frame` as `no message type 'lcd_frame'
+from the runner`, and a runner built before them answers `lcd_read` with a protocol error, `unknown
+type "lcd_read"`; the harness and the runner come from one checkout.
+
 `sleep` (5.26) leaves the version at 2 for the same reason: the runner sends it on every run whose
 firmware goes into deep sleep, and a harness built before it refuses it as `no message type
 'sleep' from the runner`.
@@ -255,7 +265,7 @@ it ignores (section 2). The console's output keeps its message, `console` (5.7)
 **Events** are the runner messages that carry `seq`: `uart_tx`, `uart_cfg`, `gpio_out`, `reset`,
 `eth_tx`, `hci_tx` and `wifi_link`. They are what a peer may answer, so they set the block point (rule 1). `seq`
 is one counter over all seven, starting at 1 and growing by 1. `sync`, `console`, `warn`,
-`sd_card_ack`, `sd_op`, `i2c_set_ack`, `i2c_write`, `i2c_read`, `flash_dump_ack`, `flash_write_ack`, `uptime`,
+`sd_card_ack`, `sd_op`, `i2c_set_ack`, `i2c_write`, `i2c_read`, `lcd_frame`, `lcd_read_ack`, `flash_dump_ack`, `flash_write_ack`, `uptime`,
 `sleep` and `stats` carry no `seq` and ask for nothing.
 
 ### 5.1 `hello`
@@ -1469,6 +1479,60 @@ power.
 has sent no set for that is not acknowledged yet, matching each to the oldest such set of that
 device; only that interface may send `i2c_set` for its pins.
 
+### 5.28 `lcd_frame`, `lcd_read` and `lcd_read_ack` *ext* (#379)
+
+```json
+{"type": "lcd_frame", "t": 93516666, "width": 160, "height": 120, "digest": "5d8ff9e5a2e1c3b4"}
+{"type": "lcd_read", "path": "/tmp/esp32tl-x1/lcd.bin"}
+{"type": "lcd_read_ack", "t": 2000000000, "width": 160, "height": 120, "digest": "5d8ff9e5a2e1c3b4", "error": null}
+{"type": "lcd_read_ack", "t": 0, "width": null, "height": null, "digest": null, "error": null}
+```
+
+On the ESP32-S3, esp32sim's LCD_CAM RGB engine takes the bytes of the guest's frame buffer from
+GDMA at the rate its timing registers give and hands each complete frame to the board,
+`BoardModel::lcd_frame(w, h, rgb565)`: `w` x `h` pixels, RGB565, little-endian, row by row from the
+top left (`esp32s3/src/bus/dma.rs`, `dma_lcd_step`). esp32sim cuts the frames at `w` x `h` x `bpp`
+bytes, where `bpp` is 2 for a 16-bit data bus and 1 for an 8-bit one (`lcd_geometry`,
+`esp32s3/src/periph.rs`), so a panel that takes RGB565 over an 8-bit bus in two clocks a pixel gets
+frames of half a picture each; the runner sends and writes them as they are. The panel refreshes continuously, so most
+frames repeat the one before. No other chip calls the hook: esp32sim models no RGB panel interface
+there.
+
+`lcd_frame`, from the runner: a complete frame that differs from the one before it, in its size or
+in a byte, or that is the first of its boot, whatever it shows. Every reset of the chip, a
+power-on's, an EN pulse's, a warm one or the guest's own, has the runner compare the next frame
+with nothing. A frame that repeats the one before sends nothing, however often the panel refreshes.
+`width` and `height` are the frame's size in pixels; `digest` is FNV-1a, 64 bits, of its bytes, the
+offset basis `cbf29ce484222325` and the prime `100000001b3`, as 16 lowercase hexadecimal digits, a
+string since a JSON number loses precision above 2⁵³. `t` is the bus cycle the board was last told
+when the frame ended (`BoardModel::advance_to`), no earlier than the last message the board recorded
+before it nor than the slice boundary before it, as for `i2c_write` (5.27). It is not an event: it
+carries no `seq`, sets no block point and nothing answers it, and it reaches the peer in `t` order
+with the other messages, before the `sync` of the turn whose block point is at or after its `t`. The
+example is `firmware/rgb_panel`'s first frame, at a time made up for it.
+
+`lcd_read`, from the peer in its turn, asks for the pixels of the last `lcd_frame` the runner has
+sent. Like `flash_dump` (5.21) it carries no `t` and does not go into the input queue: the runner
+writes the frame's bytes, as the hook gave them, `width` x `height` x 2 on a 16-bit bus, to the
+file `path` while it reads the turn,
+through `path.partial` and a rename, so that whoever reads `path` finds one frame whole, answers
+`lcd_read_ack`, and goes on reading the same turn, up to its `wait` or `stop`. No slice runs, so the
+bus's clock does not move. A peer may send any number of them in a turn, and each answer starts
+`--peer-timeout` again (section 9). The frame is the last one the peer has been told of, not the
+last one the panel took: a frame after the block point, which the slice may already have run to
+(6.1), goes out as `lcd_frame` after the `wait`, and a read in this turn still gets the one before.
+It needs no flag; on a chip other than the S3 there is never a frame to read.
+
+`lcd_read_ack`, from the runner: `path` holds the pixels of the frame with this `width`, `height`
+and `digest`, those of the last `lcd_frame` sent; `t` is the `sync`'s. With no `lcd_frame` sent yet,
+the three are `null` and nothing is written. `error`, `null` or absent unless the file could not be
+written, says why, as the path and the error; the run goes on either way. It is not an event: it
+carries no `seq` and sets no block point. `BoardLink` keeps every `lcd_frame` in order and fails the
+link on an `lcd_read_ack` whose frame is not the last of them.
+
+**Rejected:** every frame on the socket, a frame's pixels in base64 on the socket, and the panels
+on SPI or i8080 ([decision](decisions/runner.md#the-rgb-panels-frames-cross-the-socket-as-changes-and-their-pixels-through-a-file)).
+
 ## 6. Rules
 
 1. **Block point.** After each `wait` the runner runs the guest until the block point
@@ -1695,7 +1759,7 @@ write end only after the runner has exited; a `SIGTERM` that arrives after the e
 process at once, as a second signal does.
 
 `--peer-timeout SECONDS` bounds, in wall time, how long the runner waits for the peer's turn to
-end, counted again after each `flash_dump_ack` (5.21) and `flash_write_ack` (5.25), and how long a
+end, counted again after each `flash_dump_ack` (5.21), `flash_write_ack` (5.25) and `lcd_read_ack` (5.28), and how long a
 write may make no progress because the peer does not read (default 60; `0` waits for ever). For
 `tcp:` it also bounds each connection attempt, though not the name lookup
 before it. A hung peer, say a model in another process, then fails the

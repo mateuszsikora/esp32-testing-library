@@ -82,6 +82,9 @@ from esp32tl.interfaces.condition import condition as condition
 from esp32tl.interfaces.console import Console as Console
 from esp32tl.interfaces.console import ConsoleLine as ConsoleLine
 from esp32tl.interfaces.console import LineCondition as LineCondition
+from esp32tl.interfaces.display import Display as Display
+from esp32tl.interfaces.display import DisplayFrame as DisplayFrame
+from esp32tl.interfaces.display import DisplayImage as DisplayImage
 from esp32tl.interfaces.gnss import Gnss as Gnss
 from esp32tl.interfaces.i2c import I2cBus as I2cBus
 from esp32tl.interfaces.i2c import I2cDevice as I2cDevice
@@ -238,6 +241,9 @@ __all__ = [
     "DiscoveredCharacteristic",
     "DiscoveredService",
     "Discovery",
+    "Display",
+    "DisplayFrame",
+    "DisplayImage",
     "Dns",
     "DnsQuestion",
     "EmulatedMacs",

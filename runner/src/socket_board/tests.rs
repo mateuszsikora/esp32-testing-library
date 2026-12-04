@@ -219,3 +219,46 @@ fn a_transfer_goes_into_the_log_no_earlier_than_where_the_run_loop_last_took_it(
     shared.borrow_mut().i2c([transfer]);
     assert_eq!(shared.borrow().log[0].cycle(), 500);
 }
+
+#[test]
+fn records_the_panels_frames_that_change_its_picture_at_the_last_tick() {
+    let shared = Shared::default();
+    let mut board = SocketBoard::new(shared.clone(), None);
+    board.advance_to(100);
+    board.lcd_frame(2, 1, &[1, 2, 3, 4]);
+    board.advance_to(200);
+    // the panel refreshes the same picture: nothing new
+    board.lcd_frame(2, 1, &[1, 2, 3, 4]);
+    board.advance_to(300);
+    board.lcd_frame(2, 1, &[9, 9, 9, 9]);
+    let log = &shared.borrow().log;
+    let frames: Vec<(u64, u64)> = log
+        .iter()
+        .map(|r| match r {
+            Recorded::Lcd { cycle, frame } => (*cycle, frame.digest),
+            other => panic!("not a frame: {other:?}"),
+        })
+        .collect();
+    assert_eq!(
+        frames,
+        [
+            (100, display::digest(&[1, 2, 3, 4])),
+            (300, display::digest(&[9, 9, 9, 9]))
+        ]
+    );
+}
+
+#[test]
+fn a_frame_goes_into_the_log_no_earlier_than_what_it_holds() {
+    let shared = Shared::default();
+    let mut board = SocketBoard::new(shared.clone(), None);
+    board.uart_tx(50, UartRoute::new(0, 1 << 1, Some(3), Some(115_200)), b'x');
+    // the board was last told cycle 40, behind the byte
+    board.advance_to(40);
+    board.lcd_frame(1, 1, &[0, 0]);
+    assert_eq!(shared.borrow().log[1].cycle(), 50);
+    shared.borrow_mut().log.clear();
+    shared.borrow_mut().taken_at = 70;
+    board.lcd_frame(1, 1, &[1, 0]);
+    assert_eq!(shared.borrow().log[0].cycle(), 70);
+}

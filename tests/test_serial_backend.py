@@ -368,10 +368,12 @@ def test_serial_capabilities_skip_at_the_call(pytester: pytest.Pytester, local: 
                 return None
         def test_own_model(board):
             board.uart("gnss").model(Silent())
+        def test_display(board):
+            board.display
     """)
     )
     result = run_serial(pytester, "-rs")
-    result.assert_outcomes(skipped=35)
+    result.assert_outcomes(skipped=36)
     result.stdout.fnmatch_lines(
         [
             "*serial: uart.gnss takes no model source on this backend, only real*",
@@ -408,6 +410,7 @@ def test_serial_capabilities_skip_at_the_call(pytester: pytest.Pytester, local: 
             "*serial: the backend does not see the chip's deep sleeps*",
             "*serial: the backend does not see the chip's deep sleeps*",
             "*serial: uart.gnss takes no model source on this backend, only real*",
+            "*serial: board.display: a real board's panel cannot be read back*",
         ]
     )
     assert not (pytester.path / "not-written.jsonl").exists()

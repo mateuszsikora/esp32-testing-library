@@ -8,9 +8,10 @@ most `STEP_NS`, and asks the test's condition at every turn, in the test's own t
 link is held. `wait_for_event` lets it go to its deadline at once, with a `latency` that has the
 runner take a turn soon after each event, and asks its condition at those turns only: the wait
 through a deep sleep, in which nothing happens until the chip wakes. `dump_flash` has the link
-ask the runner for the flash in the turn it is held at, on the link's thread, and `write_flash`
-has it write a file into the flash, with the board's supply off; the turn goes on: the board's
-time does not move. `fail` takes an exception of the test's code that the link's thread ran while
+ask the runner for the flash in the turn it is held at, on the link's thread, `write_flash`
+has it write a file into the flash, with the board's supply off, and `read_display` has it write
+the pixels of the RGB panel's last frame to a file; the turn goes on: the board's time does not
+move. `fail` takes an exception of the test's code that the link's thread ran while
 the run went, as a broker's or the HTTP server's handler: the waiting test raises it once the run
 reaches its next turn, and the run goes on. Times here are nanoseconds on the board's clock, from
 power-on.
@@ -22,8 +23,15 @@ from typing import TypeVar
 
 from esp32tl.interfaces import NeverHappened, RunEnded
 from esp32tl.interfaces.condition import waiting
-from esp32tl.link.boardlink import RunTo
-from esp32tl.link.protocol import FlashDump, FlashDumpAck, FlashWrite, FlashWriteAck
+from esp32tl.link.boardlink import Answer, Request, RunTo
+from esp32tl.link.protocol import (
+    FlashDump,
+    FlashDumpAck,
+    FlashWrite,
+    FlashWriteAck,
+    LcdRead,
+    LcdReadAck,
+)
 from esp32tl.net.handlers import refuse_wait
 from esp32tl.units import Duration
 
@@ -56,10 +64,10 @@ class HeldClock:
         self._until: int | None = None
         # How soon after an event the test wants the next turn; None for no sooner than _until.
         self._latency: int | None = None
-        # What the test asks of the runner's flash in the turn; the runner's answer, once it has
-        # come.
-        self._asked: FlashDump | FlashWrite | None = None
-        self._answer: FlashDumpAck | FlashWriteAck | None = None
+        # What the test asks of the runner in the turn, of its flash or its panel; the runner's
+        # answer, once it has come.
+        self._asked: Request | None = None
+        self._answer: Answer | None = None
         self._stopped = False
         self._ended: str | None = None
         # Where the run ended, when the runner said so in its stats.
@@ -69,12 +77,12 @@ class HeldClock:
 
     # The link's side.
 
-    def turn(self, now: int) -> int | RunTo | FlashDump | FlashWrite | None:
+    def turn(self, now: int) -> int | RunTo | Request | None:
         """Holds the link's turn at the block point `now` until the test waits; then returns
         the latest time of the next turn, as a `RunTo` when the wait asks for a turn soon after
         each event, or `None` once the test is over or the run has ended, for the link to stop
-        the run. Returns `FlashDump` when the test asks for the flash, and `FlashWrite` when it
-        writes into it."""
+        the run. Returns `FlashDump` when the test asks for the flash, `FlashWrite` when it
+        writes into it, and `LcdRead` when it asks for the panel's pixels."""
         with self._cv:
             self._now = now
             self._turns += 1
@@ -82,15 +90,13 @@ class HeldClock:
             self._latency = None
             return self._hold_turn()
 
-    def answered(
-        self, ack: FlashDumpAck | FlashWriteAck
-    ) -> int | RunTo | FlashDump | FlashWrite | None:
+    def answered(self, ack: Answer) -> int | RunTo | Request | None:
         """The runner's answer goes to the test, and the same turn is held on: as `turn`."""
         with self._cv:
             self._answer = ack
             return self._hold_turn()
 
-    def _hold_turn(self) -> int | RunTo | FlashDump | FlashWrite | None:
+    def _hold_turn(self) -> int | RunTo | Request | None:
         self._held = True
         self._cv.notify_all()
         while (
@@ -179,7 +185,15 @@ class HeldClock:
         assert answer is None or isinstance(answer, FlashWriteAck)
         return answer
 
-    def _ask(self, request: FlashDump | FlashWrite) -> FlashDumpAck | FlashWriteAck | None:
+    def read_display(self, path: str) -> LcdReadAck | None:
+        """Has the runner write the pixels of the RGB panel's last frame it has sent to the file
+        at `path` in the turn the link is held at, and returns its answer; `None` once the run is
+        over, and nothing written. Emulated time does not move."""
+        answer = self._ask(LcdRead(path))
+        assert answer is None or isinstance(answer, LcdReadAck)
+        return answer
+
+    def _ask(self, request: Request) -> Answer | None:
         """`request` to the runner in the turn the link is held at, once it is held at one, and
         the runner's answer; `None` once the run is over."""
         # From the link's thread, which alone holds a turn, this would wait for itself.

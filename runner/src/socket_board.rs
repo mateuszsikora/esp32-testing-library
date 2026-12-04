@@ -17,6 +17,13 @@
 //! finds them as they were. A proxy answers the controller from its device at once, and records
 //! each transfer the device ends, with the bus cycle the board was last told (`advance_to`), as an
 //! `i2c_write` or `i2c_read` for the peer (protocol 5.27).
+//!
+//! On the ESP32-S3 the panel on the LCD_CAM RGB interface is the board's too (`lcd_frame`): the
+//! board's [`display::Panel`] keeps the last complete frame, and records each frame that changes
+//! it, with the bus cycle the board was last told (`advance_to`), as an `lcd_frame` for the peer
+//! (protocol 5.28). The run loop keeps the pixels of the last one it sent, for the peer's
+//! `lcd_read`.
+use crate::display;
 use crate::i2c;
 use crate::sd_card;
 use esp_periph::i2c::I2cDevice;
@@ -47,6 +54,11 @@ pub enum Recorded {
     Sd(sd_card::Faulted),
     /// A write or a read of an I2C device, once it ended (`i2c_write`, `i2c_read`).
     I2c(i2c::Transfer),
+    /// A complete frame of the RGB panel that changed its picture (`lcd_frame`).
+    Lcd {
+        cycle: VirtualCycle,
+        frame: display::Frame,
+    },
 }
 
 impl Recorded {
@@ -55,7 +67,8 @@ impl Recorded {
             Recorded::UartTx { cycle, .. }
             | Recorded::Gpio { cycle, .. }
             | Recorded::Sd(sd_card::Faulted { cycle, .. })
-            | Recorded::I2c(i2c::Transfer { cycle, .. }) => *cycle,
+            | Recorded::I2c(i2c::Transfer { cycle, .. })
+            | Recorded::Lcd { cycle, .. } => *cycle,
         }
     }
 }
@@ -75,6 +88,8 @@ pub struct Recorder {
     /// The bus cycle the run loop last took the log at: what goes into it after that is no
     /// earlier, even when the board's clock for it lies behind.
     pub taken_at: VirtualCycle,
+    /// The panel on the LCD_CAM RGB interface, whose frames the board compares.
+    pub panel: display::Panel,
     /// Levels the peer drives that the chip has not taken yet (`take_edges`).
     edges: Vec<BoardEdge>,
     /// Pins the peer released that the chip has not taken yet (`released_inputs`).
@@ -100,10 +115,25 @@ impl Recorder {
     /// the bus's time.
     pub fn i2c(&mut self, transfers: impl IntoIterator<Item = i2c::Transfer>) {
         for mut transfer in transfers {
-            let last = self.log.last().map_or(self.taken_at, Recorded::cycle);
-            transfer.cycle = transfer.cycle.max(last).max(self.taken_at);
+            transfer.cycle = self.no_earlier(transfer.cycle);
             self.log.push(Recorded::I2c(transfer));
         }
+    }
+
+    /// A complete frame of the RGB panel at `cycle`, the board's clock for it: into the log when it
+    /// changes the picture, no earlier than what the log has already, as an I2C transfer.
+    pub fn lcd_frame(&mut self, cycle: VirtualCycle, width: u32, height: u32, bytes: &[u8]) {
+        if let Some(frame) = self.panel.frame(width, height, bytes) {
+            let cycle = self.no_earlier(cycle);
+            self.log.push(Recorded::Lcd { cycle, frame });
+        }
+    }
+
+    /// `cycle`, or the last cycle the log has, or the slice boundary it was last taken at, the
+    /// latest of the three: a record from a clock that may lie behind keeps the log in order.
+    fn no_earlier(&self, cycle: VirtualCycle) -> VirtualCycle {
+        let last = self.log.last().map_or(self.taken_at, Recorded::cycle);
+        cycle.max(last).max(self.taken_at)
     }
 
     /// From now on the peer stops driving `pin` (`release`).
@@ -122,6 +152,9 @@ pub struct SocketBoard {
     /// The I2C devices, and how many of the chip's controllers match devices by their pins: the
     /// buses `i2c_devices` puts each on.
     i2c: Option<(i2c::Shared, u8)>,
+    /// The bus cycle of the last tick (`advance_to`): the time of a panel's frame, which its hook
+    /// is not told.
+    now: VirtualCycle,
 }
 
 impl SocketBoard {
@@ -130,6 +163,7 @@ impl SocketBoard {
             shared,
             card,
             i2c: None,
+            now: 0,
         }
     }
 
@@ -216,9 +250,10 @@ impl BoardModel for SocketBoard {
         }
         rx
     }
-    /// The bus's tick: the slot's clock, for the delays of fault rules, and the I2C devices', for
-    /// the times of their transfers.
+    /// The bus's tick: the slot's clock, for the delays of fault rules, the I2C devices', for the
+    /// times of their transfers, and the panel's, for those of its frames.
     fn advance_to(&mut self, cycle: VirtualCycle) {
+        self.now = cycle;
         if let Some(slot) = &self.card {
             slot.borrow_mut().advance(cycle);
         }
@@ -254,6 +289,12 @@ impl BoardModel for SocketBoard {
             }
         }
         attached
+    }
+    /// A complete frame of the LCD_CAM RGB interface, which only the ESP32-S3 gives: the panel's.
+    fn lcd_frame(&mut self, width: u32, height: u32, rgb565: &[u8]) {
+        self.shared
+            .borrow_mut()
+            .lcd_frame(self.now, width, height, rgb565);
     }
     fn uart_tx(&mut self, cycle: VirtualCycle, route: UartRoute, byte: u8) {
         self.shared

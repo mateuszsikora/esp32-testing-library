@@ -173,14 +173,15 @@ The physical 8 MB PSRAM remains represented by `psram_mb = 4`, the runner's supp
 
 One table per backend, keyed by the backend's name in `SERVICES`; in it, one inline table per
 interface kind, where the kind of `uart.gnss` is `uart`, that of `i2c.main` is `i2c`, and that of
-`console`, `sd_card`, `wifi` or `bluetooth` is the interface itself:
+`console`, `sd_card`, `wifi`, `bluetooth` or `display` is the interface itself:
 
 | Key | Type | Default |
 |---|---|---|
 | `sources` | list of `SOURCES`: `model`, `replay`, `real` | `[]` |
 | `tap` | boolean | `false` |
 
-A kind is one of `KINDS`: `console`, `uart`, `lines`, `sd_card`, `i2c`, `wifi`, `bluetooth`. A kind a
+A kind is one of `KINDS`: `console`, `uart`, `lines`, `sd_card`, `i2c`, `wifi`, `bluetooth`,
+`display`. A kind a
 backend does not list is `Capability()`: no source, no tap. The file declares `esp32sim` and
 `serial`:
 
@@ -192,6 +193,7 @@ sd_card = { sources = ["model"] }
 i2c = { sources = ["model"] }
 wifi = { sources = ["model"] }
 bluetooth = { sources = ["model"], tap = true }
+display = { sources = ["model"] }
 
 [serial]
 console = { tap = true }
@@ -211,7 +213,10 @@ The `model` on `wifi` is esp32sim's access point (`--wifi`) with the harness's n
 ([bluetooth-peer-technical.md](bluetooth-peer-technical.md)); the `bt` fixture asks for it, and
 `serial` lists no `bluetooth`, so there it skips. Its tap is the HCI between the firmware's host
 and that controller, which `bt.tap(path)` asks for and writes as btsnoop
-([run-report-technical.md](run-report-technical.md#the-hci-tap)).
+([run-report-technical.md](run-report-technical.md#the-hci-tap)). The `model` on `display` is the
+panel the runner's board stands for, which keeps the frames of the ESP32-S3's LCD_CAM RGB interface
+([runner-technical.md](runner-technical.md#the-rgb-panel)); `board.display` asks for it, the esp32sim
+backend's `CHIP_GAPS` skips it on every other chip, and `serial` lists no `display`.
 
 `serial` is in `SERVICES` with services `esp,idf`; tests select it explicitly with
 `--esp32tl-backend serial`. Both backends are counted by `check`.
@@ -248,7 +253,7 @@ here.
 | `boards.load(path)` | function | The profile in any file, checked against [Schema](#schema) |
 | `boards.names()` | function | The shipped profiles' names, sorted |
 | `boards.DEFAULT_PROFILE` | `str` | `"esp32-devkitc"` |
-| `BoardProfile` | frozen dataclass | `name`, `chip`, `flash_mb: int \| None`, `psram_mb: int \| None`, `uart: Mapping[str, UartRoute]`, `lines: Mapping[str, Mapping[str, LineRoute]]`, `sd_card: SdCardRoute \| None = None`, `console`, `i2c: Mapping[str, I2cRoute]` (empty by default); property `interfaces`: `["console", "uart.<role>", ..., "lines.<role>", ..., "sd_card", "i2c.<bus>", ..., "wifi", "bluetooth"]`, in file order, `sd_card` only with a slot, `wifi` and `bluetooth` always: every chip of `CHIPS` has them. Not hashable: its mappings are not |
+| `BoardProfile` | frozen dataclass | `name`, `chip`, `flash_mb: int \| None`, `psram_mb: int \| None`, `uart: Mapping[str, UartRoute]`, `lines: Mapping[str, Mapping[str, LineRoute]]`, `sd_card: SdCardRoute \| None = None`, `console`, `i2c: Mapping[str, I2cRoute]` (empty by default); property `interfaces`: `["console", "uart.<role>", ..., "lines.<role>", ..., "sd_card", "i2c.<bus>", ..., "wifi", "bluetooth", "display"]`, in file order, `sd_card` only with a slot, `wifi` and `bluetooth` always: every chip of `CHIPS` has them; `display` always, the panel on the chip's RGB interface, which a backend gives or skips. Not hashable: its mappings are not |
 | `UartRoute` | frozen dataclass | `port`, `tx`, `rx`, `baud` |
 | `SdCardRoute` | frozen dataclass | `sclk`, `mosi`, `miso`, `cs` |
 | `I2cRoute` | frozen dataclass | `sda`, `scl` |
@@ -312,7 +317,7 @@ The esp32sim backend refuses a loaded profile whose `flash_mb` the runner does n
 
 Declaration errors, `CapabilityError` from `capabilities.load`, are `<file>: <backend>[.<kind>]:
 is not a table`, `...: unknown key <key>`, `...: no such kind of interface; the kinds are console,
-uart, lines, sd_card, i2c, wifi, bluetooth`, `....sources: is not a list of names`, `....sources: 'modle' is not one of model,
+uart, lines, sd_card, i2c, wifi, bluetooth, display`, `....sources: is not a list of names`, `....sources: 'modle' is not one of model,
 replay, real` and `....tap: is not true or false`. The request errors of `check` and the skip reasons of `refusal`
 are listed in [board-profiles-user.md](board-profiles-user.md#when-no-backend-can-give-it) and
 [above it](board-profiles-user.md#when-a-backend-cannot-give-it).

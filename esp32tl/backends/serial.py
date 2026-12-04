@@ -39,6 +39,7 @@ from esp32tl.interfaces.bluetooth import Bluetooth
 from esp32tl.interfaces.board import Board, Boot, ResetKind, Sleep, warm_reset
 from esp32tl.interfaces.condition import waiting
 from esp32tl.interfaces.console import ConsoleLines
+from esp32tl.interfaces.display import Display
 from esp32tl.interfaces.gnss import Gnss
 from esp32tl.interfaces.i2c import I2cBus
 from esp32tl.interfaces.lines import Lines
@@ -578,6 +579,12 @@ class Serial(Board):
         capability declaration gives it no source, so the test skips."""
         self._asked(Request("bluetooth", source="model"))
         raise BackendError("serial: the chip's Bluetooth has no interface on this backend")
+
+    def _get_display(self) -> Display:
+        """A real board's panel cannot be read back: the test skips. Not through `_asked`, which
+        refuses a request once the board is on, while `board.display` may come after power-on; the
+        capability declaration lists no `display` for this backend all the same."""
+        self._skip("serial: board.display: a real board's panel cannot be read back")
 
     def write_console(self, data: bytes) -> None:
         self._on()

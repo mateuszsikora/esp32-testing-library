@@ -1,0 +1,10 @@
+# The rgb_panel_psram image sets it, with the S3 devkit's octal PSRAM on
+# (firmware/rgb_panel_psram/sdkconfig.defaults).
+menu "rgb_panel"
+
+config RGB_PANEL_FB_IN_PSRAM
+    bool "Frame buffers in PSRAM"
+    depends on SPIRAM
+    default n
+
+endmenu

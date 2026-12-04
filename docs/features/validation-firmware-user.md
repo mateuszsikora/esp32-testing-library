@@ -94,6 +94,8 @@ profile:
 | `console_repl_usb` | the three, `esp32p4`, `esp32s31` | Not built for the classic ESP32, which has no USB-Serial/JTAG controller: `firmware/console_repl_usb`, `console_repl` with its console on the chip's USB-Serial/JTAG controller ([below](#console_repl_usb)) |
 | `hello_world`, `console_repl`, `gpio_echo`, `nvs_reader` | `esp32p4`, `esp32s31` | As for the three; the P4's are built for chip revision v3.0 and later, ESP-IDF's default |
 | `reset_reasons` | the three, `esp32p4`, `esp32s31` | Nothing; the deep sleep of its fourth boot does not wake on any of the five, which esp32sim does not model there, so `tests/test_chips.py` runs it to the sleep ([below](#reset_reasons)) |
+| `rgb_panel` | `esp32s3` | `firmware/rgb_panel`: a 160 x 120 RGB panel on the LCD_CAM with ESP-IDF's `esp_lcd` RGB driver, which shows four coloured quadrants and fills the screen with a colour on a console command. Only for the S3, the one chip whose RGB frames esp32sim gives the board ([below](#rgb_panel)) |
+| `rgb_panel_psram` | `esp32s3` | `rgb_panel` with `firmware/rgb_panel_psram/sdkconfig.defaults`: the S3 devkit's octal PSRAM on and the frame buffers in it ([below](#rgb_panel)) |
 | `i2c_devices` | the three | Its default bus, the `[i2c.main]` of the chip's devkit profile: SDA GPIO 8 and SCL GPIO 9 on the S3, 1 and 3 on the C3, 2 and 3 on the C6. Not for the P4 and the S31, which match no I2C device by its pins in esp32sim ([below](#i2c_devices)) |
 | `hello_world_rev1` | `esp32p4` | ESP-IDF's `hello_world` with `firmware/hello_world_rev1/sdkconfig.defaults`: `CONFIG_ESP32P4_SELECTS_REV_LESS_V3=y` and `CONFIG_ESP32P4_REV_MIN_100=y`, for P4 revisions below v3.0 (v0.x, v1.x), which the runner runs on esp32sim's rev < 3 model |
 
@@ -383,6 +385,40 @@ command register and its acknowledgement. A read that fails in the loop prints
 aborts the firmware through `ESP_ERROR_CHECK`, with ESP-IDF's `ESP_ERROR_CHECK failed` line and a
 reset. `tests/test_i2c_firmware.py` runs it on the classic ESP32, the
 S3, the C3 and the C6.
+
+## `rgb_panel`
+
+`rgb_panel` checks the frames a test reads from an RGB panel
+([pytest plugin](pytest-plugin-user.md#the-display)) against ESP-IDF's own `esp_lcd` RGB driver,
+on the ESP32-S3 only. Build it with `firmware/build.sh --chips rgb_panel@esp32s3`, and with its
+frame buffers in PSRAM, as a panel larger than internal RAM has them, with
+`firmware/build.sh --chips rgb_panel_psram@esp32s3`; `make firmware` and `make test` include both.
+Its panel is 160 x 120 pixels, RGB565 on a 16-bit bus at a 2 MHz pixel clock, refreshed about 85
+times a second from one of two frame buffers, in internal RAM or in PSRAM, on GPIOs none of the
+devkit profile's routes use. Before the panel starts it fills the first frame buffer
+with four quadrants, red (`f800`) at the top left, green (`07e0`) at the top right, blue (`001f`) at
+the bottom left and white (`ffff`) at the bottom right, so the panel's first frame shows them, and
+prints:
+
+```text
+rgb_panel: 160x120 quadrants
+```
+
+`rgb_panel_psram` prints `rgb_panel: 160x120 quadrants, frame buffers in PSRAM`. Then it starts a console REPL with the prompt `rgb_panel>` and one command, `fill RGB565`, four hex
+digits: it fills the frame buffer the panel does not show with that colour and has the driver switch
+to it at the end of the frame under way, so that no frame shows half of each. It waits for two
+VSYNCs, by which the panel shows the new buffer and the old one is free for the next `fill`, so
+`fill` after `fill` never writes a buffer the panel still shows, and prints
+
+```text
+rgb_panel: fill 001f: ESP_OK
+```
+
+with `esp_err_to_name` of what the driver returned, or `ESP_ERR_TIMEOUT` when a VSYNC did not come
+within 100 ms; a command without one argument, or with one that
+is empty, not hexadecimal or over `ffff`, prints `rgb_panel: fill takes an RGB565 colour, four hex
+digits`. A test writes the command once the
+prompt is there: the REPL reads the console from then on. `tests/test_rgb_panel.py` runs it.
 
 ## `deep_sleep`
 
