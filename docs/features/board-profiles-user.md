@@ -69,9 +69,11 @@ A devkit has no part of its own on a bus: the shipped devkits' `i2c.main`, on th
 the S3, the C3 and the C6, is the bus `firmware/i2c_devices` talks on, as their other routes are
 the validation images' pins; a project's board has its parts' bus, on its own pins, in a
 [project-local profile](#a-project-local-profile). The devices are on the board's supply too
-([below](#the-profiles-esp32tl-ships)). The ESP32-P4's and the ESP32-S31's profiles have no bus:
-esp32sim matches no I2C device by its pins on these chips, so a device there skips its test
-([esp32sim backend](esp32sim-backend-user.md#the-esp32-p4-and-the-esp32-s31)).
+([below](#the-profiles-esp32tl-ships)). The shipped ESP32-P4 and ESP32-S31 profiles have no bus,
+so `board.i2c("main")` raises `BackendError` there, `the board profile esp32-p4-function-ev-board has
+no i2c.main; its interfaces are ...`: esp32sim matches no I2C device by its pins on these chips. A
+project-local profile of either chip may name a bus, and a device declared on it skips the test with
+that reason ([esp32sim backend](esp32sim-backend-user.md#the-esp32-p4-and-the-esp32-s31)).
 
 `esp32-devkitc` is a generic ESP32 module on a devkit, and carries every validation firmware: its
 GNSS route is chosen for this repository's own firmware. GPIO 16 and 17 are left free because on

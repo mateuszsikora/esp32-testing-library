@@ -1000,20 +1000,28 @@ since the runner takes the devices on its command line (`runner_args`, which `ru
 appends). Each `I2cDevice` keeps its declared bytes and the run's bytes as `bytearray`s of its size,
 under the bus's lock, which `writes` and `reads` take too.
 
-`set` before power-on changes both; after it, the run's bytes at once and queues an `I2cSet` stamped
-`now()`, which `inputs(now)` sends in the next turn at the later of the stamp and the turn's `now`,
-and the call is a step of the `RunLog`. `i2c_write` and `i2c_read` reach `i2c_transfer` on the link's
-thread, through `BoardLink._receive`, which picks the interface by the message's `sda` and `scl`, and
-fails the link when no interface is that bus. `i2c_transfer` fails the link on an address with no
-device, and on a `register` that is `None` for a device with a pointer or a number for one without;
-it appends an `I2cWrite` or `I2cRead`, and a write goes into the run's bytes, wrapping at the end,
-unless its `t` lies between a `power_off(t)` and the `power_on(t)` after it: the runner had it
-before the devices lost their bytes, at the slice boundary that switched the supply off, which the
-backend's `power_off` restored at the turn's instant; it also drops the sets not sent yet, since the
-link sends the `power` ahead of them, and `set` raises `BoardOff` until `power_on(t)`. A `set` and a
-firmware write that ends between the turn's block point and that boundary, less than a CPU cycle
-later (protocol 6.1), or on the S3, the C3 and the C6 one under way across the boundary, are in the
-runner's bytes in another order than in `contents`; nothing else reorders them.
+`set` before power-on changes both; after it, it queues an `I2cSet` stamped `now()`, in `_pending`
+and in `_unacknowledged`, and the call is a step of the `RunLog`. `inputs(now)` sends the pending
+sets in the next turn at the later of each stamp and the turn's `now`, and keeps them in `_sent`.
+The run's bytes are the runner's, in its order: `i2c_write` and `i2c_read` reach `i2c_transfer`, and
+`i2c_set_ack` `i2c_set_acked`, on the link's thread, through `BoardLink._receive`, which picks the
+interface by the message's `sda` and `scl`, and fails the link when no interface is that bus.
+`i2c_transfer` fails the link on an address with no device, and on a `register` that is `None` for a
+device with a pointer or a number for one without; it appends an `I2cWrite` or `I2cRead`, and a
+write goes into the run's bytes, wrapping at the end. `i2c_set_acked` takes the next set of `_sent`,
+fails the link when there is none or it is for another address, removes it from `_unacknowledged`
+and, with `applied`, puts it into the run's bytes. `contents` reads the run's bytes with
+`_unacknowledged` on top, in order, so a `set` shows at once and takes its place among the
+firmware's writes when the runner says where it went in.
+
+`power_off(t)` restores the run's bytes, drops `_pending` and `_unacknowledged`, since the link
+sends the `power` ahead of the sets and the runner drops what waits then, and makes `set` raise
+`BoardOff` until `power_on(t)`. From then on the runner's writes and applied sets do not go into
+the run's bytes: the runner had them before it restored the devices, at the slice boundary that
+switched the supply off. `chip_reset(t, cause)`, which the backend calls with every `reset` of the
+link, ends that at the first power-on reset (cause 1) at or after the last `power_on(t)`: the runner
+sends it before anything of the boot it starts, so the stream's order, not a time, says which
+reports the devices lost, also when `power_off` and `power_on` come at one instant.
 `BoardLink._check_input` refuses an `i2c_set` from an interface that is not that bus.
 
 `tests/test_i2c_devices.py` covers this without the emulator; `tests/test_i2c_firmware.py` runs

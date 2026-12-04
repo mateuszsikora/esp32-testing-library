@@ -6100,16 +6100,22 @@ is.
 - **A write of the register pointer alone is no write.** A read of a register begins with one, so
   `writes` would hold one for every read and `next_write` would match it; the read records where it
   started instead.
-- **`contents` is the harness's copy**, made from the declared bytes, the test's sets and the
-  firmware's writes in the order the link brings them, and restored at `board.power_off()`, so a
-  test reads the device without a turn of the socket. The runner applies a `set` at the first slice
-  boundary at or after the test's instant, under one CPU cycle later (protocol 6.1), and on the S3,
-  the C3 and the C6 that boundary can fall inside a transaction, whose controller clocks a byte per
-  tick: a firmware write that is under way, or ends, in that gap has its earlier bytes in the
-  runner's cells before the set and the whole write in the copy after it. No test has met it, and a
-  read of the device in the runner would cost a request and an answer in the turn, as `flash_dump`
-  does. Holding the set until no transfer is under way was not taken: the copy would then have the
-  set before a write the runner put after it, the same mismatch the other way.
+- **`contents` is the harness's copy, kept in the runner's order**, so a test reads the device
+  without a turn of the socket. The runner puts a `set` in at the first slice boundary at or after
+  the test's instant at which the device has no transfer under way, and says where
+  (`i2c_set_ack`, protocol 5.27): the copy applies the firmware's writes and the acknowledged sets
+  in the order of the messages, which is the runner's, and shows the sets not acknowledged yet on
+  top. A copy that applied a set at the test's instant put a write the runner had before the set,
+  ended in the gap between the turn's block point and the boundary or under way across it on the
+  S3, the C3 and the C6, after it instead. **Rejected:** a read of the device in the runner, which
+  would cost a request and an answer in the turn, as `flash_dump` does; and applying a set inside
+  a transaction on the S3, the C3 and the C6, which a firmware reading a multi-byte value would see
+  half old and half new where the copy cannot tell which bytes.
+- **What the devices lost with the supply follows the stream, not the clock.** The runner restores
+  the devices at the slice boundary that switches the supply off, after what the firmware ended
+  before it, and sends the `reset` of the power-on before anything of the boot after it, so the copy
+  drops the writes and applied sets from `board.power_off()` to that `reset`. An interval of times
+  would be empty for a power cycle at one instant and keep a write the device lost.
 - **A set with the supply off is refused, and one the switch overtakes is dropped.** The part has
   no power then. The link sends `power` ahead of the interfaces' inputs, so a set made in the turn
   that switches the supply off would reach the runner after the switch, into a device without

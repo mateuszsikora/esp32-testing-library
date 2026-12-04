@@ -34,9 +34,9 @@
 //! time comes, at a slice boundary, between two of the chip's SPI transactions; the runner says
 //! what the slot holds then (`sd_card_ack`).
 //!
-//! With `--i2c-device` the peer's `i2c_set` changes a device's bytes when it comes due, at a slice
-//! boundary: between two of the chip's I2C transactions on the classic ESP32, possibly between two
-//! bytes of one on the chips whose controller clocks bytes on ticks; what the guest wrote to the devices
+//! With `--i2c-device` the peer's `i2c_set` changes a device's bytes at the first slice boundary at
+//! or after its time at which the device has no transfer under way, and the runner says when
+//! (`i2c_set_ack`); one that comes due with the supply off is dropped. What the guest wrote to the devices
 //! and read from them comes back through the board's log (`i2c_write`, `i2c_read`). The devices
 //! hold their declared bytes again when the supply goes off.
 //!
@@ -456,6 +456,14 @@ enum Item {
         since: u64,
         wakes: Vec<protocol::Wake>,
     },
+    /// The peer's `i2c_set` for that device went into its cells at `cycle`, or was dropped.
+    I2cSetAck {
+        cycle: u64,
+        sda: u8,
+        scl: u8,
+        address: u8,
+        applied: bool,
+    },
 }
 
 impl Item {
@@ -470,7 +478,8 @@ impl Item {
             | Item::StreamConsole { cycle, .. }
             | Item::SdCard { cycle, .. }
             | Item::Uptime { cycle, .. }
-            | Item::Sleep { cycle, .. } => *cycle,
+            | Item::Sleep { cycle, .. }
+            | Item::I2cSetAck { cycle, .. } => *cycle,
         }
     }
 }
@@ -529,13 +538,16 @@ enum Input {
     SdFault(sd_card::Fault),
     SdClear(Option<Vec<u64>>),
     SdCard(Option<String>),
-    I2cSet {
-        sda: u8,
-        scl: u8,
-        address: u8,
-        register: usize,
-        data: Vec<u8>,
-    },
+    I2cSet(HeldSet),
+}
+
+/// The peer's `i2c_set`, due, waiting for its device's transfer under way to end.
+struct HeldSet {
+    sda: u8,
+    scl: u8,
+    address: u8,
+    register: usize,
+    data: Vec<u8>,
 }
 
 struct Paced {
@@ -595,6 +607,8 @@ pub struct Session<'a, G: Guest, L: Link> {
     sleep: SleepWatch,
     /// Every `sd_fault` id the peer has given, queued rules' included: an id is used once.
     sd_ids: BTreeSet<u64>,
+    /// The peer's `i2c_set`s that came due while their device had a transfer under way, in order.
+    held_sets: Vec<HeldSet>,
     /// Under `--realtime`, once pacing has started: this wall instant is this emulated time, in
     /// nanoseconds.
     anchor: Option<(Instant, u64)>,
@@ -632,6 +646,7 @@ impl<'a, G: Guest, L: Link> Session<'a, G, L> {
             uptime: UptimeWatch::new(0),
             sleep: SleepWatch::new(0),
             sd_ids: BTreeSet::new(),
+            held_sets: Vec::new(),
             anchor: None,
             resyncs: 0,
             stats: Stats {
@@ -1054,6 +1069,10 @@ impl<'a, G: Guest, L: Link> Session<'a, G, L> {
                 device.power_off();
             }
         }
+        // a set that waited for a transfer the power cut short never reaches the device
+        for held in std::mem::take(&mut self.held_sets) {
+            self.acknowledge(cycle, &held, false);
+        }
         if self.opts.wifi.is_some() {
             self.leaving = false;
             self.guest.wifi_forget();
@@ -1326,6 +1345,17 @@ impl<'a, G: Guest, L: Link> Session<'a, G, L> {
                 Item::Board(Recorded::I2c(transfer)) => {
                     self.close_open()?;
                     self.send(&protocol::i2c_transfer(t, &transfer))?;
+                }
+                // not an event: nothing answers it
+                Item::I2cSetAck {
+                    sda,
+                    scl,
+                    address,
+                    applied,
+                    ..
+                } => {
+                    self.close_open()?;
+                    self.send(&protocol::i2c_set_ack(t, sda, scl, address, applied))?;
                 }
                 Item::SdCard { image, error, .. } => {
                     // not an event: nothing answers it
@@ -1643,13 +1673,13 @@ impl<'a, G: Guest, L: Link> Session<'a, G, L> {
                     }
                     inputs.push((
                         t,
-                        Input::I2cSet {
+                        Input::I2cSet(HeldSet {
                             sda,
                             scl,
                             address,
                             register,
                             data,
-                        },
+                        }),
                     ));
                 }
                 Incoming::FlashDump => {
@@ -1757,6 +1787,7 @@ impl<'a, G: Guest, L: Link> Session<'a, G, L> {
     /// Returns whether the chip reset or lost its power. EN pulsed while the supply is off, and
     /// a `power` that leaves the supply as it was, change nothing.
     fn apply_inputs(&mut self, now: u64) -> Result<bool, End> {
+        self.apply_held_sets(now);
         let mut gpio = false;
         let mut reset = false;
         while let Some(entry) = self.inputs.first_entry() {
@@ -1856,20 +1887,12 @@ impl<'a, G: Guest, L: Link> Session<'a, G, L> {
                     }
                 }
                 Input::SdCard(image) => self.change_card(now, image),
-                // at the slice boundary: a transaction under way on the S3, C3 or C6 has its bytes
-                // from here on (take_turn checked the device and the range)
-                Input::I2cSet {
-                    sda,
-                    scl,
-                    address,
-                    register,
-                    data,
-                } => {
-                    if let Some(devices) = &self.opts.i2c
-                        && let Some(device) = devices.borrow_mut().find(sda, scl, address)
-                    {
-                        let _ = device.set(register, &data);
-                    }
+                // with the supply off the device has no power to take it; otherwise once its
+                // transfer under way has ended (take_turn checked the device and the range)
+                Input::I2cSet(held) if self.off => self.acknowledge(now, &held, false),
+                Input::I2cSet(held) => {
+                    self.held_sets.push(held);
+                    self.apply_held_sets(now);
                 }
             }
         }
@@ -1877,6 +1900,42 @@ impl<'a, G: Guest, L: Link> Session<'a, G, L> {
             self.guest.take_gpio_inputs();
         }
         Ok(reset)
+    }
+
+    /// Puts the held `i2c_set`s whose device has no transfer under way into its cells at `now`, in
+    /// order: one behind an earlier set for the same device waits with it.
+    fn apply_held_sets(&mut self, now: u64) {
+        let Some(devices) = self.opts.i2c.clone() else {
+            return;
+        };
+        let mut waiting: Vec<(u8, u8, u8)> = Vec::new();
+        for held in std::mem::take(&mut self.held_sets) {
+            let key = (held.sda, held.scl, held.address);
+            let mut devices = devices.borrow_mut();
+            let device = devices.find(held.sda, held.scl, held.address);
+            match device {
+                Some(device) if !device.busy() && !waiting.contains(&key) => {
+                    let _ = device.set(held.register, &held.data);
+                    drop(devices);
+                    self.acknowledge(now, &held, true);
+                }
+                _ => {
+                    waiting.push(key);
+                    self.held_sets.push(held);
+                }
+            }
+        }
+    }
+
+    /// `i2c_set_ack` for `held`, in the order of the bus's time.
+    fn acknowledge(&mut self, cycle: u64, held: &HeldSet, applied: bool) {
+        self.pending.push_back(Item::I2cSetAck {
+            cycle,
+            sda: held.sda,
+            scl: held.scl,
+            address: held.address,
+            applied,
+        });
     }
 
     /// Takes the card out of the slot, or puts one holding `image` in, at `now`; what the slot

@@ -1213,6 +1213,8 @@ class Esp32Sim(Board):
         reason = boot.reason if idf is None else f"{boot.reason}, {idf}"
         self.log.chip(message.t, f"boot {boot.number}: {reason} (reset cause {boot.cause})")
         self._bluetooth.chip_reset(message.t)
+        for bus in self._i2c.values():
+            bus.chip_reset(message.t, message.cause)
         # The chip's TCP and address go with it: the test's connections to it are lost.
         for _, network in self._networks():
             network.device_reset(message.t, "the device reset")

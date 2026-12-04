@@ -25,7 +25,7 @@ HCI with `--bt`, #245 `uptime`, where each boot's `esp_timer` counts zero on the
 (5.24), #261 the `hint` of `reset`, the register ESP-IDF's `esp_reset_reason()` reads at the next
 boot (5.5), and #278 `flash_write` and `flash_write_ack`, a write of the flash in a turn with the
 board's supply off (5.25), and #308 `sleep`, when each boot went into deep sleep and what it armed
-to wake it (5.26). #378 adds `i2c_set`, `i2c_write` and `i2c_read`, the register devices of
+to wake it (5.26). #378 adds `i2c_set`, `i2c_set_ack`, `i2c_write` and `i2c_read`, the register devices of
 `--i2c-device` on the chip's I2C buses (5.27). `console_rx` and `stats.console_rx_lost` are the console on the chip's
 USB-Serial/JTAG controller, with `--console-port usb`, and since #233 on UART0 of the ESP32-P4 and
 the ESP32-S31, whose UARTs have no pins in esp32sim (5.23).
@@ -188,6 +188,7 @@ seen exactly the events up to the block point, however the emulator schedules it
 | harness → runner | `sd_fault` *ext* | `t`, `id`, `op`, `action`, `delay`, `count`, `blocks` | #107 |
 | harness → runner | `sd_clear` *ext* | `t`, `ids` | #107 |
 | harness → runner | `i2c_set` *ext* | `t`, `sda`, `scl`, `address`, `register`, `data` | #378 |
+| runner → harness | `i2c_set_ack` *ext* | `t`, `sda`, `scl`, `address`, `applied` | #378 |
 | harness → runner | `flash_dump` *ext* | none | #131 |
 | harness → runner | `flash_write` *ext* | `offset`, `path` | #278 |
 | harness → runner | `wait` | `ack`, `quiet_until`, `latency` | M1 |
@@ -227,7 +228,7 @@ to a peer that asked, and a runner built before them answers `flash_write` with 
 it refuses it as `no message type 'uptime' from the runner`; the harness and the runner come from
 one checkout.
 
-`i2c_set`, `i2c_write` and `i2c_read` (5.27) leave the version at 2: the runner sends the two only
+`i2c_set`, `i2c_set_ack`, `i2c_write` and `i2c_read` (5.27) leave the version at 2: the runner sends the three only
 for the devices of `--i2c-device`, which only a harness that declared them gives it, and without
 the flag `i2c_set` is a protocol error, `i2c_set without --i2c-device`.
 
@@ -254,7 +255,7 @@ it ignores (section 2). The console's output keeps its message, `console` (5.7)
 **Events** are the runner messages that carry `seq`: `uart_tx`, `uart_cfg`, `gpio_out`, `reset`,
 `eth_tx`, `hci_tx` and `wifi_link`. They are what a peer may answer, so they set the block point (rule 1). `seq`
 is one counter over all seven, starting at 1 and growing by 1. `sync`, `console`, `warn`,
-`sd_card_ack`, `sd_op`, `i2c_write`, `i2c_read`, `flash_dump_ack`, `flash_write_ack`, `uptime`,
+`sd_card_ack`, `sd_op`, `i2c_set_ack`, `i2c_write`, `i2c_read`, `flash_dump_ack`, `flash_write_ack`, `uptime`,
 `sleep` and `stats` carry no `seq` and ask for nothing.
 
 ### 5.1 `hello`
@@ -1388,10 +1389,11 @@ only and are not sent. esp32sim wakes the chip on the timer and on EXT0 only (`t
 `ext0_wake`); a sleep armed for EXT1, touch or the ULP is sent with what it armed and never wakes on
 it. The other chips send no `sleep`: esp32sim models deep sleep on the classic chip only.
 
-### 5.27 `i2c_set`, `i2c_write` and `i2c_read` *ext* (#378)
+### 5.27 `i2c_set`, `i2c_set_ack`, `i2c_write` and `i2c_read` *ext* (#378)
 
 ```json
 {"type": "i2c_set", "t": 1500000000, "sda": 21, "scl": 22, "address": 104, "register": 0, "data": "Bw=="}
+{"type": "i2c_set_ack", "t": 1500000000, "sda": 21, "scl": 22, "address": 104, "applied": true}
 {"type": "i2c_write", "t": 362511250, "sda": 21, "scl": 22, "address": 32, "register": null, "data": "Wg=="}
 {"type": "i2c_read", "t": 362874166, "sda": 21, "scl": 22, "address": 80, "register": 256, "data": "AQIDBA=="}
 ```
@@ -1417,15 +1419,26 @@ answers there, and the runner refuses `--i2c-device` (exit 2).
 `i2c_set`, from the peer: from `t` the device at `address` on the bus of `sda` and `scl` holds
 `data`, 1 to 65,536 bytes, from `register` on, 0 to 65,535. It goes into the input queue
 (section 8) like any input, and the runner applies it at the first slice boundary at or after `t`
-(6.1). On the classic ESP32 that is between two of the guest's transactions: esp32sim's controller
-carries out a whole command list in the register write that starts it (`esp-periph/src/i2c.rs:209`).
-On the S3, the C3 and the C6 the controller clocks a byte at a time on scheduled ticks, so the
-boundary can fall between two bytes of one transaction, and the bytes after it come from the new
-cells, as from a part whose register changes while it is read. The runner refuses, as a protocol
+(6.1) at which the device has no transfer under way, so that a transfer of the guest's sees the
+bytes whole or not at all. On the classic ESP32 that is the boundary itself, since esp32sim's
+controller carries out a whole command list in the register write that starts it
+(`esp-periph/src/i2c.rs:209`); on the S3, the C3 and the C6 the controller clocks a byte at a time on
+scheduled ticks, and a set that comes due inside a transaction waits for its STOP, or for the next
+START on the bus. Sets for one device go in in the order they came due. One that comes due while
+the board's supply is off, or that still waits when the supply goes off, is dropped: the device has
+no power. The runner refuses, as a protocol
 error (section 9): `i2c_set` without `--i2c-device`; one for an address and bus with no device,
 `i2c_set: no device at 0x21 on SDA GPIO 21, SCL GPIO 22`; bytes that run past the device's end,
 `i2c_set: register 255 and 2 bytes run past the device's 256 bytes`; an address over 7 bits, a
 `register` over 65,535 and `data` of no byte. The example sets register 0 of the device at 0x68.
+
+`i2c_set_ack`, from the runner, answers each `i2c_set` once, in the order they came due: `t` is the
+slice boundary its bytes went into the device at, with `applied` `true`, or the one it was dropped
+at, with `applied` `false`. It is not an event: nothing answers it, it carries no `seq` and sets no
+block point, and it reaches the peer in `t` order with the other messages, after every `i2c_write`
+of the device that ended before the bytes went in. A peer that keeps a copy of the devices' bytes,
+as `BoardLink`'s bus does, gets the runner's order from it: the firmware's writes and the sets in the
+order of the messages.
 
 `i2c_write` and `i2c_read`, from the runner: a write of the guest's to a device, or a read, once the
 transfer has ended: at its STOP, at the next START on the bus, which a repeated START is, or when
@@ -1448,10 +1461,10 @@ first, then forgotten. A `chip_reset` (5.18) and a reset of the guest's own end 
 way, which goes out before the `reset`, and leave the bytes and the pointer: the part keeps its
 power.
 
-`BoardLink` hands each `i2c_write` and `i2c_read` to the interface that is that bus
-(`Interface.i2c_bus`), which fails the link on an address the test declared no device at and on a
-`register` that is not what the device's pointer gives; only that interface may send `i2c_set` for
-its pins.
+`BoardLink` hands each `i2c_write`, `i2c_read` and `i2c_set_ack` to the interface that is that bus
+(`Interface.i2c_bus`), which fails the link on an address the test declared no device at, on a
+`register` that is not what the device's pointer gives, and on an acknowledgement for another device
+than its next set sent; only that interface may send `i2c_set` for its pins.
 
 ## 6. Rules
 
@@ -1548,7 +1561,7 @@ runs at about 30 wall seconds per emulated second on an M2 Pro, against 0.3 with
 - applies the queued inputs now due: received bytes onto their lines, GPIO levels and releases
   through the board (5.11), Ethernet frames to the station's link and the access point's switches
   (5.15, 5.16), the SD card's rules to the card (5.20), the I2C devices' new bytes to the devices
-  (5.27), H4 packets to the queue the guest's host reads at its next VHCI poll (5.22);
+  that have no transfer under way, the others' held until they have none (5.27), H4 packets to the queue the guest's host reads at its next VHCI poll (5.22);
 - with `--bt`, takes the H4 packets the guest's host sent in the slice, each with its cycle
   (`hci_tx`);
 - with `--wifi`, takes the station's Ethernet frames from the relay (`eth_tx`), asks an access

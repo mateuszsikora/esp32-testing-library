@@ -15,6 +15,7 @@ from esp32tl.link.boardlink import BoardLink, LinkError
 from esp32tl.link.protocol import (
     I2cReadOp,
     I2cSet,
+    I2cSetAck,
     I2cWriteOp,
     RunnerHello,
     Stop,
@@ -106,6 +107,7 @@ def test_a_device_is_declared_with_its_contents_and_goes_to_the_runner(
         ({"address": 0x78}, ValueError, "address 0x78 is not a 7-bit address"),
         ({"address": True}, TypeError, "address is True, not a number"),
         ({"address": 0x20, "pointer": 3}, ValueError, "pointer is 3, not 0, 1 or 2 bytes"),
+        ({"address": 0x20, "pointer": 1.0}, ValueError, "pointer is 1.0, not 0, 1 or 2 bytes"),
         (
             {"address": 0x20, "contents": bytes(257)},
             ValueError,
@@ -238,9 +240,34 @@ def test_a_power_cycle_restores_the_declared_bytes(bus: I2cBus, board: Board) ->
     link.receive(write(2 * MS + 10, 0x20, 0, b"\x07"))
     assert device.contents(0) == b"\x01"
     bus.power_on(4 * MS)
+    # what the runner reports after its power-on reset is the device's again
+    bus.chip_reset(4 * MS, 1)
     link.receive(write(5 * MS, 0x20, 0, b"\x08"))
     assert device.contents(0) == b"\x08"
     assert len(device.writes) == 3
+
+
+def test_a_power_cycle_in_one_instant_loses_the_write_before_it_too(
+    bus: I2cBus, board: Board
+) -> None:
+    device = bus.device(0x20, contents=b"\x01")
+    board.started = True
+    link = started(bus)
+    link.receive(Sync(0))
+    board.now = 2 * MS
+    bus.power_off(2 * MS)
+    bus.power_on(2 * MS)
+    link.receive(Sync(2 * MS))
+    # ended in the instant of the switch, before the runner restored the device
+    link.receive(write(2 * MS + 10, 0x20, 0, b"\x07"))
+    assert device.contents(0) == b"\x01"
+    # a reset that is not the power-on's ends nothing
+    bus.chip_reset(2 * MS + 20, 12)
+    link.receive(write(2 * MS + 30, 0x20, 0, b"\x06"))
+    assert device.contents(0) == b"\x01"
+    bus.chip_reset(2 * MS + 40, 1)
+    link.receive(write(5 * MS, 0x20, 0, b"\x08"))
+    assert device.contents(0) == b"\x08"
 
 
 def test_a_transfer_the_test_did_not_declare_fails_the_link(bus: I2cBus, board: Board) -> None:
@@ -302,3 +329,64 @@ def test_a_set_the_supply_switch_overtakes_is_dropped_and_none_is_taken_while_it
     bus.power_on(3 * MS)
     device.set(0, b"\x09")
     assert device.contents(0) == b"\x09"
+
+
+def ack(t: int, address: int, applied: bool = True) -> I2cSetAck:
+    return I2cSetAck(t, 21, 22, address, applied)
+
+
+def test_a_set_is_shown_at_once_and_takes_the_runners_order_at_its_acknowledgement(
+    bus: I2cBus, board: Board
+) -> None:
+    device = bus.device(0x20)
+    board.started = True
+    link = started(bus)
+    link.receive(Sync(0))
+    board.now = 3 * MS
+    device.set(0, b"\x55")
+    assert device.contents(0) == b"\x55"
+    link.receive(Sync(3 * MS))
+    # a write that ended before the runner put the set in, reported after the test made it
+    link.receive(write(3 * MS + 10, 0x20, 0, b"\x09"))
+    assert device.contents(0) == b"\x55"
+    link.receive(ack(4 * MS, 0x20))
+    assert device.contents(0) == b"\x55"
+    # and one after it
+    link.receive(write(5 * MS, 0x20, 0, b"\x0a"))
+    assert device.contents(0) == b"\x0a"
+
+
+def test_a_dropped_set_leaves_the_runners_bytes_and_an_acknowledgement_nobody_asked_for_fails(
+    bus: I2cBus, board: Board
+) -> None:
+    device = bus.device(0x20, contents=b"\x01")
+    board.started = True
+    link = started(bus)
+    link.receive(Sync(0))
+    board.now = 3 * MS
+    device.set(0, b"\x55")
+    link.receive(Sync(3 * MS))
+    link.receive(ack(4 * MS, 0x20, applied=False))
+    assert device.contents(0) == b"\x01"
+    link.receive(ack(5 * MS, 0x20))
+    assert link.error is not None
+    assert "acknowledged a set for 0x20, and the next the link sent was none" in link.error
+
+
+def test_a_set_the_runner_put_in_before_restoring_the_device_is_lost_with_it(
+    bus: I2cBus, board: Board
+) -> None:
+    device = bus.device(0x20, contents=b"\x01")
+    board.started = True
+    link = started(bus)
+    link.receive(Sync(0))
+    board.now = 3 * MS
+    device.set(0, b"\x55")
+    link.receive(Sync(3 * MS))
+    board.now = 4 * MS
+    bus.power_off(4 * MS)
+    assert device.contents(0) == b"\x01"
+    # it waited for a transfer, which the switch ended, and went in at the switch's boundary
+    link.receive(Sync(4 * MS))
+    link.receive(ack(4 * MS + 10, 0x20))
+    assert device.contents(0) == b"\x01"

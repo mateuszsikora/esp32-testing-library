@@ -203,6 +203,20 @@ class I2cReadOp:
 
 
 @dataclass(frozen=True)
+class I2cSetAck:
+    """The harness's next `i2c_set` for the device at `address` on the bus of `sda` and `scl` is
+    in its bytes from `t` on, or, with `applied` false, was dropped: it came due with the supply
+    off, or the supply went off while it waited for a transfer to end (5.27). Not an event."""
+
+    TYPE: ClassVar[str] = "i2c_set_ack"
+    t: int
+    sda: int
+    scl: int
+    address: int
+    applied: bool
+
+
+@dataclass(frozen=True)
 class SdCardAck:
     """What the SD card slot holds after the harness's `sd_card`, and why the change was
     refused, if it was (5.19). Not an event: nothing answers it."""
@@ -525,6 +539,7 @@ RunnerMessage = (
     | SdOp
     | I2cWriteOp
     | I2cReadOp
+    | I2cSetAck
     | FlashDumpAck
     | FlashWriteAck
     | Uptime
@@ -985,6 +1000,9 @@ DECODERS: dict[Sender, dict[str, Callable[[Fields], Message]]] = {
         "sd_op": _sd_op,
         "i2c_write": lambda f: _i2c(f, I2cWriteOp),
         "i2c_read": lambda f: _i2c(f, I2cReadOp),
+        "i2c_set_ack": lambda f: I2cSetAck(
+            f.integer("t"), f.integer("sda"), f.integer("scl"), _address(f), f.boolean("applied")
+        ),
         "sd_card_ack": lambda f: SdCardAck(
             f.integer("t"), f.opt_string("image"), f.opt_string("error")
         ),

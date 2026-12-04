@@ -360,7 +360,7 @@ register device on the chip's I2C bus of those GPIOs, as a part on the board's b
 guest's `i2c_master` transactions to its 7-bit address, 0x08 to 0x77, decimal or `0x` hex, reach it,
 and every other address gets a NACK, which ESP-IDF's driver returns as `ESP_ERR_INVALID_STATE`. It
 needs `--board`: the peer sees what the guest wrote to the device and read from it, and changes its
-bytes ([protocol 5.27](../protocol.md#527-i2c_set-i2c_write-and-i2c_read-ext-378)).
+bytes ([protocol 5.27](../protocol.md#527-i2c_set-i2c_set_ack-i2c_write-and-i2c_read-ext-378)).
 
 - `pointer` is how many bytes of each write the device takes as its register pointer, big-endian:
   `1`, a part with 8-bit registers, 256 bytes; `2`, one with 16-bit addresses, as an EEPROM, 65,536

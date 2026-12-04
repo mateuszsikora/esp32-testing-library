@@ -681,3 +681,11 @@ fn i2c_set_and_the_transfers_of_the_devices() {
         r#"{"type":"i2c_read","t":8,"sda":8,"scl":9,"address":32,"register":null,"data":"/w=="}"#
     );
 }
+
+#[test]
+fn writes_i2c_set_ack() {
+    assert_eq!(
+        i2c_set_ack(9, 8, 9, 32, true),
+        r#"{"type":"i2c_set_ack","t":9,"sda":8,"scl":9,"address":32,"applied":true}"#
+    );
+}

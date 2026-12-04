@@ -378,8 +378,10 @@ four bytes read from 0x50; two bytes at 8-bit register 0x10 of 0x68; and a read 
 nothing answers. The bytes in the example are those of the devices `tests/test_i2c_firmware.py`
 declares. It then reads register 0x00 of 0x68 every 20 ms; when it reads a value it has not printed
 yet, it prints it as in the last line and writes the value plus one into register 0x01, as a part's
-command register and its acknowledgement. A transfer that fails in the loop prints
-`regs 0x68: read 0x00: ESP_ERR_...`. `tests/test_i2c_firmware.py` runs it on the classic ESP32, the
+command register and its acknowledgement. A read that fails in the loop prints
+`regs 0x68: read 0x00: ESP_ERR_...` and the loop goes on; a write of the acknowledgement that fails
+aborts the firmware through `ESP_ERROR_CHECK`, with ESP-IDF's `ESP_ERROR_CHECK failed` line and a
+reset. `tests/test_i2c_firmware.py` runs it on the classic ESP32, the
 S3, the C3 and the C6.
 
 ## `deep_sleep`

@@ -3073,13 +3073,17 @@ clones, and rejection of serial distributed execution before accessing hardware.
 - **321.** A device declared on a profile's I2C bus answers the firmware's transactions from its
   bytes at once, inside the transaction, without a turn of the link: a write after the register
   pointer goes into its bytes from the pointer on, a read reads from it, both wrapping at the end,
-  and the next read sees bytes the test set before it. The runner reports each transfer as
-  `i2c_write` or `i2c_read`, with no `seq`, once it has ended; a write of the pointer alone is none.
+  and the next read sees bytes the test set before it. A `set` goes in between two transfers of the
+  device, never inside one, and `i2c_set_ack` says where, so `contents()` holds the runner's bytes
+  in the runner's order. The runner reports each transfer as `i2c_write` or `i2c_read`, with no
+  `seq`, once it has ended; a write of the pointer alone is none.
   `runner/src/i2c/tests.rs::an_8_bit_pointer_selects_the_register_and_reads_and_writes_go_on_from_it`,
   `runner/src/i2c/tests.rs::a_16_bit_pointer_is_big_endian_and_the_cells_wrap`,
   `runner/src/i2c/tests.rs::without_a_pointer_every_transfer_starts_at_cell_0`,
   `runner/src/session/tests.rs::the_guests_i2c_transfers_reach_the_peer_and_its_i2c_set_changes_the_bytes_between_them`,
   `tests/test_i2c_devices.py::test_the_runners_transfers_reach_the_device_and_its_bytes`,
+  `runner/src/session/tests.rs::an_i2c_set_waits_for_the_transfer_under_way_and_is_acknowledged_after_it`,
+  `tests/test_i2c_devices.py::test_a_set_is_shown_at_once_and_takes_the_runners_order_at_its_acknowledgement`,
   `tests/test_i2c_firmware.py::TestOnESP32::test_bytes_the_test_sets_reach_the_next_read_and_next_write_sees_the_answer`
   (and on the S3, C3 and C6)
 - **322.** An address with no device on the bus gets a NACK, and ESP-IDF's `i2c_master` returns
@@ -3091,11 +3095,16 @@ clones, and rejection of serial distributed execution before accessing hardware.
   pointer goes back to 0, in the runner and in `contents()`; a reset of the chip, an EN pulse or a
   warm one, leaves them, and ends the transfer under way before the `reset` goes out. A `set` the
   test made in the turn that switches the supply off never reaches the runner, and a `set` while
-  the supply is off raises `BoardOff`: the device has no power to take it.
+  the supply is off raises `BoardOff`: the device has no power to take it; the runner drops an
+  `i2c_set` that comes due then. What the runner reports from the switch off to the power-on
+  `reset` does not change `contents()`, also for a power cycle at one instant.
   `runner/src/i2c/tests.rs::the_peers_set_changes_the_cells_and_power_off_restores_the_declared_ones`,
   `runner/src/session/tests.rs::the_devices_hold_their_declared_bytes_again_when_the_supply_goes_off`,
   `runner/src/session/tests.rs::a_reset_ends_the_transfer_under_way_before_the_reset_goes_out`,
   `tests/test_i2c_devices.py::test_a_power_cycle_restores_the_declared_bytes`,
+  `tests/test_i2c_devices.py::test_a_power_cycle_in_one_instant_loses_the_write_before_it_too`,
+  `tests/test_i2c_devices.py::test_a_set_the_runner_put_in_before_restoring_the_device_is_lost_with_it`,
+  `runner/src/session/tests.rs::an_i2c_set_that_comes_due_with_the_supply_off_is_dropped`,
   `tests/test_i2c_devices.py::test_a_set_the_supply_switch_overtakes_is_dropped_and_none_is_taken_while_it_is_off`,
   `tests/test_i2c_firmware.py::TestOnESP32::test_a_reset_keeps_the_devices_bytes_and_a_power_cycle_restores_the_declared_ones`
   (and on the S3, C3 and C6)

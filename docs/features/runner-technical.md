@@ -421,7 +421,11 @@ active. The run loop sends each as `i2c_write` or `i2c_read` (`protocol::i2c_tra
 an event. Before every reset, the guest's own, an EN pulse, a warm reset, and before the supply goes
 off, `Session::end_i2c` ends the transfers under way at the bus's current cycle, so they go out
 before the `reset`; `power_off` then restores each device. The peer's `i2c_set` is an
-`Input::I2cSet`, which `apply_inputs` hands to the device at its slice boundary.
+`Input::I2cSet` (a `HeldSet`): `apply_inputs` drops it with the supply off, else queues it in
+`Session::held_sets`, and `apply_held_sets`, at the start of every `apply_inputs` and after each new
+set, puts each into its device when `Device::busy` is false and no earlier set for the device still
+waits. Each set ends in an `Item::I2cSetAck`, `applied` or not, at the boundary's cycle, sent as
+`i2c_set_ack`; `power_off` drops the sets still waiting, after `end_i2c` and the restore.
 
 ### The session
 
@@ -1622,7 +1626,9 @@ against the real binary. The rest:
   `the_guests_i2c_transfers_reach_the_peer_and_its_i2c_set_changes_the_bytes_between_them` (a
   write with its register, a pointer write that sends nothing, a NACK nobody reports, a read of
   the peer's bytes, no `seq`), `the_devices_hold_their_declared_bytes_again_when_the_supply_goes_off`,
-  `a_reset_ends_the_transfer_under_way_before_the_reset_goes_out` and
+  `a_reset_ends_the_transfer_under_way_before_the_reset_goes_out`,
+  `an_i2c_set_waits_for_the_transfer_under_way_and_is_acknowledged_after_it`,
+  `an_i2c_set_that_comes_due_with_the_supply_off_is_dropped` and
   `i2c_set_needs_a_device_there_and_room_for_its_bytes`, on a `FakeGuest` that clocks transactions
   to the proxies of a real `SocketBoard`. `runner/src/i2c/tests.rs` covers the pointer arithmetic,
   the wrapping, the device without a pointer, a START that ends the transfer under way, `set` and

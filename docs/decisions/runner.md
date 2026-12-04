@@ -1554,7 +1554,7 @@ address of every transaction got a NACK, and a firmware whose display, touch scr
 behind an I2C part failed at start-up. The runner now carries register devices on the chip's buses
 (`runner/src/i2c.rs`): each answers the guest's transactions at once from its bytes, inside the
 transaction, and the peer only hears what happened and changes the bytes between transactions
-([protocol 5.27](../protocol.md#527-i2c_set-i2c_write-and-i2c_read-ext-378)).
+([protocol 5.27](../protocol.md#527-i2c_set-i2c_set_ack-i2c_write-and-i2c_read-ext-378)).
 
 - **Declared on the command line, `--i2c-device`, not by a message before `power`.** esp32sim asks
   the board for its devices when the board is installed, before the handshake, and again at every
@@ -1573,6 +1573,14 @@ transaction, and the peer only hears what happened and changes the bytes between
   point: a firmware that polls a register every 20 ms would cost a turn every 20 ms. As `sd_op`
   (5.20), they come in `t` order before the `sync` of the turn their `t` falls before, and the test
   that waits for one sees it at its next turn, with its exact time.
+- **A set waits for the device's transfer under way, and is acknowledged.** An `i2c_set` goes into
+  the device at the first slice boundary at which it has none, so a firmware reading a multi-byte
+  value on the S3, the C3 or the C6, whose controller clocks a byte per tick, never sees it half old
+  and half new; `i2c_set_ack` says at which boundary, after every write the device took before it,
+  which gives a peer that copies the devices the runner's order. A set that comes due with the
+  supply off, or still waits when it goes off, is dropped and acknowledged as such: the device has
+  no power, and a set kept through the power-on would leave it holding other than its declared
+  bytes.
 - **Power.** A device holds its declared bytes again, its pointer at 0, when the supply goes off,
   as a part on the board's supply would; an EN pulse or a warm reset resets the chip alone and
   leaves the device as it is. The transfer under way at a reset or at the switch goes out before

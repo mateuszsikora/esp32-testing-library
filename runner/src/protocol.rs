@@ -648,6 +648,15 @@ pub fn i2c_transfer(t: u64, x: &Transfer) -> String {
     )
 }
 
+/// The peer's `i2c_set` for the device at `address` on the bus of `sda` and `scl` is in its
+/// cells from `t` on, or, with `applied` false, never will be: the supply went off first (5.27).
+/// Not an event: nothing answers it.
+pub fn i2c_set_ack(t: u64, sda: u8, scl: u8, address: u8, applied: bool) -> String {
+    format!(
+        r#"{{"type":"i2c_set_ack","t":{t},"sda":{sda},"scl":{scl},"address":{address},"applied":{applied}}}"#
+    )
+}
+
 /// What the slot holds after the peer's `sd_card`, and why the change was refused, if it was
 /// (5.19).
 pub fn sd_card_ack(t: u64, image: Option<&str>, error: Option<&str>) -> String {

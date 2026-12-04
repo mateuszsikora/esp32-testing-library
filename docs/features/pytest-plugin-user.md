@@ -1454,12 +1454,13 @@ the test's to write, from what the firmware wrote and with `set`, as a model of 
 - `device.next_write(register=None)` is a [described condition](#described-conditions) for the first
   write after the call, or the first that starts at `register`.
 - `device.contents(register, length=1)` reads the device's bytes as the run has them now: the
-  declared ones, the test's `set`s and the firmware's writes as far as the link has brought them.
-- `device.set(register, data)` puts bytes into the device at the board's current instant; before
-  the first `board.power_on()`, into what it holds at power-on. On the classic ESP32 they land
-  between two of the firmware's transactions; on the S3, the C3 and the C6 they may land between two
-  bytes of one, as a real part's register can change while it is read. A transaction that starts
-  after the test's instant sees them whole. With the board's supply off it raises `BoardOff`
+  declared ones, then the firmware's writes and the test's `set`s in the order the runner put them
+  into the device, as far as the link has brought them, then the test's `set`s the runner has not
+  taken yet, in the order made.
+- `device.set(register, data)` puts bytes into the device from the board's current instant; before
+  the first `board.power_on()`, into what it holds at power-on. The runner puts them in once the
+  device has no transfer under way, so a transfer of the firmware's sees them whole or not at all,
+  on every chip. With the board's supply off it raises `BoardOff`
   (`i2c.main 0x20.set(0x0, b'\x07'): the board is off, and the device with it: call
   board.power_on() first`), and a `set` made in the turn that `board.power_off()` ends is dropped:
   the device lost its power with the board.

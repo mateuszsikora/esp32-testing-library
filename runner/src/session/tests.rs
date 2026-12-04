@@ -5196,3 +5196,62 @@ fn i2c_set_needs_a_device_there_and_room_for_its_bytes() {
         );
     }
 }
+
+#[test]
+fn an_i2c_set_waits_for_the_transfer_under_way_and_is_acknowledged_after_it() {
+    let devices = i2c_devices(&[]);
+    let guest =
+        FakeGuest::new(vec![(2 * MS_CYCLES, Act::I2cWrite(0x21, vec![]))]).with_i2c(&devices);
+    // a write under way, which a START to another address ends at 2 ms
+    devices.borrow_mut().devices[0].start(0, true, false);
+    devices.borrow_mut().devices[0].write(0x00);
+    devices.borrow_mut().devices[0].write(0x77);
+    let mut first = true;
+    let peer = FakePeer::new(&[], move |turn| {
+        let mut out = Vec::new();
+        if std::mem::take(&mut first) {
+            out.push(i2c_set(MS, 0x20, 0, &[0x55]));
+        }
+        out.push(wait(turn.seq, Some(turn.t + 10 * MS), None));
+        out
+    });
+    let r = run_with_i2c(0.004, guest, peer, &devices);
+    assert!(matches!(r.end, End::MaxSeconds), "{:?}", r.end);
+    let types = r.peer.types();
+    let write = types
+        .iter()
+        .position(|&k| k == "i2c_write")
+        .expect("the write");
+    let ack = types
+        .iter()
+        .position(|&k| k == "i2c_set_ack")
+        .expect("the ack");
+    assert!(write < ack, "{types:?}");
+    let ack = r.peer.of("i2c_set_ack")[0];
+    assert!(num(ack, "t") >= ns(2 * MS_CYCLES), "{ack:?}");
+    assert_eq!(ack.get("applied"), Some(&Json::Bool(true)));
+    // the set came after the write the device was taking
+    assert_eq!(devices.borrow().devices[0].contents(0, 1), [0x55]);
+}
+
+#[test]
+fn an_i2c_set_that_comes_due_with_the_supply_off_is_dropped() {
+    let devices = i2c_devices(&[0xaa]);
+    let mut first = true;
+    let peer = FakePeer::new(&[], move |turn| {
+        let mut out = Vec::new();
+        if std::mem::take(&mut first) {
+            out.push(power(MS, false));
+            out.push(i2c_set(2 * MS, 0x20, 0, &[0x55]));
+            out.push(power(3 * MS, true));
+        }
+        out.push(wait(turn.seq, Some(turn.t + 10 * MS), None));
+        out
+    });
+    let guest = FakeGuest::new(Vec::new()).with_i2c(&devices);
+    let r = run_with_i2c(0.005, guest, peer, &devices);
+    let ack = r.peer.of("i2c_set_ack")[0];
+    assert_eq!(ack.get("applied"), Some(&Json::Bool(false)));
+    assert_eq!(num(ack, "t"), 2 * MS);
+    assert_eq!(devices.borrow().devices[0].contents(0, 1), [0xaa]);
+}

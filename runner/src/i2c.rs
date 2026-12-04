@@ -120,6 +120,11 @@ impl Device {
         self.cells.len()
     }
 
+    /// Whether a transfer is under way: the peer's `i2c_set` waits for its end.
+    pub fn busy(&self) -> bool {
+        self.phase.is_some()
+    }
+
     /// The cells from `register` on, `length` of them, for the tests.
     #[cfg(test)]
     pub fn contents(&self, register: usize, length: usize) -> &[u8] {

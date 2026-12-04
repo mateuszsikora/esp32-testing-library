@@ -87,6 +87,7 @@ from esp32tl.link.protocol import (
     HciTx,
     I2cReadOp,
     I2cSet,
+    I2cSetAck,
     I2cWriteOp,
     Input,
     Power,
@@ -291,6 +292,10 @@ class Interface:
     def i2c_transfer(self, message: I2cWriteOp | I2cReadOp) -> None:
         """The guest wrote to a device on the interface's I2C bus, or read from one, as the
         runner reported it once the transfer ended."""
+
+    def i2c_set_acked(self, message: I2cSetAck) -> None:
+        """The runner put the interface's next `i2c_set` into its device, or dropped it, in the
+        order they were sent."""
 
 
 @dataclass(frozen=True)
@@ -595,7 +600,7 @@ class BoardLink:
                 raise LinkError("the runner sent sd_op, and no interface is the SD card slot")
             with calling(card.name, "sd_op"):
                 card.sd_op(message)
-        elif isinstance(message, I2cWriteOp | I2cReadOp):
+        elif isinstance(message, I2cWriteOp | I2cReadOp | I2cSetAck):
             bus = next(
                 (i for i in self.interfaces if i.i2c_bus == (message.sda, message.scl)), None
             )
@@ -604,8 +609,12 @@ class BoardLink:
                     f"the runner sent {message.TYPE} on SDA GPIO {message.sda}, SCL GPIO"
                     f" {message.scl}, and no interface is that I2C bus"
                 )
-            with calling(bus.name, "i2c_transfer"):
-                bus.i2c_transfer(message)
+            if isinstance(message, I2cSetAck):
+                with calling(bus.name, "i2c_set_acked"):
+                    bus.i2c_set_acked(message)
+            else:
+                with calling(bus.name, "i2c_transfer"):
+                    bus.i2c_transfer(message)
         elif isinstance(message, Sync):
             return self._turn(message.t)
         elif isinstance(message, FlashDumpAck | FlashWriteAck):

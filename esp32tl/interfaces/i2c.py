@@ -6,8 +6,10 @@ bytes, or 65,536 with a 16-bit pointer, which the firmware's writes select a reg
 and its reads read, as a part with registers does. The device lives in the runner, which answers
 every transaction at once, from its bytes: nothing waits for the test. The runner reports each
 write and read once it has ended, and the device keeps them (`writes`, `reads`); the test changes
-the bytes at the board's current instant (`set`), and reads them as they are now (`contents`),
-from the declared ones, its own `set`s and the firmware's writes in the order of the board's time.
+the bytes at the board's current instant (`set`), which the runner puts in between two of the
+firmware's transfers of that device and acknowledges, and reads them as they are now (`contents`):
+the runner's bytes as its reports give them, in their order, with the test's sets not acknowledged
+yet on top.
 What a particular part does on top of its registers, a status that clears on read, an input port
 that follows a pin, is the test's to write, from `next_write` and `set`, as a model of a UART is.
 
@@ -18,6 +20,7 @@ power with the board. A reset of the chip, an EN pulse or a warm reset, leaves t
 
 import os
 import threading
+from collections import deque
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -34,6 +37,7 @@ from esp32tl.link.protocol import (
     I2C_ADDRESS_MIN,
     I2cReadOp,
     I2cSet,
+    I2cSetAck,
     I2cWriteOp,
     Input,
 )
@@ -132,17 +136,21 @@ class I2cDevice:
 
     def contents(self, register: int, length: int = 1) -> bytes:
         """`length` bytes of the device from `register` on, as the run has them now: the declared
-        ones, the test's `set`s and the firmware's writes as far as the link has brought them."""
+        ones with the firmware's writes and the test's `set`s in the order the runner reports
+        them, then the test's `set`s it has not acknowledged yet, in the order made."""
         self._check_span("contents", register, length)
         with self.bus._lock:
-            return bytes(self._bytes[register : register + length])
+            now = bytearray(self._bytes)
+            for message in self.bus._unacknowledged:
+                if message.address == self.address:
+                    now[message.register : message.register + len(message.data)] = message.data
+            return bytes(now[register : register + length])
 
     def set(self, register: int, data: bytes) -> None:
         """Puts `data` into the device from `register` on: before the first `board.power_on()`,
-        into what it holds at power-on; after it, at the board's current instant. The runner puts
-        the bytes in at its next slice boundary, between two transactions on the classic ESP32,
-        where the controller carries out a whole transaction at once, and possibly between two
-        bytes of one on the S3, the C3 and the C6, as a part's register can change at any time. A
+        into what it holds at power-on; after it, from the board's current instant. The runner puts
+        the bytes in at its first slice boundary at or after that instant at which the device has
+        no transfer under way, so a transfer of the firmware's sees them whole or not at all. A
         device without a pointer takes `register` as the byte its transfers start from, 0.
         `BoardOff` while the board's supply is off: the device has no power."""
         call = f"{self.name}.set"
@@ -213,10 +221,20 @@ class I2cBus(Interface):
         self._ended = ended
         self._lock = threading.Lock()
         self._devices: dict[int, I2cDevice] = {}
-        # The test's sets with the board on, not sent yet.
+        # The test's sets with the board on, not sent yet; then sent, until the runner acknowledges
+        # them, in order.
         self._pending: list[I2cSet] = []
-        # From when to when the board's supply was off, the last switch on still to come as None.
-        self._off: list[tuple[int, int | None]] = []
+        self._sent: deque[I2cSet] = deque()
+        # The sets `contents` shows on top of the runner's bytes: not acknowledged, and not lost
+        # with the supply.
+        self._unacknowledged: list[I2cSet] = []
+        # Whether the board's supply is off, as the backend switched it.
+        self._supply_off = False
+        # Whether the devices lost what the runner reports from now on: from a switch off to the
+        # power-on reset after it, the runner reports what it had before it restored the devices.
+        self._lost = False
+        # The board's instant of the last switch on, for the power-on reset that follows it.
+        self._on_at: int | None = None
         self._temporary: TemporaryDirectory[str] | None = None
 
     @property
@@ -254,7 +272,7 @@ class I2cBus(Interface):
                 f"{call}: address {address:#x} is not a 7-bit address from"
                 f" {I2C_ADDRESS_MIN:#04x} to {I2C_ADDRESS_MAX:#04x}"
             )
-        if isinstance(pointer, bool) or pointer not in POINTERS:
+        if isinstance(pointer, bool) or not isinstance(pointer, int) or pointer not in POINTERS:
             raise ValueError(f"{call}: pointer is {pointer!r}, not 0, 1 or 2 bytes")
         size = cells(pointer)
         declared = bytearray(size)
@@ -299,15 +317,16 @@ class I2cBus(Interface):
             return
         if self._ended():
             raise RunEnded(f"{call}: the run has ended: nothing reaches the device any more")
-        if self._off and self._off[-1][1] is None:
+        if self._supply_off:
             raise BoardOff(
                 f"{call}: the board is off, and the device with it: call board.power_on() first"
             )
         now = self._now()
         sda, scl = self.i2c_bus
+        message = I2cSet(now, sda, scl, device.address, register, data)
         with self._lock:
-            device._bytes[register : register + len(data)] = data
-            self._pending.append(I2cSet(now, sda, scl, device.address, register, data))
+            self._pending.append(message)
+            self._unacknowledged.append(message)
         if self.log is not None:
             self.log.test(now, call)
 
@@ -336,19 +355,30 @@ class I2cBus(Interface):
         """The board's supply goes off at `t`: every device holds its declared bytes again, and the
         test's sets not sent yet are dropped, since the runner would apply them after the switch,
         which the link sends ahead of the interfaces' inputs, to a device without power. What the
-        firmware wrote from `t` until the supply comes back, the link brings after this, and the
-        runner had it before the devices lost it."""
+        runner reports from here to its power-on reset (`chip_reset`), it had before it restored
+        the devices, which lost it."""
         with self._lock:
             for device in self._devices.values():
                 device._bytes[:] = device._declared
             self._pending.clear()
-            self._off.append((t, None))
+            self._unacknowledged.clear()
+            self._supply_off = True
+            self._lost = True
 
     def power_on(self, t: int) -> None:
-        """The board's supply comes back at `t`."""
+        """The board's supply comes back at `t`: the runner's reports bring what the devices
+        hold again from its power-on reset on (`chip_reset`)."""
         with self._lock:
-            if self._off and self._off[-1][1] is None:
-                self._off[-1] = (self._off[-1][0], t)
+            self._supply_off = False
+            self._on_at = t
+
+    def chip_reset(self, t: int, cause: int) -> None:
+        """The runner's `reset` at `t` with `cause`, from the link's thread. The first power-on
+        reset at or after the last switch on ends what the switch off lost: the runner restored
+        the devices before it, and what it reports after it is the devices' again."""
+        with self._lock:
+            if self._lost and self._on_at is not None and cause == 1 and t >= self._on_at:
+                self._lost = False
 
     def close(self) -> None:
         if self._temporary is not None:
@@ -360,6 +390,7 @@ class I2cBus(Interface):
     def inputs(self, now: int) -> Iterable[Input]:
         with self._lock:
             pending, self._pending = self._pending, []
+            self._sent.extend(pending)
         # Given while the link was between turns: at the turn's instant.
         return [replace(message, t=max(message.t, now)) for message in pending]
 
@@ -382,11 +413,24 @@ class I2cBus(Interface):
                 device._reads.append(I2cRead(at, message.register, message.data))
                 return
             device._writes.append(I2cWrite(at, message.register, message.data))
-            # The devices lost what the firmware wrote before the supply went off.
-            if not any(
-                off <= message.t and (on is None or message.t < on) for off, on in self._off
-            ):
+            # What the runner had before it restored the devices, the devices lost.
+            if not self._lost:
                 device._store(message.register, message.data)
+
+    def i2c_set_acked(self, message: I2cSetAck) -> None:
+        with self._lock:
+            sent = self._sent.popleft() if self._sent else None
+            if sent is None or sent.address != message.address:
+                asked = "none" if sent is None else f"one for {sent.address:#04x}"
+                raise LinkError(
+                    f"{self.name}: the runner acknowledged a set for {message.address:#04x},"
+                    f" and the next the link sent was {asked}"
+                )
+            if sent in self._unacknowledged:
+                self._unacknowledged.remove(sent)
+            if message.applied and not self._lost:
+                device = self._devices[sent.address]
+                device._bytes[sent.register : sent.register + len(sent.data)] = sent.data
 
     def report(self) -> list[str]:
         """Each device and what the firmware did with it, for the run's report."""
