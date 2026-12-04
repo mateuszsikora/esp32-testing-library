@@ -33,8 +33,11 @@ static httpd_handle_t server;
 static int served;
 static esp_timer_handle_t later_timer;
 static int later_fd = -1;
-/* Counts `later` requests: the work the timer queued for one that a newer one replaced is stale. */
-static volatile unsigned later_generation;
+/* The pending `later`: whether there is one, and when it is due on esp_timer's clock. Only the
+ * server's task reads or writes them, the handler that arms it and the work that answers it, so a
+ * timer callback of a replaced `later`, whenever it runs, cannot answer the newer one early. */
+static bool later_pending;
+static int64_t later_due;
 /* Its address is the session context of the session that asked for `later`. */
 static char later_owner;
 
@@ -121,16 +124,17 @@ static void later_sent(esp_err_t err, int fd) {
 /* The session context is `later_owner`, static: nothing to free. */
 static void keep_context(void *ctx) {}
 
-/* On the server's task, 2 s after `later`, `arg` the request it was queued for. A newer `later`,
- * handled before this work ran, replaced it: it sends nothing, and the newer one's timer answers.
- * When the client has reset the connection meanwhile, its session is gone and the send fails; when
- * a new session has taken the socket's number since, the answer is not that session's, and is not
- * sent. */
+/* On the server's task, queued by the timer. Work that finds no `later` pending, or the pending
+ * one not due yet, was queued by the timer of a `later` that a newer one replaced: it sends
+ * nothing, and the newer one's own timer answers it, once. When the client has reset the
+ * connection meanwhile, its session is gone and the send fails; when a new session has taken the
+ * socket's number since, the answer is not that session's, and is not sent. */
 static void later_work(void *arg) {
-    if ((uintptr_t)arg != later_generation) {
+    if (!later_pending || esp_timer_get_time() < later_due) {
         printf("http_server: ws later -> replaced by a newer later, not sent\n");
         return;
     }
+    later_pending = false;
     if (httpd_ws_get_fd_info(server, later_fd) != HTTPD_WS_CLIENT_INVALID &&
         httpd_sess_get_ctx(server, later_fd) != &later_owner) {
         printf("http_server: ws later to socket %d -> another session, not sent\n", later_fd);
@@ -140,10 +144,11 @@ static void later_work(void *arg) {
     later_sent(httpd_ws_send_frame_async(server, later_fd, &frame), later_fd);
 }
 
-/* From the timer: the send goes on the server's task, as esp_http_server's sends must. */
+/* From the timer: the send goes on the server's task, as esp_http_server's sends must. It reads
+ * nothing the handler writes. */
 static void send_later(void *arg) {
-    esp_err_t err = httpd_queue_work(server, later_work, (void *)(uintptr_t)later_generation);
-    if (err != ESP_OK) later_sent(err, later_fd);
+    esp_err_t err = httpd_queue_work(server, later_work, NULL);
+    if (err != ESP_OK) printf("http_server: ws later not queued -> %s\n", esp_err_to_name(err));
 }
 
 /* Whether the text frame holds exactly `command`: its whole payload, an embedded NUL included. */
@@ -180,7 +185,8 @@ static esp_err_t ws(httpd_req_t *req) {
     }
     if (is(&frame, "later")) {
         later_fd = fd;
-        later_generation++;
+        later_pending = true;
+        later_due = esp_timer_get_time() + LATER_US;
         req->sess_ctx = &later_owner;
         req->free_ctx = keep_context;
         esp_timer_stop(later_timer);

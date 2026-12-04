@@ -1000,8 +1000,8 @@ A message in fragments is not handled: `ws` would answer each fragment as a whol
 continuation as binary; `network.websocket` sends none. `esp_http_server` answers a ping itself with
 a pong carrying its payload, and a close frame with an empty close frame, after which it closes the
 connection. Only one `later` is pending at a time: a second restarts the timer and the first answer
-is not sent, even when its timer had already fired and its send was waiting for the server's task,
-which then prints `http_server: ws later -> replaced by a newer later, not sent`. Each `later` gets
+is not sent, even when its timer had already fired, however close to the second `later`: the server
+then prints `http_server: ws later -> replaced by a newer later, not sent`. Each `later` gets
 one answer at most, 2 s after it. A command is the whole text: `bye` followed by a NUL and more is
 echoed.
 
@@ -1012,8 +1012,9 @@ connecting again after a reset and a power cycle, with `network.http_client` a `
 `PUT` and a `DELETE` with and without `Authorization`, and `POST /refuse` with a long body, a short
 one and none; with `network.websocket`, an echo, a binary echo, `twice`, `later` past a 1 s deadline
 and within 2 s more, a ping and its pong with `next_pong`, a close from the test and `bye`, a reset
-with `later` pending, and a reset with `later` pending followed by a new connection on the same
-socket number, which the answer does not reach.
+with `later` pending, a `later` sent again after 1 s, answered once 2 s after the second, and a
+reset with `later` pending followed by a new connection on the same socket number, which the answer
+does not reach.
 `tests/test_firmware_images.py::test_http_server_is_a_wifi_station_with_esp_http_server` checks the
 build's flash layout.
 

@@ -862,25 +862,27 @@ after it is echoed. A binary frame and any text but the three below go back with
 `httpd_ws_send_frame`, the same type, FIN set. `twice` goes back with two calls. `bye` sends a close
 frame, payload `03 e8` and `bye`, and leaves the session open: the client's close frame in answer
 then gets the server's own empty one and the close above, a FIN. `later` stores the socket in
-`later_fd`, counts the request in `later_generation`, marks the session by setting its context to
-the address of `later_owner` (`req->sess_ctx`, with `keep_context` as `free_ctx`, since the marker
-is static), and starts `later_timer`, a one-shot `esp_timer` of `LATER_US` (2 s), stopping it first.
-Its callback, `send_later`, on the `esp_timer` task, queues `later_work` on the server's task with
-`httpd_queue_work`, its argument the generation at that moment. There, work whose generation is not
-the current one was queued for a `later` that a newer one replaced before the work ran (the timer
-had fired, so restarting it did not stop the work): it prints `http_server: ws later -> replaced by
-a newer later, not sent` and sends nothing, and the newer request's own timer answers it, once. Then
-a socket with a session (`httpd_ws_get_fd_info` not `HTTPD_WS_CLIENT_INVALID`) whose context is not
-the marker belongs to a session that took the socket's number after the one that asked: it prints
-`http_server: ws later to socket <fd> -> another session, not sent` and sends nothing. Otherwise
-`httpd_ws_send_frame_async` sends `later`, and `later_sent` prints its result with
-`esp_err_to_name`. When the client reset the connection meanwhile and no session took the socket,
-the server's select found the socket readable, `httpd_ws_get_frame_type` failed to read a byte and
-took it as a close, and the session was deleted (read from the sources), so
-`httpd_ws_send_frame_async` finds no session for the socket and returns `ESP_ERR_INVALID_ARG`
-(measured on the emulator). On the emulator a connection opened after the reset gets the same socket
-number, and the answer is not sent to it. `esp_http_server` sends a frame's header and its payload
-in two sends, which Nagle may join.
+`later_fd`, sets `later_pending` and `later_due`, `esp_timer_get_time()` plus `LATER_US` (2 s),
+marks the session by setting its context to the address of `later_owner` (`req->sess_ctx`, with
+`keep_context` as `free_ctx`, since the marker is static), and starts `later_timer`, a one-shot
+`esp_timer` of `LATER_US`, stopping it first. Its callback, `send_later`, on the `esp_timer` task,
+reads none of these and only queues `later_work` on the server's task with `httpd_queue_work`. The
+handler and `later_work` both run on that task, so they never see the pending request half written.
+Work that finds nothing pending, or a request not due yet, was queued by the timer of a `later` that
+a newer one replaced, its timer having fired before the newer one stopped it, however close the two:
+it prints `http_server: ws later -> replaced by a newer later, not sent` and sends nothing, and the
+newer request's own timer answers it. Work that answers clears `later_pending`, so each `later` gets
+one answer at most. Then a socket with a session (`httpd_ws_get_fd_info` not
+`HTTPD_WS_CLIENT_INVALID`) whose context is not the marker belongs to a session that took the
+socket's number after the one that asked: it prints `http_server: ws later to socket <fd> -> another
+session, not sent` and sends nothing. Otherwise `httpd_ws_send_frame_async` sends `later`, and
+`later_sent` prints its result with `esp_err_to_name`. When the client reset the connection
+meanwhile and no session took the socket, the server's select found the socket readable,
+`httpd_ws_get_frame_type` failed to read a byte and took it as a close, and the session was deleted
+(read from the sources), so `httpd_ws_send_frame_async` finds no session for the socket and returns
+`ESP_ERR_INVALID_ARG` (measured on the emulator). On the emulator a connection opened after the
+reset gets the same socket number, and the answer is not sent to it. `esp_http_server` sends a
+frame's header and its payload in two sends, which Nagle may join.
 
 `tests/test_firmware_images.py::test_http_server_is_a_wifi_station_with_esp_http_server` checks
 target `esp32`, the flash files `0x1000` `bootloader/bootloader.bin`, `0x8000`

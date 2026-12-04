@@ -455,3 +455,18 @@ def test_a_late_reply_never_reaches_a_session_that_took_the_socket_since(
     skipped = console.line(r"^http_server: ws later to socket \d+ -> another session, not sent$")
     board.wait_until(skipped, within=seconds(3))
     assert second.messages == []
+
+
+def test_a_later_sent_again_restarts_the_delay_and_gets_one_reply(
+    board: Esp32Sim, wifi: Wifi, console: Console
+) -> None:
+    ws = websocket(board, wifi, console)
+    ws.send_text("later")
+    board.wait(seconds(1))
+    again = board.now
+    ws.send_text("later")
+    reply = board.wait_until(ws.next_message(text="later"), within=seconds(3))
+    assert reply.at - again >= seconds(2)
+    board.wait(seconds(3))
+    assert [m.text for m in ws.messages] == ["later"]
+    assert len(console.lines(r"^http_server: ws later to socket \d+ -> ESP_OK$")) == 1

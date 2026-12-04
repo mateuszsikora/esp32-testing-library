@@ -3147,8 +3147,8 @@ clones, and rejection of serial distributed execution before accessing hardware.
   frame raise `ConnectionEnded`; a wrong `101` and a protocol error raise `ValueError`, the latter
   after a close frame with its code and the test's FIN. On `firmware/http_server`, a reply sent
   twice is two messages, a reply 2 s late misses a 1 s deadline and meets the next, the test's reset
-  with a reply pending makes the device's send fail, and the reply never reaches a new session on
-  the same socket number.
+  with a reply pending makes the device's send fail, the reply never reaches a new session on the
+  same socket number, and a request sent again gets one reply, 2 s after the second.
   `tests/test_net_websocket.py::test_the_upgrade_request_and_the_101`,
   `tests/test_net_websocket.py::test_an_answer_that_is_not_a_101_fails_the_upgrade`,
   `tests/test_net_websocket.py::test_a_wrong_101_is_a_value_error`,
@@ -3165,4 +3165,5 @@ clones, and rejection of serial distributed execution before accessing hardware.
   `tests/test_http_server.py::test_a_websocket_echoes_and_a_reply_can_come_twice`,
   `tests/test_http_server.py::test_a_late_reply_misses_a_short_deadline_and_meets_a_longer_one`,
   `tests/test_http_server.py::test_a_reset_with_a_reply_pending_makes_the_devices_send_fail`,
-  `tests/test_http_server.py::test_a_late_reply_never_reaches_a_session_that_took_the_socket_since`
+  `tests/test_http_server.py::test_a_late_reply_never_reaches_a_session_that_took_the_socket_since`,
+  `tests/test_http_server.py::test_a_later_sent_again_restarts_the_delay_and_gets_one_reply`
