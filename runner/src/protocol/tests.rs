@@ -606,6 +606,36 @@ fn flash_write_and_its_ack() {
 }
 
 #[test]
+fn lcd_frame_lcd_read_and_its_ack() {
+    assert_eq!(
+        lcd_frame(7, 320, 240, 0x00ab_cdef_0123_4567),
+        r#"{"type":"lcd_frame","t":7,"width":320,"height":240,"digest":"00abcdef01234567"}"#
+    );
+    assert_eq!(
+        parse(r#"{"type":"lcd_read","path":"/tmp/lcd.bin"}"#),
+        Ok(Incoming::LcdRead {
+            path: "/tmp/lcd.bin".into()
+        })
+    );
+    assert_eq!(
+        parse(r#"{"type":"lcd_read"}"#),
+        Err(r#"lcd_read: "path" is missing"#.into())
+    );
+    assert_eq!(
+        lcd_read_ack(7, Some((2, 1, u64::MAX)), None),
+        r#"{"type":"lcd_read_ack","t":7,"width":2,"height":1,"digest":"ffffffffffffffff","error":null}"#
+    );
+    assert_eq!(
+        lcd_read_ack(7, None, None),
+        r#"{"type":"lcd_read_ack","t":7,"width":null,"height":null,"digest":null,"error":null}"#
+    );
+    assert_eq!(
+        lcd_read_ack(7, Some((2, 1, 1)), Some(r#"a "b": no space"#)),
+        r#"{"type":"lcd_read_ack","t":7,"width":2,"height":1,"digest":"0000000000000001","error":"a \"b\": no space"}"#
+    );
+}
+
+#[test]
 fn sleep_names_the_wakes_in_esp_idf_s_words() {
     assert_eq!(
         sleep(5, 1, 5, &[Wake::Timer]),

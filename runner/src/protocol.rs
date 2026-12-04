@@ -200,6 +200,11 @@ pub enum Incoming {
         offset: u64,
         path: String,
     },
+    /// The pixels of the panel's last frame the peer was told of into the file `path`, now, in
+    /// this turn (5.28).
+    LcdRead {
+        path: String,
+    },
     Wait {
         ack: u64,
         quiet_until: Option<u64>,
@@ -308,6 +313,9 @@ pub fn parse(line: &str) -> Result<Incoming, String> {
         "flash_dump" => Incoming::FlashDump,
         "flash_write" => Incoming::FlashWrite {
             offset: field("offset").time()?,
+            path: field("path").string()?,
+        },
+        "lcd_read" => Incoming::LcdRead {
             path: field("path").string()?,
         },
         "stop" => Incoming::Stop,
@@ -680,6 +688,36 @@ pub fn flash_dump_ack(t: u64, error: Option<&str>) -> String {
 pub fn flash_write_ack(t: u64, error: Option<&str>) -> String {
     let error = error.map_or("null".into(), |e| format!(r#""{}""#, escape(e)));
     format!(r#"{{"type":"flash_write_ack","t":{t},"error":{error}}}"#)
+}
+
+/// A digest as it goes on the socket: 16 lowercase hexadecimal digits, a string, since a JSON
+/// number loses precision above 2^53 in some parsers (5.28).
+fn hex64(digest: u64) -> String {
+    format!(r#""{digest:016x}""#)
+}
+
+/// A complete frame of the RGB panel changed its picture at `t`: its size and the digest of its
+/// bytes (5.28). Not an event: nothing answers it.
+pub fn lcd_frame(t: u64, width: u32, height: u32, digest: u64) -> String {
+    format!(
+        r#"{{"type":"lcd_frame","t":{t},"width":{width},"height":{height},"digest":{}}}"#,
+        hex64(digest)
+    )
+}
+
+/// The file of the peer's `lcd_read` holds the pixels of `frame`, the last `lcd_frame` sent, in
+/// the turn at `t`; with no frame sent yet, nothing was written and the three are `null`; `error`
+/// says why the file could not be written (5.28). Not an event: the turn it answers is still going
+/// on.
+pub fn lcd_read_ack(t: u64, frame: Option<(u32, u32, u64)>, error: Option<&str>) -> String {
+    let (width, height, digest) = frame.map_or(
+        ("null".into(), "null".into(), "null".into()),
+        |(w, h, d)| (w.to_string(), h.to_string(), hex64(d)),
+    );
+    let error = error.map_or("null".into(), |e| format!(r#""{}""#, escape(e)));
+    format!(
+        r#"{{"type":"lcd_read_ack","t":{t},"width":{width},"height":{height},"digest":{digest},"error":{error}}}"#
+    )
 }
 
 /// Where the boot's uptime counter, the one `esp_timer_get_time()` reads, counted zero: no

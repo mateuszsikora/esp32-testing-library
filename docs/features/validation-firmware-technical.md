@@ -54,7 +54,9 @@ the containers, and once inside each, which builds. With `IDF_LOCAL=1` it runs o
    (`project_of`: ESP-IDF's `hello_world`), then `reset_reasons` on each of `esp32s3`, `esp32c3`,
    `esp32c6`, `esp32p4` and `esp32s31` (`project_of`: `$PWD/firmware/reset_reasons`), then
    `i2c_devices` on each of `esp32s3`, `esp32c3` and `esp32c6` (`project_of`:
-   `$PWD/firmware/i2c_devices`); `gpio_echo@esp32` is unknown there. `--chip CHIP,...`
+   `$PWD/firmware/i2c_devices`), then `rgb_panel@esp32s3` and `rgb_panel_psram@esp32s3`
+   (`project_of`: `$PWD/firmware/rgb_panel`, the second with
+   `firmware/rgb_panel_psram/sdkconfig.defaults`); `gpio_echo@esp32` is unknown there. `--chip CHIP,...`
    right after `--chips` keeps the entries whose chip it names, in their order
    (`--chip esp32h2: no images for these chips` when none is left). The family's output tree
    is `firmware/` for `--chips` as without a family, `examples/` for `--examples`.
@@ -135,7 +137,7 @@ the containers, and once inside each, which builds. With `IDF_LOCAL=1` it runs o
      ([`http_request`](#http_request)), `pppos_client` what `firmware/pppos_client/prepare.py`
      prints ([Pinned esp-protocols source](#pinned-esp-protocols-source)), `nmea_reader` is `$PWD/firmware/nmea_reader`,
      `gpio_echo` `$PWD/firmware/gpio_echo`, `sd_remount` `$PWD/firmware/sd_remount`, `modem_at`
-     `$PWD/firmware/modem_at`, `modem_recovery` `$PWD/firmware/modem_recovery`, `nvs_reader` `$PWD/firmware/nvs_reader`, `uart_rate_switch` `$PWD/firmware/uart_rate_switch`, `reset_reasons` `$PWD/firmware/reset_reasons`, `i2c_devices` `$PWD/firmware/i2c_devices`, and `softap` `$PWD/firmware/softap`, the working directory being the repository's
+     `$PWD/firmware/modem_at`, `modem_recovery` `$PWD/firmware/modem_recovery`, `nvs_reader` `$PWD/firmware/nvs_reader`, `uart_rate_switch` `$PWD/firmware/uart_rate_switch`, `reset_reasons` `$PWD/firmware/reset_reasons`, `i2c_devices` `$PWD/firmware/i2c_devices`, `rgb_panel` and `rgb_panel_psram` `$PWD/firmware/rgb_panel`, and `softap` `$PWD/firmware/softap`, the working directory being the repository's
      root: in
      the container `/project/firmware/nmea_reader`, in a local build the checkout's own path), the
      build directory `$out/IMAGE/build`, or `$out/IMAGE/build-CHIP` for `IMAGE@CHIP`, whose
@@ -196,12 +198,12 @@ The chips' images have one pattern rule per chip, `firmware/%/build-esp32s3/esp3
 `esp32p4` and `esp32s31`;
 `test` also depends on `$(CHIP_IMAGES:%=%/esp32tl-built)`, `CHIP_IMAGES` being the build
 directories `firmware/IMAGE/build-CHIP` of `firmware/build.sh --chips`, `console_repl_usb`'s
-and `i2c_devices`' three among them. GNU make 3.81, macOS's,
+`i2c_devices`' three and `rgb_panel`'s and `rgb_panel_psram`'s one each among them. GNU make 3.81, macOS's,
 takes the rule whose pattern matches: `firmware/%/build/esp32tl-built` never matches a
 `build-CHIP` directory, nor the reverse. `make firmware` runs `firmware/build.sh --chips` between
 the classic chip's images and the PlatformIO ones.
 
-`nmea_reader`, `gpio_echo`, `sd_remount`, `modem_at`, `mqtt_session`, `nvs_reader`, `uart_rate_switch`, `i2c_devices` and `softap` are built from the read-only `/project`
+`nmea_reader`, `gpio_echo`, `sd_remount`, `modem_at`, `mqtt_session`, `nvs_reader`, `uart_rate_switch`, `i2c_devices`, `rgb_panel` and `softap` are built from the read-only `/project`
 mount like any other project. They take no components from the component manager, and with `sdkconfig` and the
 build in the build directory ESP-IDF v5.3.6 writes nothing into their directories.
 
@@ -548,6 +550,48 @@ start, prints it and writes `01` and the value plus one, wrapping at 0xff, with
 `ESP_ERROR_CHECK`. A device declared with the contents `tests/test_i2c_firmware.py` gives makes the
 lines of [the user documentation](validation-firmware-user.md#i2c_devices); none of it has been
 run on a real board.
+
+## `rgb_panel`
+
+`firmware/rgb_panel/main/main.c` depends on `esp_lcd`, `esp_mm` and `console` and uses ESP-IDF's
+default `sdkconfig` and partition table; it is built for `esp32s3` alone, the one chip whose LCD_CAM
+esp32sim hands the board the frames of. `CHIP_IMAGES` holds it after the `i2c_devices` entries, then
+`rgb_panel_psram`, the same project with `firmware/rgb_panel_psram/sdkconfig.defaults` as its only
+defaults file (`CONFIG_SPIRAM`, `CONFIG_SPIRAM_MODE_OCT` and the project's own
+`CONFIG_RGB_PANEL_FB_IN_PSRAM`, from `main/Kconfig.projbuild`, which depends on `SPIRAM`): its frame
+buffers are in PSRAM (`flags.fb_in_psram`), without bounce buffers, as a panel too large for
+internal RAM has them.
+
+`app_main` makes the panel with `esp_lcd_new_rgb_panel`: `LCD_CLK_SRC_DEFAULT`, a 2 MHz pixel clock,
+160 x 120 active pixels, an HSYNC pulse of 4 and porches of 8 and 8 clocks, a VSYNC pulse of 2 and
+porches of 4 and 4 lines, 16 data lines and 16 bits a pixel, `num_fbs` 2 in internal RAM (two
+38,400-byte frame buffers; in PSRAM with `CONFIG_RGB_PANEL_FB_IN_PSRAM`), HSYNC on GPIO 47, VSYNC on 48, PCLK on 21, no DE and no DISP
+line, the data lines on GPIO 1, 2, 10 to 18 and 38 to 42: none of the devkit profile's routes, the
+strapping pins 0, 3, 45 and 46, the flash's 26 to 32, the octal PSRAM's 33 to 37 or the console's
+43 and 44. That is 180 x 130 clocks a frame, about 85 frames a second. It fills the first frame
+buffer, which `esp_lcd_rgb_panel_get_frame_buffer` gives, with the quadrants before
+`esp_lcd_panel_reset` and `esp_lcd_panel_init`, which starts the transmission, so the first frame
+the LCD_CAM sends holds them; with the buffers in PSRAM it writes them back from the data cache
+first (`esp_cache_msync`, `ESP_CACHE_MSYNC_FLAG_DIR_C2M`), since the GDMA reads PSRAM. An `on_vsync`
+callback (`esp_lcd_rgb_panel_register_event_callbacks`) gives a binary semaphore at every VSYNC. The
+REPL is ESP-IDF's `esp_console_new_repl_uart` on UART0 with the
+prompt `rgb_panel>` and one command, `fill`: it fills the frame buffer the panel does not show and
+passes it to `esp_lcd_panel_draw_bitmap` whole. The driver, seeing one of its own frame buffers,
+does not copy it: in stream mode it relinks the last DMA descriptor of every frame buffer to the
+first of that one (`gdma_link_concat` in `rgb_panel_draw_bitmap`, the same in v5.3.6 and v5.5.5),
+so the GDMA moves to it at the end of the frame under way, and no frame holds both colours; for an
+fb in PSRAM the driver writes it back from the cache first. `fill` then waits for two VSYNCs, each
+for at most 100 ms (`ESP_ERR_TIMEOUT` otherwise): the first ends the frame under way, after which the
+GDMA reads the new buffer, the second the frame the driver's comment says a DMA prefetch may still
+send from the old one. Only then does it print, so the next `fill` writes a buffer no DMA reads.
+
+`tests/test_rgb_panel.py` was run on builds of both images in the pinned ESP-IDF v5.3.6
+container, and with ESP-IDF v5.5.5 (`IDF_LOCAL=1`), against the runner at the esp32sim pin
+`cecd69c`. At this
+image's 2 MHz pixel clock the frames from PSRAM come whole, as from internal RAM; esp32sim's
+`dma_lcd_step` cuts frames by byte count, not at VSYNC, so a pixel clock the GDMA cannot keep up with
+from PSRAM would shift every frame's start for good, TODO(owner): not measured. None of it has been
+run on a real panel.
 
 ## `deep_sleep`
 
@@ -1137,7 +1181,7 @@ write their arguments to `$FAKE_LOG`, with a `PATH` holding only them and `cat`,
   with `SDKCONFIG_DEFAULTS` naming the project's `sdkconfig.defaults` and then the image's own for
   `pppos_client` and `bt_spp_initiator_psram`, and the image's own alone for `hello_world_8mb`;
   `test_chip_images_build_their_projects_for_the_chip` the same of `--chips`, `hello_world_8mb`
-  and `i2c_devices` on the three chips included,
+  and `i2c_devices` on the three chips and `rgb_panel` and `rgb_panel_psram` on the S3 included,
   the records with `"container": null`, the markers, the "not for goldens" warning and the
   `built in` lines;
 - reuse of a build directory with the same record, and removal of one with another record;

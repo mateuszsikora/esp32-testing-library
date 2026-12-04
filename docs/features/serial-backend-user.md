@@ -248,6 +248,11 @@ download mode and break the run. Examples:
   the parts on a real board's I2C bus are soldered on, and the harness puts no device there.
   `board.i2c(bus)` alone does not skip; a bus the profile does not have raises `BackendError: the
   board profile NAME has no i2c.BUS; its interfaces are ...`, as on the emulator
+- `serial: board.display: a real board's panel cannot be read back`, for `board.display`: the
+  frames a real board sends its panel do not reach the host, so the test skips at the property,
+  whatever it would do with it, before or after `board.power_on()`. The backend skips it itself
+  rather than through the capability declaration, which lists no `display` for `serial` either,
+  because the declaration's check refuses a request once the board is on
 - `serial: uart.gnss has the device wired to the board at its far end: a host serial port goes there
   on the emulator only`, for `gnss.real(port)`, which leaves `port` closed:
   [the real source](real-source-user.md#on-the-serial-backend) is not attempted here

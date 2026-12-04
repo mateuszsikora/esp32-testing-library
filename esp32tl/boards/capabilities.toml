@@ -3,9 +3,11 @@
 # `console` is the firmware's UART0, which every board has; `uart` is every [uart.<role>] route
 # of a board profile; `sd_card` is a profile's [sd_card] slot; `i2c` is every [i2c.<bus>] bus of a
 # board profile; `wifi` is the chip's station and `bluetooth` its controller, which every classic
-# ESP32 has. A source or a tap that a backend does not list here skips the test on that backend,
-# with the reason, at the call in the test's body that asks for it (`gnss.replay`, `gnss.tap`,
-# `sd_card.insert`, `board.i2c(bus).device`, `wifi.access_point`), or at the `bt` fixture.
+# ESP32 has; `display` is the panel on the chip's RGB interface, whose frames a backend sees or
+# not. A source or a tap that a backend does not list here skips the test on that backend, with the
+# reason, at the call in the test's body that asks for it (`gnss.replay`, `gnss.tap`,
+# `sd_card.insert`, `board.i2c(bus).device`, `wifi.access_point`, `board.display`), or at the `bt`
+# fixture.
 
 # The emulator: whatever is at the far end of a route is esp32tl's to choose.
 [esp32sim]
@@ -19,6 +21,9 @@ i2c = { sources = ["model"] }
 wifi = { sources = ["model"] }
 # The guest's controller in the harness, on the air with the test's devices (the bt fixture).
 bluetooth = { sources = ["model"], tap = true }
+# The panel the runner's board stands for, which keeps the frames of the ESP32-S3's LCD_CAM RGB
+# interface (board.display); the other chips skip (esp32sim.CHIP_GAPS).
+display = { sources = ["model"] }
 
 # A real board: its on-board peripherals are soldered on, so only the real part answers, and only
 # the console can be tapped (finding 11). Every UART counts as on-board, also one wired to a
@@ -33,3 +38,4 @@ sd_card = { sources = ["real"] }
 # Whatever access points are around the real board.
 wifi = { sources = ["real"] }
 # No bluetooth: the real board's controller is on a real air, which the harness has no device on.
+# No display: a real board's panel cannot be read back.

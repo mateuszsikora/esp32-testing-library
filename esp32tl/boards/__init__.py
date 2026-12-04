@@ -213,7 +213,8 @@ class BoardProfile:
     def interfaces(self) -> list[str]:
         """`console`, which every board has, then `uart.<role>` and `lines.<role>`, as the
         profile lists them, then `sd_card` when the board has a slot, then `i2c.<bus>` as the
-        profile lists them, then `wifi` and `bluetooth`, which every chip esp32tl runs has."""
+        profile lists them, then `wifi` and `bluetooth`, which every chip esp32tl runs has, and
+        `display`, the panel on the chip's RGB interface, which a backend gives or skips."""
         return [
             "console",
             *(f"uart.{role}" for role in self.uart),
@@ -222,6 +223,7 @@ class BoardProfile:
             *(f"i2c.{bus}" for bus in self.i2c),
             "wifi",
             "bluetooth",
+            "display",
         ]
 
 

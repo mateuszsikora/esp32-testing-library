@@ -485,7 +485,8 @@ the console, the UART routes, the lines, the I2C devices, `board.nvs(...)` and `
 `board.reset()` and the power cycle, the Wi-Fi access point with its network, the virtual station that joins the
 firmware's SoftAP (`wifi.station(...)`), PSRAM on the S3, and on the S3 and the C3
 the forwarding of the firmware's HCI to `bt.air` work as on the classic ESP32
-([tests](../../tests/test_chips.py)).
+([tests](../../tests/test_chips.py)). On the S3 alone, `board.display` gives the frames the
+firmware streams to an RGB panel through the LCD_CAM ([the display](#the-display)).
 What esp32sim does not model on these chips, issue
 [#229](https://github.com/mateuszsikora/esp32-testing-library/issues/229) tracks:
 
@@ -493,6 +494,7 @@ What esp32sim does not model on these chips, issue
 |---|---|
 | An SD card (`sd_card`) | Skipped, at the call that asks for it: `esp32sim: sd_card on esp32s3: esp32sim does not model GP-SPI RX DMA on the ESP32-S3, which ESP-IDF's SD SPI driver needs (#229, G2)` |
 | Deep sleep | The firmware goes to sleep and never wakes: `board.wait_for_wake` raises when its time is up, and the console says nothing more; `board.sleeps` stays empty |
+| The display (`board.display`) | On the C3 and the C6, skipped: `esp32sim: display on esp32c3: esp32sim gives the board the frames of the ESP32-S3's LCD_CAM RGB interface only`; the classic ESP32, the P4 and the S31 skip with the same reason |
 | Bluetooth on the C6 | `bt` on an image built with ESP-IDF v5.3.6 fails at `board.power_on()`: esp32sim's C6 hooks want v5.5.x (`--bt …: C6 BLE requires esp_app_desc.idf_ver v5.5.x, got "v5.3.6"`) |
 
 ### The ESP32-P4 and the ESP32-S31
@@ -521,6 +523,7 @@ work is skipped at the call that asks for it:
 | Wi-Fi (`wifi`) | `the ESP32-P4 has no Wi-Fi of its own, and esp32sim's co-processor for it is not in the runner` | `esp32sim's ESP32-S31 has no Ethernet relay for the test's network (#229, G7)` |
 | Bluetooth (`bt`) | `the ESP32-P4 has no Bluetooth` | `esp32sim models no Bluetooth on the ESP32-S31` |
 | An I2C device (`board.i2c(bus).device(...)`) | `esp32sim: i2c.main on esp32p4: esp32sim's ESP32-P4 does not tell its I2C controller its pins, so no device on the board's pins would answer` | `esp32sim's ESP32-S31 does not tell its I2C controllers their pins, so no device on the board's pins would answer` |
+| The display (`board.display`) | `esp32sim: display on esp32p4: esp32sim gives the board the frames of the ESP32-S3's LCD_CAM RGB interface only` | the same |
 | Deep sleep | Not modelled by esp32sim: the firmware goes to sleep and never wakes, as on the S3, C3 and C6. `firmware/reset_reasons`, which sleeps with a 100 ms timer wake, prints nothing more and has no other boot in the 3 s of the board's time after its sleep, measured in a run of the runner without a peer at the esp32sim pin `357b0e5` | the same |
 
 On the S3 and the C3, `bt` is the firmware's controller: a BLE host gets through its start-up and
@@ -534,6 +537,20 @@ reset, a wake from deep sleep and `esp_restart()`. Its `idf_reason` follows the 
 table ([pytest plugin](pytest-plugin-user.md#resets-and-power-cycles)), and on the C3 and the S31
 too it is what the firmware's `esp_reset_reason()` reads: esp32sim forgets the hint register at a
 reset there, and the runner puts it back ([runner](runner-user.md#chips)).
+
+### The display
+
+On the ESP32-S3, esp32sim hands the runner's board every complete frame of the LCD_CAM's RGB
+engine. The runner compares each with the one before and sends the link only those that change the
+picture, and the first of each boot, with a digest of their bytes; the pixels cross the link only
+when the test calls `board.display.image()`, which has the runner write them to `lcd.bin` beside
+the link's socket in the turn the test holds, the board's time not moving, and removes the file once
+read ([protocol 5.28](../protocol.md#528-lcd_frame-lcd_read-and-lcd_read_ack-ext-379)). The image is
+that of the last frame the link has brought, so `image().digest` is always that of
+`board.display.frames[-1]`, and only one of the boot under way: between a reset of the chip and the
+new boot's first frame, and with the supply off, there is no image. Each call is a step of the run's log, `board.display.image()`. What a
+test does with it: [pytest plugin](pytest-plugin-user.md#the-display). On the classic ESP32 and the
+other chips, `board.display` skips the test (`CHIP_GAPS`), and so does it on the serial backend.
 
 ### A console on USB-Serial/JTAG
 

@@ -273,6 +273,34 @@ class FlashWriteAck:
 
 
 @dataclass(frozen=True)
+class LcdFrame:
+    """A complete frame of the chip's RGB panel changed its picture at `t`, or is the first of its
+    boot: `width` x `height` pixels, RGB565, whose bytes have the FNV-1a digest `digest`, 16
+    lowercase hexadecimal digits (5.28). Not an event: nothing answers it."""
+
+    TYPE: ClassVar[str] = "lcd_frame"
+    t: int
+    width: int
+    height: int
+    digest: str
+
+
+@dataclass(frozen=True)
+class LcdReadAck:
+    """The file of the harness's `lcd_read` holds the pixels of the last `lcd_frame` the runner
+    sent before the turn at `t`, `width`, `height` and `digest` as that message says; all three
+    `None`, and the file not written, when it has sent none; `error` says why the file could not
+    be written (5.28). Not an event: the turn it answers is still going on."""
+
+    TYPE: ClassVar[str] = "lcd_read_ack"
+    t: int
+    width: int | None
+    height: int | None
+    digest: str | None
+    error: str | None = None
+
+
+@dataclass(frozen=True)
 class Sync:
     """The end of the runner's turn at the block point `t` (5.6)."""
 
@@ -512,6 +540,16 @@ class FlashWrite:
 
 
 @dataclass(frozen=True)
+class LcdRead:
+    """The pixels of the last frame of the RGB panel the runner has sent as `lcd_frame` into the
+    file `path`, now, in this turn (5.28): the runner answers with `lcd_read_ack`, and the turn
+    goes on."""
+
+    TYPE: ClassVar[str] = "lcd_read"
+    path: str
+
+
+@dataclass(frozen=True)
 class Wait:
     """The end of the peer's turn (5.13); `None` is no bound."""
 
@@ -542,6 +580,8 @@ RunnerMessage = (
     | I2cSetAck
     | FlashDumpAck
     | FlashWriteAck
+    | LcdFrame
+    | LcdReadAck
     | Uptime
     | Sleep
     | Stats
@@ -562,7 +602,7 @@ Input = (
     | SdClear
     | I2cSet
 )
-HarnessMessage = HarnessHello | Input | FlashDump | FlashWrite | Wait | Stop
+HarnessMessage = HarnessHello | Input | FlashDump | FlashWrite | LcdRead | Wait | Stop
 Message = RunnerMessage | HarnessMessage
 
 _STATS_OPTIONAL = ("wifi", "rt_resyncs", "console_rx_lost")
@@ -877,6 +917,33 @@ def _i2c(f: Fields, kind: type[I2cWriteOp] | type[I2cReadOp]) -> I2cWriteOp | I2
     )
 
 
+def _digest(digest: str) -> str:
+    """The `digest` of an `lcd_frame` or an `lcd_read_ack`: 16 lowercase hexadecimal digits."""
+    if len(digest) != 16 or any(c not in "0123456789abcdef" for c in digest):
+        raise ProtocolError(f"digest is {digest!r}, not 16 lowercase hexadecimal digits")
+    return digest
+
+
+def _lcd_frame(f: Fields) -> LcdFrame:
+    return LcdFrame(
+        f.integer("t"), f.integer("width", 1), f.integer("height", 1), _digest(f.string("digest"))
+    )
+
+
+def _lcd_read_ack(f: Fields) -> LcdReadAck:
+    width, height = f.opt_integer("width", 1), f.opt_integer("height", 1)
+    digest = f.opt_string("digest")
+    if len({width is None, height is None, digest is None}) != 1:
+        raise ProtocolError("width, height and digest are all null or none of them")
+    return LcdReadAck(
+        f.integer("t"),
+        width,
+        height,
+        None if digest is None else _digest(digest),
+        f.opt_string("error"),
+    )
+
+
 def _address(f: Fields) -> int:
     address = f.integer("address")
     if address > 0x7F:
@@ -1008,6 +1075,8 @@ DECODERS: dict[Sender, dict[str, Callable[[Fields], Message]]] = {
         ),
         "flash_dump_ack": lambda f: FlashDumpAck(f.integer("t"), f.opt_string("error")),
         "flash_write_ack": lambda f: FlashWriteAck(f.integer("t"), f.opt_string("error")),
+        "lcd_frame": _lcd_frame,
+        "lcd_read_ack": _lcd_read_ack,
         "uptime": _uptime,
         "sleep": _sleep,
         "stats": _stats,
@@ -1035,6 +1104,7 @@ DECODERS: dict[Sender, dict[str, Callable[[Fields], Message]]] = {
         ),
         "flash_dump": lambda f: FlashDump(),
         "flash_write": lambda f: FlashWrite(f.integer("offset"), f.string("path")),
+        "lcd_read": lambda f: LcdRead(f.string("path")),
         "stop": lambda f: Stop(),
     },
 }

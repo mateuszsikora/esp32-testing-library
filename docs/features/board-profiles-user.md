@@ -390,6 +390,7 @@ Each backend declares what it can give:
 | `i2c.*` | `model`: register devices in the runner, on the bus's pins; no tap | nothing: a device skips |
 | `wifi` | `model`: esp32sim's access point, the network behind it the harness's; no tap | `real`: the access points around the board; no tap |
 | `bluetooth` | `model`: the firmware's controller in the harness, with the test's devices on its air; the tap of the HCI between the firmware's host and it (`board.bluetooth.tap`) | nothing: `board.bluetooth` skips |
+| `display` | `model`: the frames of the ESP32-S3's RGB panel, which the runner keeps; on another chip `board.display` skips | nothing: `board.display` skips |
 
 On a real board the on-board peripherals are soldered on, so only the real part answers, and a tap
 on them would need a hardware sniffer. The `lines` fixture is no source in this table: on

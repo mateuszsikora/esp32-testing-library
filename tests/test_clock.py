@@ -22,13 +22,15 @@ from esp32tl.interfaces.console import Console, ConsoleLine, ConsoleLines
 from esp32tl.interfaces.lines import Lines
 from esp32tl.interfaces.modem import Modem as ModemRoute
 from esp32tl.interfaces.wifi import Wifi
-from esp32tl.link.boardlink import BoardLink, Interface, RunTo, Wire
+from esp32tl.link.boardlink import BoardLink, Interface, Request, RunTo, Wire
 from esp32tl.link.protocol import Console as ConsoleMessage
 from esp32tl.link.protocol import (
     FlashDump,
     FlashDumpAck,
     FlashWrite,
     FlashWriteAck,
+    LcdRead,
+    LcdReadAck,
     Reset,
     RunnerHello,
     Stop,
@@ -84,6 +86,8 @@ class Run:
         self.dumps: list[int] = []
         self.dump_error: str | None = None
         self.writes: list[tuple[int, FlashWrite]] = []
+        # The panel's pixels it was asked to write, with their turn.
+        self.reads: list[tuple[int, str]] = []
         self.stopped = False
         self.sent: list[object] = []
         self.runner = threading.Thread(target=self._run, daemon=True)
@@ -97,7 +101,11 @@ class Run:
             # What an interface sends at the turn comes before the turn's answer.
             *sent, reply = self.link.receive(Sync(t))
             self.sent += sent
-            while isinstance(reply, FlashDump | FlashWrite):
+            while isinstance(reply, FlashDump | FlashWrite | LcdRead):
+                if isinstance(reply, LcdRead):
+                    self.reads.append((t, reply.path))
+                    (reply,) = self.link.receive(LcdReadAck(t, None, None, None))
+                    continue
                 if isinstance(reply, FlashWrite):
                     self.writes.append((t, reply))
                     (reply,) = self.link.receive(FlashWriteAck(t, self.dump_error))
@@ -941,7 +949,7 @@ def test_a_flash_dump_the_end_of_the_run_cuts_short_returns() -> None:
 
 def test_the_test_is_over_while_the_runner_holds_a_dump_unanswered() -> None:
     clock = HeldClock()
-    results: list[int | RunTo | FlashDump | FlashWrite | None] = []
+    results: list[int | RunTo | Request | None] = []
     link = threading.Thread(target=lambda: results.append(clock.turn(0)))
     link.start()
     answer: list[FlashDumpAck | None] = [FlashDumpAck(99)]
@@ -966,6 +974,25 @@ def test_a_flash_write_is_answered_in_the_turn_the_link_is_held_at_and_moves_no_
     assert run.clock.write_flash(0x9000, "/tmp/nvs.bin") == FlashWriteAck(2 * S, run.dump_error)
     run.clock.wait(1 * S)
     assert run.clock.now == 3 * S
+
+
+def test_a_read_of_the_display_is_answered_in_the_turn_the_link_is_held_at() -> None:
+    run = Run()
+    run.clock.wait(2 * S)
+    syncs = list(run.syncs)
+    assert run.clock.read_display("/tmp/lcd.bin") == LcdReadAck(2 * S, None, None, None)
+    assert run.reads == [(2 * S, "/tmp/lcd.bin")]
+    assert run.syncs == syncs and run.clock.now == 2 * S
+    run.clock.wait(1 * S)
+    assert run.clock.now == 3 * S
+
+
+def test_a_read_of_the_display_once_the_run_has_ended_reads_nothing() -> None:
+    run = Run(end=1 * S)
+    with pytest.raises(RunEnded):
+        run.clock.wait(2 * S)
+    assert run.clock.read_display("/tmp/lcd.bin") is None
+    assert run.reads == []
 
 
 def test_a_flash_write_once_the_run_has_ended_writes_nothing() -> None:

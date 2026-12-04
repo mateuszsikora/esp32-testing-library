@@ -58,6 +58,7 @@
 //! the process at once, with 128 + the signal's number.
 mod chip;
 mod cli;
+mod display;
 mod hci;
 mod i2c;
 mod parent;

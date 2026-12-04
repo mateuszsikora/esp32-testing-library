@@ -427,6 +427,32 @@ set, puts each into its device when `Device::busy` is false and no earlier set f
 waits. Each set ends in an `Item::I2cSetAck`, `applied` or not, at the boundary's cycle, sent as
 `i2c_set_ack`; `power_off` drops the sets still waiting, after `end_i2c` and the restore.
 
+### The RGB panel
+
+`runner/src/display.rs` keeps the panel on the ESP32-S3's LCD_CAM RGB interface. esp32sim's S3
+calls `BoardModel::lcd_frame(w, h, rgb565)` from `dma_lcd_step` each time `w * h * bpp` bytes have
+come out of the FIFO the engine fills from GDMA (`esp32s3/src/bus/dma.rs:639-689`), with `bpp` 2
+for a 16-bit bus and 1 for an 8-bit one, and raises `LCD_VSYNC_INT`; the other chips never call it.
+`SocketBoard::lcd_frame` hands the frame to `Recorder::lcd_frame` with the cycle of the board's last
+tick, `SocketBoard::now`, which `advance_to` sets: the hook is given no cycle, and esp32sim calls
+`advance_to` at every tick of the S3, before the peripherals' work in it (`esp32s3/src/bus.rs:990`).
+`display::Panel::frame` compares the frame with the last one, its size and its bytes, and returns
+a `display::Frame` (`width`, `height`, `digest`, `pixels` in an `Rc<Vec<u8>>`) only for one that
+differs, or the first since `Panel::forget`; the digest, `display::digest`, is FNV-1a of 64 bits,
+computed for a change only. `Recorder::lcd_frame` logs it as `Recorded::Lcd`, its cycle raised to
+the log's last and to `taken_at`, as an I2C transfer's (`Recorder::no_earlier`).
+`Session::process_pending` sends each as `lcd_frame` (`protocol::lcd_frame`), not an event, and
+keeps the frame in `Session::shown`. `Session::reset`, which every reset goes through, the
+power-on of the supply's return among them, calls `Panel::forget`.
+
+`Session::take_turn` answers `lcd_read { path }` where it reads it, as `flash_dump`: with a frame in
+`shown`, `write_whole` writes its pixels to `path.partial` and renames it; `protocol::lcd_read_ack`
+goes out at the turn's `b` with the frame's size and digest, or three `null`s without one, and the
+error's text if there is one, flushed, and the loop goes on reading the same turn with a new
+deadline. `shown` is the last frame sent, not the panel's last: `process_pending` sends nothing past
+the block point before the turn
+([protocol 5.28](../protocol.md#528-lcd_frame-lcd_read-and-lcd_read_ack-ext-379)).
+
 ### The session
 
 With `--sd-spi`, `Session::take_turn` queues each `sd_card` as `Input::SdCard(image)` (a
@@ -437,7 +463,7 @@ line on stderr, and an `Item::SdCard { cycle, image, error }` on `pending`, whic
 ([protocol 5.19](../protocol.md#519-sd_card-and-sd_card_ack-ext-106)).
 
 With `--flash-out`, `Options.flash_out` is the path. `Session::take_turn` answers `flash_dump` where
-it reads it, without queueing anything: `write_flash` writes `Guest::flash` to `PATH.partial` and
+it reads it, without queueing anything: `write_whole` writes `Guest::flash` to `PATH.partial` and
 renames it, and `protocol::flash_dump_ack` goes out at the turn's `b`, flushed, with the error's text
 if there is one; the loop goes on reading the same turn, with a new deadline, since the write was
 not the peer's time. No slice runs, and

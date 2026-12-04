@@ -87,6 +87,9 @@ enum Act {
     /// A START to the address for a read, this many bytes read, and a STOP; what came back goes
     /// into `i2c_read`.
     I2cRead(u8, usize),
+    /// A complete frame of the LCD_CAM RGB interface, width, height and bytes, at the bus's tick
+    /// for that cycle, as esp32sim's ESP32-S3 hands it to the board.
+    Lcd(u32, u32, Vec<u8>),
 }
 
 /// A guest that does what its script says at the cycles it says, and records UART bytes the way
@@ -386,6 +389,10 @@ impl Guest for FakeGuest {
                         bytes
                     });
                     self.i2c_read.push((self.now, read));
+                }
+                Act::Lcd(width, height, bytes) => {
+                    self.board.advance_to(self.now);
+                    self.board.lcd_frame(width, height, &bytes);
                 }
             }
         }
@@ -5296,4 +5303,115 @@ fn a_set_for_an_idle_device_does_not_wait_for_another_devices_transfer() {
     assert_eq!(acks[0], (0x21, MS));
     assert_eq!(acks[1].0, 0x20);
     assert!(acks[1].1 >= ns(2 * MS_CYCLES), "{acks:?}");
+}
+
+/// `lcd_read` into `path`.
+fn lcd_read(path: &Path) -> String {
+    format!(r#"{{"type":"lcd_read","path":"{}"}}"#, path.display())
+}
+
+/// The digest of an `lcd_frame` or an `lcd_read_ack`, `None` for `null`.
+fn digest_of(msg: &Json) -> Option<u64> {
+    msg.get("digest")
+        .and_then(Json::as_str)
+        .map(|d| u64::from_str_radix(d, 16).unwrap())
+}
+
+#[test]
+fn only_a_frame_that_changes_the_picture_goes_out_and_each_boot_starts_anew() {
+    let a = vec![1, 0, 2, 0];
+    let b = vec![3, 0, 4, 0];
+    let reset = cycles(4 * MS);
+    let guest = FakeGuest::new(vec![
+        (cycles(MS), Act::Lcd(2, 1, a.clone())),
+        // the panel refreshes the same picture
+        (cycles(MS) + 100, Act::Lcd(2, 1, a.clone())),
+        (cycles(2 * MS), Act::Lcd(2, 1, a.clone())),
+        (cycles(3 * MS), Act::Lcd(2, 1, b.clone())),
+        (cycles(3 * MS) + 100, Act::Lcd(2, 1, b.clone())),
+        (reset, Act::Reset(12)),
+        // the new boot shows the same picture: its first frame is a change all the same
+        (reset + 100, Act::Lcd(2, 1, b.clone())),
+        (reset + 200, Act::Lcd(2, 1, b.clone())),
+    ]);
+    let r = run(0.01, guest, FakePeer::new(&[], idle(None, None)));
+    assert!(matches!(r.end, End::MaxSeconds), "{:?}", r.end);
+    let frames: Vec<(u64, u64, u64, Option<u64>)> = r
+        .peer
+        .of("lcd_frame")
+        .iter()
+        .map(|m| (num(m, "t"), num(m, "width"), num(m, "height"), digest_of(m)))
+        .collect();
+    assert_eq!(
+        frames,
+        [
+            (ns(cycles(MS)), 2, 1, Some(display::digest(&a))),
+            (ns(cycles(3 * MS)), 2, 1, Some(display::digest(&b))),
+            (ns(reset + 100), 2, 1, Some(display::digest(&b))),
+        ]
+    );
+    let frame = r.peer.of("lcd_frame")[0];
+    assert!(frame.get("seq").is_none(), "not an event");
+}
+
+#[test]
+fn lcd_read_writes_the_last_frame_sent_and_the_turn_goes_on() {
+    let out = FlashOut::new("lcd");
+    let path = out.0.clone();
+    let a = vec![0x1f, 0x00, 0xe0, 0x07];
+    // at 240 MHz `run` returns a bus cycle after B, as in
+    // `events_after_the_block_point_wait_for_the_next_turn`: the frame in that cycle is after B
+    let b = 1_500_001;
+    let mut guest = FakeGuest::new(vec![
+        (cycles(MS), Act::Lcd(2, 1, a.clone())),
+        (cycles(b), Act::Lcd(2, 1, vec![9, 9, 9, 9])),
+    ]);
+    guest.overshoot = 1;
+    let read_path = path.clone();
+    let mut turns = 0;
+    let peer = FakePeer::new(&[], move |turn| {
+        turns += 1;
+        let bound = match turns {
+            1 => Some(b),
+            2 => Some(2 * MS),
+            _ => None,
+        };
+        vec![lcd_read(&read_path), wait(turn.seq, bound, None)]
+    });
+    let r = run(0.003, guest, peer);
+    assert!(matches!(r.end, End::MaxSeconds), "{:?}", r.end);
+    let acks = r.peer.of("lcd_read_ack");
+    // turn 0: no frame yet, and no file
+    assert_eq!(num(acks[0], "t"), 0);
+    assert_eq!(acks[0].get("width"), Some(&Json::Null));
+    assert_eq!(acks[0].get("digest"), Some(&Json::Null));
+    // the turn at B: the frame of 1 ms, though the panel holds the next one already
+    assert_eq!(num(acks[1], "t"), b);
+    assert_eq!((num(acks[1], "width"), num(acks[1], "height")), (2, 1));
+    assert_eq!(digest_of(acks[1]), Some(display::digest(&a)));
+    assert_eq!(acks[1].get("error"), Some(&Json::Null));
+    assert_eq!(r.peer.of("lcd_frame").len(), 2);
+    // the last turn's read: the frame sent after the wait at B
+    assert_eq!(
+        digest_of(acks.last().unwrap()),
+        Some(display::digest(&[9, 9, 9, 9]))
+    );
+    assert_eq!(out.read(), [9, 9, 9, 9]);
+    assert_eq!(r.stats.turns, 3, "the reads took no turn of their own");
+}
+
+#[test]
+fn an_lcd_read_that_cannot_be_written_says_why_and_the_run_goes_on() {
+    let out = FlashOut::new("lcd-unwritable");
+    let path = out.0.join("no-such-directory").join("lcd.bin");
+    let guest = FakeGuest::new(vec![(cycles(MS) / 2, Act::Lcd(1, 1, vec![0, 0]))]);
+    let peer = FakePeer::new(&[], move |turn| {
+        vec![lcd_read(&path), wait(turn.seq, Some(turn.t + MS), None)]
+    });
+    let r = run(0.002, guest, peer);
+    assert!(matches!(r.end, End::MaxSeconds), "{:?}", r.end);
+    let ack = r.peer.of("lcd_read_ack")[1];
+    assert_eq!(num(ack, "width"), 1);
+    let error = ack.get("error").and_then(Json::as_str).unwrap();
+    assert!(error.contains("no-such-directory"), "{error}");
 }

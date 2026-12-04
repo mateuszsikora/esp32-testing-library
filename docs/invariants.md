@@ -2364,7 +2364,7 @@ this with staggered destinations, two retry batches and replies releasing the qu
   the C3 and C6),
   `tests/test_chips.py::TestOnESP32S3::test_a_station_with_the_wrong_password_takes_no_lease`
   (and on the C3 and C6),
-  `tests/test_pytest_plugin.py::test_every_chip_but_the_classic_one_has_its_esp32sim_gaps_decided`,
+  `tests/test_pytest_plugin.py::test_every_chip_has_its_esp32sim_gaps_decided`,
   `runner/src/cli/tests.rs::what_esp32sim_lacks_on_a_chip_is_a_usage_error`,
   `runner/src/cli/tests.rs::wifi_station_parses_and_refuses_conflicting_modes`,
   `runner/src/chip/tests.rs::the_profiles_say_what_esp32sim_models`
@@ -3167,3 +3167,37 @@ clones, and rejection of serial distributed execution before accessing hardware.
   `tests/test_http_server.py::test_a_reset_with_a_reply_pending_makes_the_devices_send_fail`,
   `tests/test_http_server.py::test_a_late_reply_never_reaches_a_session_that_took_the_socket_since`,
   `tests/test_http_server.py::test_a_later_sent_again_restarts_the_delay_and_gets_one_reply`
+
+## The display
+
+What the firmware shows on the ESP32-S3's RGB panel (`board.display`, protocol 5.28).
+
+- **326.** A frame identical to the one before it, in its size and every byte, adds no entry to
+  `frames` and sends no `lcd_frame`, however often the panel refreshes; a frame that differs adds
+  one, with its time on the board's clock and the digest of its bytes, and so does the first frame
+  of every boot, whatever it shows.
+  `runner/src/display/tests.rs::a_frame_that_repeats_the_last_one_is_no_change`,
+  `runner/src/display/tests.rs::the_first_frame_after_a_reset_is_a_change`,
+  `runner/src/socket_board/tests.rs::records_the_panels_frames_that_change_its_picture_at_the_last_tick`,
+  `runner/src/session/tests.rs::only_a_frame_that_changes_the_picture_goes_out_and_each_boot_starts_anew`,
+  `tests/test_rgb_panel.py::TestOnRgbPanel::test_a_panel_that_refreshes_the_same_picture_adds_no_frame`,
+  `tests/test_rgb_panel.py::TestOnRgbPanel::test_the_first_frame_after_a_reset_is_a_frame_whatever_it_shows`,
+  `tests/test_rgb_panel.py::TestOnRgbPanel::test_each_fill_is_the_next_frame_whole`
+  (and with the frame buffers in PSRAM, `TestOnRgbPanelPsram`)
+- **327.** `image()` returns the pixels of the last complete frame in `frames`, its digest that
+  frame's, even when the panel has taken a later one past the turn's block point, and only a frame
+  of the boot under way: before the first frame since power-on, and from a reset to the new boot's
+  first frame, a reset the link has brought or one the test asked for with `board.reset()` or
+  `board.power_on()` and the run has not reached yet, it raises `LookupError`, and with the board's
+  supply off `BoardOff`. The pixels cross the link only on `image()`.
+  `runner/src/session/tests.rs::lcd_read_writes_the_last_frame_sent_and_the_turn_goes_on`,
+  `tests/test_boardlink.py::test_an_lcd_read_ack_of_another_frame_than_the_last_sent_fails_the_link`,
+  `tests/test_rgb_panel.py::TestOnRgbPanel::test_the_first_frame_shows_the_quadrants`,
+  `tests/test_rgb_panel.py::TestOnRgbPanel::test_the_image_before_the_first_frame_says_so`,
+  `tests/test_rgb_panel.py::TestOnRgbPanel::test_the_first_frame_after_a_reset_is_a_frame_whatever_it_shows`,
+  `tests/test_rgb_panel.py::TestOnRgbPanel::test_the_board_off_has_no_image_nor_the_boot_before_a_power_cycle`
+  (and with the frame buffers in PSRAM, `TestOnRgbPanelPsram`)
+- **328.** On a chip other than the ESP32-S3, and on the serial backend, `board.display` skips the
+  test with the reason.
+  `tests/test_rgb_panel.py::test_another_chip_skips_with_the_reason`,
+  `tests/test_serial_backend.py::test_serial_capabilities_skip_at_the_call`

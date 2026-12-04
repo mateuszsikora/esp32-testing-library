@@ -82,6 +82,9 @@ done
 for chip in esp32s3 esp32c3 esp32c6; do
 	CHIP_IMAGES="$CHIP_IMAGES i2c_devices@$chip"
 done
+# An RGB panel on the LCD_CAM, whose frames esp32sim gives the board on the ESP32-S3 only, with its
+# frame buffers in internal RAM and in PSRAM.
+CHIP_IMAGES="$CHIP_IMAGES rgb_panel@esp32s3 rgb_panel_psram@esp32s3"
 family=firmware
 if [ "${1:-}" = --chips ]; then
 	shift
@@ -179,6 +182,7 @@ project_of() {
 	timer_wake) echo "$PWD/firmware/timer_wake" ;;
 	reset_reasons) echo "$PWD/firmware/reset_reasons" ;;
 	i2c_devices) echo "$PWD/firmware/i2c_devices" ;;
+	rgb_panel | rgb_panel_psram) echo "$PWD/firmware/rgb_panel" ;;
 	sd_remount) echo "$PWD/firmware/sd_remount" ;;
 	http_server) echo "$PWD/firmware/http_server" ;;
 	uart_rate_switch) echo "$PWD/firmware/uart_rate_switch" ;;
@@ -373,7 +377,7 @@ for entry in "$@"; do
 	firmware:pppos_client | firmware:bt_spp_initiator_psram | firmware:bt_spp_ota_v2)
 		defaults="$project/sdkconfig.defaults;$PWD/firmware/$image/sdkconfig.defaults"
 		;;
-	chips:hello_world_psram | *:hello_world_8mb | chips:hello_world_rev1)
+	chips:hello_world_psram | *:hello_world_8mb | chips:hello_world_rev1 | chips:rgb_panel_psram)
 		defaults=$PWD/firmware/$image/sdkconfig.defaults
 		;;
 	*) defaults= ;;

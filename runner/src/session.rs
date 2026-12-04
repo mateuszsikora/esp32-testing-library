@@ -40,6 +40,11 @@
 //! and read from them comes back through the board's log (`i2c_write`, `i2c_read`). The devices
 //! hold their declared bytes again when the supply goes off.
 //!
+//! On the ESP32-S3 each frame of the RGB panel that changes its picture goes to the peer
+//! (`lcd_frame`), and the peer's `lcd_read` writes the pixels of the last one sent to a file in the
+//! turn it comes in, which goes on (protocol 5.28). Every reset of the chip has the panel compare
+//! its next frame with nothing.
+//!
 //! With `--flash-out` the peer's `flash_dump` writes the whole flash to a file in the turn it comes
 //! in, which goes on, and so does the end of the run, however it ends (protocol 5.21).
 //!
@@ -50,6 +55,7 @@
 //! [`Guest`] and [`Link`] stand for the machine and the socket, so the tests run the loop
 //! against a scripted guest and a fake peer.
 use crate::cli;
+use crate::display;
 use crate::hci;
 use crate::i2c;
 use crate::protocol::{
@@ -609,6 +615,8 @@ pub struct Session<'a, G: Guest, L: Link> {
     sd_ids: BTreeSet<u64>,
     /// The peer's `i2c_set`s that came due while their device had a transfer under way, in order.
     held_sets: Vec<HeldSet>,
+    /// The panel's last frame sent as `lcd_frame`, whose pixels `lcd_read` writes.
+    shown: Option<display::Frame>,
     /// Under `--realtime`, once pacing has started: this wall instant is this emulated time, in
     /// nanoseconds.
     anchor: Option<(Instant, u64)>,
@@ -647,6 +655,7 @@ impl<'a, G: Guest, L: Link> Session<'a, G, L> {
             sleep: SleepWatch::new(0),
             sd_ids: BTreeSet::new(),
             held_sets: Vec::new(),
+            shown: None,
             anchor: None,
             resyncs: 0,
             stats: Stats {
@@ -1001,6 +1010,8 @@ impl<'a, G: Guest, L: Link> Session<'a, G, L> {
         self.pending.push_back(Item::Reset { cycle, cause, hint });
         // the reset stops the counter: the new boot's starts from it at the earliest
         self.uptime = UptimeWatch::new(cycle);
+        // the boot's first frame is a change, whatever it shows
+        self.shared.borrow_mut().panel.forget();
         self.sleep = SleepWatch::new(cycle);
         let routes = self.routes();
         self.pending.push_back(Item::Routes { cycle, routes });
@@ -1346,6 +1357,13 @@ impl<'a, G: Guest, L: Link> Session<'a, G, L> {
                     self.close_open()?;
                     self.send(&protocol::i2c_transfer(t, &transfer))?;
                 }
+                // not an event: nothing answers it; its pixels go only to an `lcd_read`
+                Item::Board(Recorded::Lcd { frame, .. }) => {
+                    self.close_open()?;
+                    let line = protocol::lcd_frame(t, frame.width, frame.height, frame.digest);
+                    self.send(&line)?;
+                    self.shown = Some(frame);
+                }
                 // not an event: nothing answers it
                 Item::I2cSetAck {
                     sda,
@@ -1690,7 +1708,7 @@ impl<'a, G: Guest, L: Link> Session<'a, G, L> {
                     if self.off_once_due(&inputs) {
                         self.guest.sync_flash();
                     }
-                    let error = write_flash(path, &self.guest.flash())
+                    let error = write_whole(path, &self.guest.flash())
                         .err()
                         .map(|e| format!("{}: {e}", path.display()));
                     // not an event, and the turn goes on: no input of it has been applied, and
@@ -1715,6 +1733,19 @@ impl<'a, G: Guest, L: Link> Session<'a, G, L> {
                         .map(|e| format!("{path}: {e}"));
                     // as `flash_dump`: the turn goes on, and the bus's clock has not moved
                     self.send(&protocol::flash_write_ack(b, error.as_deref()))?;
+                    self.flush()?;
+                    deadline = self.deadline();
+                }
+                Incoming::LcdRead { path } => {
+                    // the frame the peer was last told of, which may lie behind the panel's own
+                    // last frame: those after the block point go out after the `wait`
+                    let frame = self.shown.as_ref();
+                    let error = frame
+                        .and_then(|f| write_whole(Path::new(&path), &f.pixels).err())
+                        .map(|e| format!("{path}: {e}"));
+                    let frame = frame.map(|f| (f.width, f.height, f.digest));
+                    // as `flash_dump`: the turn goes on, and the bus's clock has not moved
+                    self.send(&protocol::lcd_read_ack(b, frame, error.as_deref()))?;
                     self.flush()?;
                     deadline = self.deadline();
                 }
@@ -2198,19 +2229,20 @@ impl<'a, G: Guest, L: Link> Session<'a, G, L> {
     }
 }
 
-/// Writes the whole flash to `path`, through a file beside it and a rename: whoever reads `path`
-/// finds one instant's flash, or none (protocol 5.21).
-fn write_flash(path: &Path, flash: &[u8]) -> std::io::Result<()> {
+/// Writes `bytes` to `path`, through a file beside it and a rename: whoever reads `path` finds
+/// the bytes of one instant whole, or the file from before: the whole flash (protocol 5.21), a
+/// frame of the panel (5.28).
+fn write_whole(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let mut partial = path.as_os_str().to_owned();
     partial.push(".partial");
-    std::fs::write(&partial, flash)?;
+    std::fs::write(&partial, bytes)?;
     std::fs::rename(&partial, path)
 }
 
 /// The flash at the end of a run. A file that cannot be written changes nothing of how the run
 /// ended: the first cause decides the exit code.
 pub fn write_flash_at_end(path: &Path, flash: &[u8]) {
-    if let Err(e) = write_flash(path, flash) {
+    if let Err(e) = write_whole(path, flash) {
         eprintln!(
             "esp32tl-runner: cannot write the flash: {}: {e}",
             path.display()

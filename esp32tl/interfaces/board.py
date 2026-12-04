@@ -13,6 +13,7 @@ from esp32tl.flash import FlashSnapshot, Namespaces
 from esp32tl.interfaces.bluetooth import Bluetooth
 from esp32tl.interfaces.condition import Condition, FirstFrom
 from esp32tl.interfaces.console import Clocked, Console
+from esp32tl.interfaces.display import Display
 from esp32tl.interfaces.gnss import Gnss
 from esp32tl.interfaces.i2c import I2cBus
 from esp32tl.interfaces.lines import Lines
@@ -289,6 +290,12 @@ class Board(ABC):
     def bluetooth(self) -> Bluetooth:
         return self._get_bluetooth()
 
+    @property
+    def display(self) -> Display:
+        """The panel on the chip's RGB interface: the frames the firmware shows on it. A backend
+        that cannot see them skips the test, with the reason."""
+        return self._get_display()
+
     @abstractmethod
     def uart(self, role: str) -> Uart: ...
 
@@ -307,6 +314,9 @@ class Board(ABC):
 
     @abstractmethod
     def _get_bluetooth(self) -> Bluetooth: ...
+
+    @abstractmethod
+    def _get_display(self) -> Display: ...
 
     @abstractmethod
     def power_on(self, utc: datetime | None = None) -> None: ...

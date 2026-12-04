@@ -340,6 +340,10 @@ The SD card, Wi-Fi and modem supply their writer's lock for these reads.
 | `I2cBus(bus, route, *, asked=..., log=None, now=..., started=..., ended=...)` | class, `esp32tl/interfaces/i2c.py`, a `BoardLink` `Interface` named `i2c.<bus>` with no wire and `i2c_bus` `(route.sda, route.scl)` | `device(address, *, pointer=1, contents=b"")` an `I2cDevice`, `devices`; for the backend, `runner_args()` (the `--i2c-device` arguments, with a contents file in its temporary directory for a device whose declared bytes are not all zero), `power_off(t)`, `power_on(t)`, `close()`, `report()` and `properties()`; for the link, `inputs(now)` and `i2c_transfer(message)` |
 | `I2cDevice` | class, `esp32tl/interfaces/i2c.py` | `bus`, `address`, `pointer`, `name` (`i2c.main 0x20`), `size`; `writes` and `reads` (`History` views of `I2cWrite` and `I2cRead`), `next_write(register=None)` (`Condition[I2cWrite \| None]`, a `FirstFrom`), `contents(register, length=1)`, `set(register, data)` |
 | `I2cWrite(at, register, data)`, `I2cRead(at, register, data)` | frozen dataclasses, `esp32tl/interfaces/i2c.py` | `at` a `Duration`, `register` an `int` or `None`, `data` `bytes`; `I2cRead.length` is `len(data)` |
+| `Board.display` | property, `esp32tl/interfaces/board.py`, through the abstract `_get_display()` | The panel on the chip's RGB interface, a `Display`; esp32sim skips on a chip other than the S3, serial everywhere |
+| `Display(frames, read)` | class, `esp32tl/interfaces/display.py` | `frames` (a `Sequence[DisplayFrame]` the backend gives, a `History` on esp32sim), `next_frame()` (`Condition[DisplayFrame \| None]`, a `FirstFrom`), `image()`, which calls `read` |
+| `DisplayFrame(at, width, height, digest)`, `DisplayImage(width, height, rgb565, digest)` | frozen dataclasses, `esp32tl/interfaces/display.py` | `at` a `Duration`, `digest` 16 lowercase hexadecimal digits; `DisplayImage` refuses `rgb565` of other than `width * height * 2` bytes (`ValueError`), keeps it out of its `repr`, and has `pixel(x, y)` and `save_png(path)` |
+| `rgb888(value)`, `png(width, height, rgb565)` | functions, `esp32tl/interfaces/display.py` | An RGB565 value as 8-bit `(r, g, b)`, each channel's top bits repeated into its low ones; the bytes of a PNG, 8-bit RGB, filter type 0 on every row, one `IDAT` from `zlib.compress`, through a cached table of the 65,536 values |
 | `Board.app_sha256` | abstract property, `esp32tl/interfaces/board.py` | The app image's SHA-256, from `app_image_sha256`, or `None` when the build has none: `CardCache`'s key |
 | `SdCard.owned_image()` | method, `esp32tl/interfaces/sd_card.py` | A `CardImage` with nothing at its path yet, in the slot's temporary directory |
 | `fat32_clusters(size_mb, cluster_kb)` | function, `esp32tl/interfaces/sd_card.py` | The clusters of a FAT32 file system on a whole card, with FATs just long enough, as mformat makes them |
@@ -1028,6 +1032,35 @@ reports the devices lost, also when `power_off` and `power_on` come at one insta
 `tests/test_i2c_devices.py` covers this without the emulator; `tests/test_i2c_firmware.py` runs
 `firmware/i2c_devices` on the classic ESP32, the S3, the C3 and the C6, and the skip on the P4 and the
 S31.
+
+### The display
+
+`Display` is no interface of the link: the panel has no pins and sends nothing into the chip.
+`BoardLink` keeps every `lcd_frame` the runner sends in `frames`, from power-on, whether or not the
+test has asked for `board.display`, and the esp32sim backend's `Display` reads it through a
+`History` that makes a `DisplayFrame` of each. `board.display` calls `_get_display()`, which on
+esp32sim asks `_declared` for a `display` with the `model` source: the capability declaration and
+`CHIP_GAPS`, where every chip but the S3 has `NO_DISPLAY`, decide the skip. It may come before or
+after power-on. Serial's `_get_display()` skips at once.
+
+`image()` calls the backend's `_display_image()`: `refuse_board`, `BoardOff` before the first
+power-on, `RunEnded` once the run is over, `BoardOff` with the supply off, and `LookupError` when
+`link.frames` has no frame after the latest reset, the link's last `reset` or one the test asked for
+with `board.reset()` or `board.power_on()` that the link has not brought yet, read while the link is
+held, so the test never gets the picture of a boot before the last reset; then `HeldClock.read_display(path)` with
+`lcd.bin` beside the link's socket, which has the link send `LcdRead` in the turn it is held at,
+after the board's inputs of that turn, and hands the hold the runner's `LcdReadAck`. `BoardLink._answered` fails the link when the acknowledgement's
+frame is not the last of `frames`, `the runner's lcd_read_ack is of 160x120, digest …, and the last
+lcd_frame it sent of …`. `None` from the clock, the run over meanwhile, raises `RunEnded`; an `error`,
+`BackendError`; an acknowledgement without a frame, which the link's check leaves impossible here,
+`BackendError` too. The backend reads the file,
+removes it, writes `board.display.image()` into the `RunLog`, and makes the `DisplayImage`; one
+whose bytes are not two a pixel, as esp32sim's frame of an 8-bit bus would be, is a `BackendError`.
+
+`tests/test_display.py` covers the pixel arithmetic, the PNG, `next_frame` and the messages without
+the emulator, `tests/test_boardlink.py` and `tests/test_clock.py` the request in a held turn, and
+`tests/test_rgb_panel.py` runs `firmware/rgb_panel` and `rgb_panel_psram` on the S3 and the skip on
+the C3.
 
 ### The Wi-Fi station
 
