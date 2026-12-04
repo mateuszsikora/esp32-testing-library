@@ -3201,3 +3201,36 @@ What the firmware shows on the ESP32-S3's RGB panel (`board.display`, protocol 5
   test with the reason.
   `tests/test_rgb_panel.py::test_another_chip_skips_with_the_reason`,
   `tests/test_serial_backend.py::test_serial_capabilities_skip_at_the_call`
+
+## The device's WebSocket client
+
+- **329.** The network's HTTP server sends its WebSocket frames unmasked, and every frame from the
+  device's client must be masked: an unmasked one fails the connection with a close frame carrying
+  1002 and the server's FIN, is logged as `failed`, and makes `closed`, `next_message` and the
+  sends raise its `ValueError`; the messages before it in the same data are kept. Once both close
+  frames have crossed, whichever went first, the server closes the TCP connection.
+  `tests/test_net_websocket.py::test_the_device_s_messages_are_recorded_and_the_server_s_frames_are_unmasked`,
+  `tests/test_net_websocket.py::test_an_unmasked_frame_from_the_device_fails_the_connection_with_1002`,
+  `tests/test_net_websocket.py::test_the_device_closes_and_the_server_answers_then_closes_tcp`,
+  `tests/test_net_websocket.py::test_the_test_closes_and_the_server_closes_tcp_on_the_device_s_answer`,
+  `tests/test_websocket_client.py::test_a_close_with_1001_is_answered_and_the_device_starts_again`
+- **330.** A message from the device is in `peer.messages` and given to `on_message` once, as soon
+  as its last frame arrives, at that frame's time on the board's clock; what the handler sends goes
+  in the same turn, before anything the device sends later is read. A handler's exception, and a
+  value it returns, go to the test's `test_error` once the data that brought the message is read,
+  and the connection stays open; a handler that resets the connection ends the reading of that
+  data, so the messages behind its message are neither recorded nor handled.
+  `tests/test_net_websocket.py::test_on_message_answers_each_message_once_at_its_arrival`,
+  `tests/test_net_websocket.py::test_an_on_message_error_goes_to_the_test_and_the_connection_goes_on`,
+  `tests/test_net_websocket.py::test_without_a_board_a_handler_s_error_is_raised_once_the_bytes_are_read`,
+  `tests/test_net_websocket.py::test_through_tcp_the_handler_answers_in_the_segment_s_turn_and_reset_sends_a_rst`,
+  `tests/test_net_websocket.py::test_a_reset_in_the_handler_ends_the_reading_of_its_segment`,
+  `tests/test_websocket_client.py::test_on_message_answers_the_device_as_its_messages_arrive`
+- **331.** Every request for a path served by `network.http.websocket` is recorded in
+  `network.http.requests`: an accepted upgrade, whose `101` carries RFC 6455's
+  `Sec-WebSocket-Accept` for its key; one the test's `refuse` answers; and one that is no valid
+  upgrade, which gets `400 Bad Request` with its reason. No connection is opened for the last two.
+  `tests/test_net_websocket.py::test_an_upgrade_gets_a_101_with_rfc_6455_s_accept_value`,
+  `tests/test_net_websocket.py::test_a_request_for_the_path_that_is_no_valid_upgrade_gets_400`,
+  `tests/test_net_websocket.py::test_a_refused_upgrade_gets_the_test_s_response_and_is_recorded`,
+  `tests/test_websocket_client.py::test_a_refused_handshake_is_tried_again_after_2_s`

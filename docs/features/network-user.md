@@ -982,7 +982,8 @@ address, as `network.http`. Until the test serves a path, every request gets `40
 | `serve(path, response=b"", *, status=None, content_type=None, headers=None, reason=None)` | Answer every request for `path` from now on, replacing what was served there before, a handler included. `response` is an `HttpResponse`, an `HttpHangUp`, a handler (below), or the body of an `HttpResponse` with `status` (200 when not given), `content_type`, `headers` (a dict) and `reason`, so that `serve("/", "text")` is `serve("/", HttpResponse(body="text"))` |
 | `next_request(path=None, *, method=None)` | Condition returning the first request, for `path` and with `method` when given, recorded **after this method call** |
 | `find_request(path=None, *, method=None)` | Immediate history query returning the first recorded request with the same filters, or `None` |
-| `requests` | Every request recorded, in order; refused requests are not |
+| `requests` | Every request recorded, in order; the requests the server could not read (malformed, too large, with a `Transfer-Encoding`, [below](#a-server-that-hangs-up)) are not, while every request it answers, a [WebSocket upgrade](#answer-the-devices-websocket-client) it refuses included, is |
+| `websocket(path, *, subprotocol=None, refuse=None, on_message=None)` | Accept the device's WebSocket client at `path` from now on, replacing what was served there, and return its `WebSocketEndpoint` ([below](#answer-the-devices-websocket-client)) |
 | `HttpResponse(status=200, body=b"", *, content_type=None, headers=None, after=None, reason=None)` | A response, from `esp32tl`. `status` is any final status, from 200 to 599 ([below](#any-final-status)); `reason` is the phrase of its status line, `http.HTTPStatus`'s for the status, with RFC 9110's for four of them ([below](#any-final-status)), unless given, and `HttpResponse(...).reason` reads it. A `str` body goes as UTF-8 with `text/plain; charset=utf-8`, `bytes` with `application/octet-stream`, unless `content_type` names another; `headers` (a dict, or name and value pairs, which may repeat a name) are added as given; `after` (a `Duration`) writes it that much later on the board's clock than the request came |
 | `HttpHangUp(*, how="close", after=None)` | No response, from `esp32tl`: the server ends the connection without writing a byte, with a FIN for `how="close"` and a RST for `how="reset"`; `after` (a `Duration`) ends it that much later on the board's clock than the request came ([below](#a-server-that-hangs-up)) |
 
@@ -1022,7 +1023,9 @@ for `HEAD`, whose `Content-Length` is still the body's), and closes the connecti
 `205 Reset Content` takes no body either (RFC 9110 15.3.6), and is sent with its `Content-Type` and `Content-Length: 0`. A path nobody
 serves gets `404 Not Found` with the body `not found\n`, and is kept in `requests`. The transcript
 logs each answer as `http: GET / → 200`. The one request that gets no response at all is one served
-an [`HttpHangUp`](#a-server-that-hangs-up). For HTTPS, put the same server behind TLS on another port:
+an [`HttpHangUp`](#a-server-that-hangs-up). The one connection that stays open after its answer is an
+upgrade accepted by a [WebSocket endpoint](#answer-the-devices-websocket-client), whose `101` hands
+it over to the WebSocket. For HTTPS, put the same server behind TLS on another port:
 `network.listen(443, network.http, tls=ca)` ([TLS](#dns-time-and-services)).
 
 ### Any final status
@@ -1227,6 +1230,165 @@ neither text nor bytes (`HttpResponse: the body is text or bytes, not 42`), a re
 text (`HttpResponse: the reason is text, not 1`), a header name or value
 that is not text (`HttpResponse: 'X-N': 1 is not a header field of text`) and an `after` that is
 not a `Duration` (`HttpResponse: after takes a Duration, as seconds(5), not 5`).
+
+## Answer the device's WebSocket client
+
+Firmware whose WebSocket client connects to a server, ESP-IDF's `esp_websocket_client` or Arduino's
+WebSocketsClient talking to a home-automation hub, a dashboard or a remote console, is tested with
+`network.http.websocket(path)`: the network's HTTP server accepts the device's upgrade for `path`
+with `101 Switching Protocols`, on the board's clock, and the test then pushes messages to the
+device, answers its messages, closes or resets the connection. It is the other direction of
+[`network.websocket`](#talk-websocket-to-the-devices-server), with the same names for the same
+things. `firmware/websocket_client` ([validation firmware](validation-firmware-user.md#websocket_client))
+connects to `ws://10.64.0.1/ws`, sends `hello`, prints each message it receives, answers the text
+`ping-app` with `pong-app`, and connects again 2 s after the connection drops.
+
+```python
+import pytest
+from esp32tl import WebSocketMessage, WebSocketPeer
+from esp32tl.units import seconds
+
+pytestmark = pytest.mark.app_path("../firmware/websocket_client")
+
+
+def test_the_device_answers_its_hub(board, wifi, console):
+    network = wifi.access_point("myssid", password="mypassword")
+
+    def answer(message: WebSocketMessage, peer: WebSocketPeer) -> None:
+        # Called as each message arrives, at its time on the board's clock.
+        if message.text == "hello":
+            peer.send_text("welcome")
+
+    endpoint = network.http.websocket("/ws", on_message=answer)
+    arrived = endpoint.next_connection()
+    board.power_on()
+    peer = board.wait_until(arrived, within=seconds(30))
+    board.wait_until(console.line(r'^websocket_client: <- text "welcome"$'), within=seconds(5))
+    peer.send_text("ping-app")
+    assert board.wait_until(peer.next_message(), within=seconds(1)).text == "pong-app"
+    peer.close(1001, "going away")
+    assert board.wait_until(peer.closed, within=seconds(2)).code is None
+```
+
+`network.http.websocket(path, *, subprotocol=None, refuse=None, on_message=None)` returns a
+`WebSocketEndpoint`. From then on a request for `path` is answered so:
+
+- A valid upgrade, a `GET` in HTTP/1.1 with `Host`, `Upgrade: websocket`, `Connection: Upgrade`,
+  one `Sec-WebSocket-Key` of 16 bytes in base64 and `Sec-WebSocket-Version: 13` (RFC 6455 §4.2.1),
+  gets `HTTP/1.1 101 Switching Protocols` with `Upgrade: websocket`, `Connection: Upgrade`, the key's
+  `Sec-WebSocket-Accept` and, when the device listed `subprotocol` in its `Sec-WebSocket-Protocol`,
+  `Sec-WebSocket-Protocol: <subprotocol>`. A subprotocol the device did not offer is not sent, and no
+  extension is ever accepted, so a device that offers `permessage-deflate` goes on without it. The
+  connection is a `WebSocketPeer` in `endpoint.connections`.
+- With `refuse`, an `HttpResponse`, every upgrade gets that response instead, as
+  `refuse=HttpResponse(401, headers={"WWW-Authenticate": "Bearer"})`, and the connection closes
+  after it, as for any response; its `after` delays it. To accept the device's next attempt, call
+  `network.http.websocket(path)` again without `refuse`.
+- Anything else, a `POST`, an HTTP/1.0 request, a plain `GET` with no upgrade, a wrong key or
+  version, gets `400 Bad Request` with the body `not a WebSocket upgrade: <why>\n`, as `not a
+  WebSocket upgrade: no Upgrade: websocket` or `not a WebSocket upgrade: Sec-WebSocket-Version '8',
+  not 13`; a wrong version also gets `Sec-WebSocket-Version: 13`, as RFC 6455 §4.2.2 asks.
+
+Every one of these requests, the accepted, the refused and the invalid, is recorded in
+`network.http.requests` like any other, so `next_request("/ws")` and `find_request("/ws")` see it.
+The path is checked as `serve` checks it (`http.websocket: 'ws' is not a path, which starts with
+/`); a later `serve` or `websocket` on the same path replaces the endpoint, and the connections it
+accepted stay open. `subprotocol` is an RFC 9110 token (`ValueError` otherwise), `refuse` an
+`HttpResponse` and `on_message` a function (`TypeError` otherwise).
+
+| `WebSocketEndpoint` API | Meaning |
+|---|---|
+| `connections` | Every connection the endpoint accepted, in order, a read-only view of `WebSocketPeer`s |
+| `next_connection()` | Condition returning the first connection the endpoint accepts after the call; its timeout names `the next WebSocket connection to '/ws'` |
+| `path`, `subprotocol`, `refuse`, `on_message` | What `websocket` was given |
+
+| `WebSocketPeer` API | Meaning |
+|---|---|
+| `request` | The upgrade, an `HttpRequest`, the one in `network.http.requests` |
+| `send_text(text)`, `send_binary(data)` | Send one text frame, `text` in UTF-8, or one binary frame, at the board's current instant |
+| `ping(data=b"")` | Send a ping, at most 125 bytes; the device's pong lands in `pongs` |
+| `close(code=1000, reason="")` | Send a close frame and leave the connection to the device's answer, which `closed` returns; then the server closes the TCP connection. `code=None` sends an empty close frame. A second call, or one once the device has closed, the connection has ended or a protocol error has failed it, does nothing |
+| `reset()` | End the TCP connection with a RST at once, with no close frame, as a server that vanishes: the device's next read or send fails |
+| `messages`, `next_message(*, text=None)` | Every whole message from the device, and the condition for the next, as on [`WebSocketConnection`](#talk-websocket-to-the-devices-server) |
+| `pongs`, `next_pong(data=None)` | Every pong from the device, and the condition for the next |
+| `closed` | Condition returning the device's close frame, whoever closed first: `WebSocketClose` with `at`, `code` (`None` for an empty one) and `reason` |
+| `path`, `subprotocol`, `name` | The path, the subprotocol the server chose (`None` for none), and `WebSocket 10.64.0.2:62612 /ws`, the device's address and the port its connection comes from, as conditions and errors name it |
+
+What the device sends is read as it arrives, whether or not the test polls, as on the test's own
+client: a fragmented message is reassembled and lands in `messages` at its last frame's time; a
+ping is answered at once with a pong carrying its payload; a close frame is answered with one
+carrying its code unless the test's went first, and once both have crossed the server closes the
+TCP connection, as RFC 6455 §7.1.1 has the server close first. `esp_websocket_client` answers the
+test's close with an empty close frame, so `closed` returns `code` `None` there. After `close()`
+the device's messages still land until its close frame, and `send_text`, `send_binary` and `ping`
+raise `ValueError: WebSocket 10.64.0.2:62612 /ws: send_text after close()`; once the device has
+closed or the connection has ended they raise `ConnectionEnded`, as `WebSocket 10.64.0.2:62612
+/ws: its TCP connection was reset by the test: nothing more reaches the device` or `…: its TCP
+connection ended: …`. `closed`, `next_message` and `next_pong` raise `ConnectionEnded` once the
+device can send nothing more and has not sent what they wait for, as on the client.
+
+The server's frames are not masked, as RFC 6455 §5.1 has it; every frame from the device must be.
+An unmasked frame from the device, or any other protocol error the [client
+lists](#talk-websocket-to-the-devices-server), fails the connection: the server sends a close frame
+with 1002 (1007 for invalid UTF-8, 1009 for a message over 1 MiB), closes the TCP connection, logs
+`websocket: 10.64.0.2:62612 failed: WebSocket 10.64.0.2:62612 /ws: an unmasked frame from a
+client`, and `closed`, `next_message`, `next_pong` and the sends raise that `ValueError`; the
+messages before the bad frame are kept.
+
+### Answer the device's messages as they arrive
+
+`on_message`, when given, is called with each whole message from the device and the
+`WebSocketPeer` it came on, once, as soon as the message is complete, at its `at` on the board's
+clock, after it is in `peer.messages`. It may send on the peer, so a request and response protocol
+is answered in the turn the request arrives, with no condition to poll, as the HTTP server's
+[handler](#a-handler-computes-the-response) answers a request: what it sends goes at the message's
+instant. Pings, pongs and close frames do not call it. It runs in the link's thread under the same
+rules as the HTTP server's handler: it must not wait on the board nor call it (`board.wait_until:
+called from the WebSocket endpoint's on_message handler for '/ws': a handler must not wait`), and
+`board.now` there is the last turn the test saw: use `message.at`.
+
+It returns nothing: a handler that returns a value, as one that meant it as the answer, is an error,
+`TypeError: http.websocket: the on_message handler for '/ws' returned 'pong', not None: send the
+answer with the peer's send_text or send_binary`. An exception in it, `pytest.fail` and
+`pytest.skip` included, is a test error, as a handler's of `serve`: the transcript logs `websocket:
+10.64.0.2:62612 on_message failed: KeyError: 'x'`, the message stays in `messages`, the connection
+stays open and later messages still call the handler, and the test's wait raises the exception at
+the next turn of the link. A handler that calls `peer.reset()` ends the reading there: the
+messages the device sent behind that one, in the same segment, are not read, nor given to the
+handler, as a server that vanished would not have read them. Without a board, an `HttpServer` driven directly raises it from the
+`on_data` that brought the message, once all of that data's frames are read.
+
+### A device's duplicate, late or missing answer
+
+A test checks what the firmware does with what a real server gets wrong by sending it: the same
+message twice (`peer.send_text(x)` twice; the device sees two messages), an answer later than its
+deadline (`board.wait(seconds(3))` before `send_text`, or no answer at all), a close at any time
+(`peer.close(1001, "going away")`), or a dropped connection (`peer.reset()`). In
+`tests/test_websocket_client.py`, `esp_websocket_client` prints a duplicate twice, prints a close
+`1001` and starts again 2 s after its client task ended, and, after a reset or a refused handshake
+(`websocket_client: error, handshake status 401`), connects again 2 s later.
+
+A lost link leaves the device's WebSocket open and silent, as its other connections
+([a lost link and the Will](#a-lost-link-and-the-will)): the test's sends go nowhere, and the
+device's own keepalive, its pings for `esp_websocket_client`, ends it.
+
+The transcript and the report's network section have the endpoint's events beside the TCP stream
+bytes, named by the device's address and port: `http: GET /ws → 101`, `websocket: 10.64.0.2:62612
+GET /ws open` (`…, subprotocol 'chat'` when one was chosen), `websocket: 10.64.0.2:62612 GET /ws
+refused with 401` or `refused with 400: no Upgrade: websocket`, `websocket: 10.64.0.2:62612 ← text 5
+bytes` for what the device sent (`← binary`, `← ping`, `← pong`, `← close 1000 'bye'`, `← close` for
+an empty one), `websocket: 10.64.0.2:62612 → text 8 bytes` for what the test sent (`→ binary`, `→
+ping`, `→ pong`, `→ close 1001`), `websocket: 10.64.0.2:62612 reset by the test`, `websocket:
+10.64.0.2:62612 ended with no close frame: its TCP connection ended` and `websocket:
+10.64.0.2:62612 failed: …`.
+
+The endpoint is a path of `network.http`, so it answers on whatever port the server listens on, TCP
+80, and behind TLS too when the test puts the server there with
+`network.listen(443, network.http, tls=ca)`: `tests/test_net_tls.py` opens one through the TLS
+server with Python's `ssl` as the client, exchanges a message and resets it, but no validation
+image has a `wss://` client yet, so no firmware has been run against it. It accepts no
+extension, so no `permessage-deflate`, and never fragments what it sends
+([decision](../decisions/harness.md#the-networks-http-server-answers-the-devices-websocket-client-at-a-path)).
 
 ## Addresses behind the access point
 

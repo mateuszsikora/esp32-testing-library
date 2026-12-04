@@ -6234,3 +6234,52 @@ reference image of its own; comparing stays the test's.
 the same picture is the test's, and the PNG and `pixel` give it what it needs. **Rejected:** a
 digest computed in the harness from the pixels: the runner's comes with every change, without the
 pixels.
+
+## The network's HTTP server answers the device's WebSocket client at a path
+
+Status: decided (#381)
+
+Firmware whose WebSocket client connects to a server is tested with `network.http.websocket(path,
+*, subprotocol=None, refuse=None, on_message=None)`, which returns a `WebSocketEndpoint`: the
+network's HTTP server answers a valid upgrade for `path` with `101 Switching Protocols` and hands
+the connection's stream to a `WebSocketPeer`, on the board's clock. The endpoint is a path of
+`network.http`, not a service of its own on a port, because the device's client reaches a server
+by URL, and `network.http` is already the server every network runs at every address: `serve` and
+`websocket` share the paths, and the later call on a path replaces the earlier, as `serve` does. The
+upgrade is recorded in `network.http.requests` like any other request, so `next_request` and
+`find_request` see a refused or an invalid one too. A request for the path that is no valid upgrade
+gets `400 Bad Request` with the reason in its body, as RFC 6455 §4.2.1 asks, rather than being
+served as a plain path: a firmware that loses its `Upgrade` header should fail its test, not get a
+`404`. `refuse`, an `HttpResponse`, answers every upgrade with it, so a test checks the device's
+reaction to a 401 or a 503; to accept the next attempt, the test serves the path again. A refusal
+that is a function of the request is not offered yet: no test asks for one.
+
+The peer shares the test's client's code, the base `_WebSocket` in `esp32tl/net/websocket.py`, and
+so its names (`messages`, `next_message`, `send_text`, `send_binary`, `ping`, `pongs`, `next_pong`,
+`close`, `closed`, `reset`) and their meaning, as #380 asked. Its frames are unmasked and the
+device's must be masked (RFC 6455 §5.1); once both close frames have crossed, the server closes the
+TCP connection, as §7.1.1 has it. Its name is the device's address and port, `WebSocket
+10.64.0.2:62612 /ws`, the one identity the server has for a connection the device opened.
+
+`on_message(message, peer)` is called once per whole message, as it is routed, at its time on the
+board's clock, after the message is in `peer.messages`, and may send on the peer: a request and
+response protocol is answered in the turn the request arrives, as `broker.on_publish` and
+`serve(path, handler)` answer theirs. It returns nothing: a value returned is a `TypeError` to the
+test, because a handler written to return its answer would otherwise send nothing and pass. Its
+exceptions go to the test as a handler's of `serve` do, once the rest of the data that brought the
+message is read; the connection stays open.
+
+**Rejected:** a `wss://` endpoint of its own. The issue rejected it because `network.http` had no
+TLS listener; it does, `network.listen(443, network.http, tls=ca)`, and the endpoint, a path of
+that server, answers behind it too: a unit test drives it through the TLS server with Python's
+`ssl` as the client. No firmware test covers a `wss://` client yet; a validation image with one is
+left for when a test asks for it.
+
+**Rejected:** extensions, `permessage-deflate` above all. The server never accepts one, so a device
+that offers it falls back to none, as RFC 6455 §9.1 provides.
+
+**Rejected:** a server on a port of its own. The endpoint follows `network.http`'s ports, TCP 80
+and wherever the test listens with it.
+
+**Rejected:** a `next_connection` that consumes, or a `connection` property for the latest.
+`connections` is a history and `next_connection` starts at its call, as every `next_*` does.

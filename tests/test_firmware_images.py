@@ -420,6 +420,23 @@ def test_http_server_is_a_wifi_station_with_esp_http_server() -> None:
     assert all(Path(f.file_path).is_file() for f in app.flash_files)
 
 
+def test_websocket_client_is_a_wifi_station_with_esp_websocket_client() -> None:
+    app = idf_app("websocket_client")
+    build = FIRMWARE / "websocket_client" / "build"
+    assert app.target == "esp32"
+    assert [(f.offset, Path(f.file_path).relative_to(build)) for f in app.flash_files] == [
+        (0x1000, Path("bootloader/bootloader.bin")),
+        (0x8000, Path("partition_table/partition-table.bin")),
+        (0x10000, Path("websocket_client.bin")),
+    ]
+    # esp_websocket_client is built only with ESP-IDF's WebSocket transport
+    assert app.sdkconfig["WS_TRANSPORT"] is True
+    # esp-protocols' esp_websocket_client, fetched by pppos_client's script, not the registry's
+    [component] = (build / "dependencies").glob(".esp-protocols-*/components/esp_websocket_client")
+    assert (component / "idf_component.yml").read_text().startswith('version: "1.4.0"\n')
+    assert all(Path(f.file_path).is_file() for f in app.flash_files)
+
+
 def test_bt_spp_initiator_has_the_classic_esp32_flash_layout() -> None:
     app = idf_app("bt_spp_initiator")
     build = FIRMWARE / "bt_spp_initiator" / "build"

@@ -654,3 +654,32 @@ def test_a_reset_after_a_close_reaches_tcp_once_and_a_close_goes_once() -> None:
     inner.close(reset=True)
     inner.close()
     assert inner.closed == 1 and ended == [False, True]
+
+
+def test_a_websocket_endpoint_answers_behind_tls() -> None:
+    from esp32tl.net.websocket import TEXT, FrameDecoder, encode_frame
+
+    net = Internet(lambda: 0)
+    ca = CertificateAuthority(["broker.example"])
+    listener = net.listen(443, net.http, tls=ca)
+    endpoint = net.http.websocket("/ws", on_message=lambda m, peer: peer.send_text(m.text or ""))
+    client = connect(listener, client_context(ca))
+    client.tls.write(
+        b"GET /ws HTTP/1.1\r\nHost: broker.example\r\nUpgrade: websocket\r\n"
+        b"Connection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
+        b"Sec-WebSocket-Version: 13\r\n\r\n"
+    )
+    client.push()
+    head = client.tls.read()
+    assert head.startswith(b"HTTP/1.1 101 Switching Protocols\r\n")
+    assert b"Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n" in head
+    client.tls.write(encode_frame(TEXT, b"over tls", key=b"\x01\x02\x03\x04"))
+    client.push()
+    echoed = FrameDecoder(masked=False).feed(client.tls.read())
+    assert [frame.payload for frame in echoed] == [b"over tls"]
+    peer = endpoint.connections[0]
+    assert peer.name == "WebSocket 10.64.0.2:4000 /ws"
+    assert [m.text for m in peer.messages] == ["over tls"]
+    # The test's reset ends the connection under TLS too.
+    peer.reset()
+    assert client.closed == [True]

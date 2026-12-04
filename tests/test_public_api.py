@@ -239,7 +239,8 @@ HAPPENED = {
     (esp32tl.Tls, "handshake_started"),
     (esp32tl.Tls, "handshake_completed"),
     (esp32tl.WebSocketConnection, "opened"),
-    (esp32tl.WebSocketConnection, "closed"),
+    # Both ends' `closed`, the test's client and the server's peer, on the class they share.
+    (esp32tl.net.websocket._WebSocket, "closed"),
 }
 # Named for what they return: the console's next line keeps `line` beside pytest-embedded's
 # `expect` (#200); an HTTP exchange's `response` is the outcome of the request that made it.

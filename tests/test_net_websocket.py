@@ -7,11 +7,20 @@ import struct
 
 import pytest
 from test_net_client import MS, Device
+from test_net_ip import tcp
 
-from esp32tl import WebSocketClose, WebSocketMessage, WebSocketPong
+from esp32tl import (
+    HttpResponse,
+    WebSocketClose,
+    WebSocketMessage,
+    WebSocketPeer,
+    WebSocketPong,
+)
 from esp32tl.net import Internet
 from esp32tl.net.client import ConnectionEnded, NotReachable, TcpConnection
-from esp32tl.net.ip import ACK, FIN, ISN, PSH, RST, SYN
+from esp32tl.net.handlers import refuse_wait
+from esp32tl.net.http import HttpServer
+from esp32tl.net.ip import ACK, FIN, ISN, PSH, RST, SYN, Network
 from esp32tl.net.websocket import (
     BINARY,
     CLOSE,
@@ -765,3 +774,467 @@ def test_next_pong_sees_the_pongs_after_its_call(wire: Wire) -> None:
     wire.connection.on_end("reset", None)
     with pytest.raises(ConnectionEnded, match="before the device sent the pong"):
         ws.next_pong()()
+
+
+# The server's end of the device's client: `network.http.websocket(path)`, against a device
+# client made of handmade bytes on the HTTP server's side of a connection.
+
+KEY_SAMPLE = "dGhlIHNhbXBsZSBub25jZQ=="  # RFC 6455 §1.3's key, and its accept value below
+UPGRADE = (
+    b"GET /ws HTTP/1.1\r\nHost: 10.64.0.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+    + f"Sec-WebSocket-Key: {KEY_SAMPLE}\r\nSec-WebSocket-Version: 13\r\n".encode()
+)
+
+
+class DeviceClient:
+    """The device's side of one connection to the network's HTTP server: what it sends goes to
+    the server's `on_data`, what the server writes and how it ends the connection are kept."""
+
+    def __init__(self, network: Internet, port: int = 49153) -> None:
+        self.network = network
+        self.received = bytearray()
+        # How the server ended the connection: `"close"` or `"reset"`, `None` while it is open.
+        self.ended: str | None = None
+        self.connection = network.http.accept(("10.64.0.2", port), self.received.extend, self.end)
+
+    def end(self, *, reset: bool = False) -> None:
+        if self.ended is None:
+            self.ended = "reset" if reset else "close"
+
+    def send(self, *chunks: bytes) -> None:
+        for chunk in chunks:
+            self.connection.on_data(chunk)
+
+    def upgrade(self, extra: bytes = b"") -> bytes:
+        """Send the upgrade with `extra` header fields; the server's answer, whole."""
+        self.send(UPGRADE + extra + b"\r\n")
+        return bytes(self.received)
+
+    def frames(self) -> list[Frame]:
+        """The frames the server sent after its 101: none may be masked."""
+        _, _, rest = bytes(self.received).partition(b"\r\n\r\n")
+        return FrameDecoder(masked=False).feed(rest)
+
+
+class Server:
+    """An `Internet` on a clock the test moves, and the events of its log."""
+
+    def __init__(self) -> None:
+        self.now = 1_000_000
+        self.network = Internet(lambda: self.now)
+        self.errors: list[BaseException] = []
+
+    def client(self, port: int = 49153) -> DeviceClient:
+        return DeviceClient(self.network, port)
+
+    def events(self, word: str = "websocket") -> list[str]:
+        return [str(e["event"]) for e in self.network.events if word in str(e.get("event"))]
+
+
+@pytest.fixture
+def server() -> Server:
+    return Server()
+
+
+def masked(opcode: int, payload: bytes, n: int = 1, **kwargs: bool) -> bytes:
+    """A frame as the device's client sends it: masked with a key of its own."""
+    return encode_frame(opcode, payload, key=bytes([n, 0x5A, 0xA5, 0x0F]), **kwargs)
+
+
+def test_an_upgrade_gets_a_101_with_rfc_6455_s_accept_value(server: Server) -> None:
+    endpoint = server.network.http.websocket("/ws")
+    arrived = endpoint.next_connection()
+    requested = server.network.http.next_request("/ws")
+    assert arrived() is None
+    client = server.client()
+    answer = client.upgrade()
+    assert answer == (
+        b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+        b"Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n\r\n"
+    )
+    assert client.ended is None
+    peer = arrived()
+    assert peer is not None and list(endpoint.connections) == [peer]
+    # The upgrade is recorded as any request.
+    request = requested()
+    assert request is not None and peer.request is request and request.at.ns == 1_000_000
+    assert (peer.path, peer.subprotocol, peer.name) == (
+        "/ws",
+        None,
+        "WebSocket 10.64.0.2:49153 /ws",
+    )
+    assert server.events("GET /ws") == [
+        "http: GET /ws → 101",
+        "websocket: 10.64.0.2:49153 GET /ws open",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("offered", "chosen"),
+    [
+        (b"Sec-WebSocket-Protocol: v1, chat\r\n", "chat"),
+        (b"Sec-WebSocket-Protocol: v1\r\nSec-WebSocket-Protocol: chat\r\n", "chat"),
+        (b"Sec-WebSocket-Protocol: v1\r\n", None),
+        (b"", None),
+    ],
+)
+def test_the_subprotocol_goes_only_when_the_device_offered_it(
+    server: Server, offered: bytes, chosen: str | None
+) -> None:
+    endpoint = server.network.http.websocket("/ws", subprotocol="chat")
+    answer = server.client().upgrade(offered + b"Sec-WebSocket-Extensions: permessage-deflate\r\n")
+    head = answer.decode().split("\r\n")
+    assert ("Sec-WebSocket-Protocol: chat" in head) == (chosen is not None)
+    # No extension is accepted: the device falls back to none.
+    assert not any(line.lower().startswith("sec-websocket-extensions") for line in head)
+    assert endpoint.connections[0].subprotocol == chosen
+
+
+@pytest.mark.parametrize(
+    ("request_bytes", "why"),
+    [
+        (UPGRADE.replace(b"GET", b"POST"), "the method is POST, not GET"),
+        (UPGRADE.replace(b"HTTP/1.1", b"HTTP/1.0"), "the version is HTTP/1.0, not HTTP/1.1"),
+        (UPGRADE.replace(b"Host: 10.64.0.1\r\n", b""), "no Host"),
+        (UPGRADE.replace(b"Upgrade: websocket\r\n", b""), "no Upgrade: websocket"),
+        (UPGRADE.replace(b"Upgrade: websocket", b"Upgrade: h2c"), "no Upgrade: websocket"),
+        (
+            UPGRADE.replace(b"Connection: Upgrade", b"Connection: keep-alive"),
+            "no Connection: Upgrade",
+        ),
+        (
+            UPGRADE.replace(f"Sec-WebSocket-Key: {KEY_SAMPLE}\r\n".encode(), b""),
+            "0 Sec-WebSocket-Key fields, not one",
+        ),
+        (
+            UPGRADE + f"Sec-WebSocket-Key: {KEY_SAMPLE}\r\n".encode(),
+            "2 Sec-WebSocket-Key fields, not one",
+        ),
+        (
+            UPGRADE.replace(KEY_SAMPLE.encode(), b"c2hvcnQ="),
+            "Sec-WebSocket-Key 'c2hvcnQ=' is not 16 bytes in base64",
+        ),
+        (UPGRADE.replace(b"Version: 13", b"Version: 8"), "Sec-WebSocket-Version '8', not 13"),
+        (
+            UPGRADE.replace(b"Sec-WebSocket-Version: 13\r\n", b""),
+            "Sec-WebSocket-Version none, not 13",
+        ),
+    ],
+)
+def test_a_request_for_the_path_that_is_no_valid_upgrade_gets_400(
+    server: Server, request_bytes: bytes, why: str
+) -> None:
+    endpoint = server.network.http.websocket("/ws")
+    client = server.client()
+    client.send(request_bytes + b"\r\n")
+    head, _, body = bytes(client.received).partition(b"\r\n\r\n")
+    lines = head.decode().split("\r\n")
+    assert lines[0] == "HTTP/1.1 400 Bad Request" and client.ended == "close"
+    assert body == f"not a WebSocket upgrade: {why}\n".encode()
+    assert ("Sec-WebSocket-Version: 13" in lines) == why.startswith("Sec-WebSocket-Version")
+    assert endpoint.connections == [] and len(server.network.http.requests) == 1
+    method = request_bytes.split(b" ")[0].decode()
+    assert server.events(" → 400") == [f"http: {method} /ws → 400"]
+    assert server.events("refused") == [
+        f"websocket: 10.64.0.2:49153 {method} /ws refused with 400: {why}"
+    ]
+
+
+def test_a_refused_upgrade_gets_the_test_s_response_and_is_recorded(server: Server) -> None:
+    endpoint = server.network.http.websocket(
+        "/ws", refuse=HttpResponse(401, "no token\n", headers={"WWW-Authenticate": "Bearer"})
+    )
+    client = server.client()
+    head, _, body = client.upgrade().partition(b"\r\n\r\n")
+    assert head.startswith(b"HTTP/1.1 401 Unauthorized\r\n") and b"WWW-Authenticate: Bearer" in head
+    assert body == b"no token\n" and client.ended == "close"
+    assert endpoint.connections == []
+    assert server.network.http.find_request("/ws") is not None
+    assert server.events("GET /ws") == [
+        "websocket: 10.64.0.2:49153 GET /ws refused with 401",
+        "http: GET /ws → 401",
+    ]
+    # Served again without `refuse`, the path accepts the device's next attempt; the endpoint
+    # that refused records nothing more.
+    accepting = server.network.http.websocket("/ws")
+    assert server.client(49154).upgrade().startswith(b"HTTP/1.1 101 ")
+    assert endpoint.connections == [] and len(accepting.connections) == 1
+
+
+def test_serve_and_websocket_on_one_path_replace_each_other(server: Server) -> None:
+    http = server.network.http
+    http.serve("/ws", "plain\n")
+    endpoint = http.websocket("/ws")
+    assert server.client(1).upgrade().startswith(b"HTTP/1.1 101 ")
+    http.serve("/ws", "plain again\n")
+    answer = server.client(2).upgrade()
+    assert answer.startswith(b"HTTP/1.1 200 OK\r\n") and answer.endswith(b"plain again\n")
+    assert len(endpoint.connections) == 1 and len(http.requests) == 2
+
+
+def test_the_device_s_messages_are_recorded_and_the_server_s_frames_are_unmasked(
+    server: Server,
+) -> None:
+    endpoint = server.network.http.websocket("/ws")
+    client = server.client()
+    client.upgrade()
+    peer = endpoint.connections[0]
+    next_hello = peer.next_message(text="hello")
+    hello = masked(TEXT, b"hel", fin=False) + masked(PING, b"p", 2) + masked(CONTINUATION, b"lo", 3)
+    stream = hello + masked(BINARY, bytes(range(200)), 4) + masked(PONG, b"beat", 5)
+    # A byte at a time, each at a time of its own: a message is stamped with its last frame's.
+    for byte in stream:
+        server.now += 1000
+        client.send(bytes([byte]))
+    assert next_hello() == WebSocketMessage(
+        Duration(1_000_000 + 1000 * len(hello)), "hello", b"hello"
+    )
+    assert [m.data for m in peer.messages] == [b"hello", bytes(range(200))]
+    assert peer.pongs == [WebSocketPong(Duration(1_000_000 + 1000 * len(stream)), b"beat")]
+    peer.send_text("zażółć")
+    peer.send_binary(b"\x00\x01")
+    peer.ping(b"x")
+    # The pong to the device's ping first, then the test's frames, none masked.
+    assert client.frames() == [
+        Frame(PONG, b"p"),
+        Frame(TEXT, "zażółć".encode()),
+        Frame(BINARY, b"\x00\x01"),
+        Frame(PING, b"x"),
+    ]
+    assert bytes(client.received).endswith(b"\x89\x01x")
+    assert server.events("10.64.0.2:49153 ") == [
+        "websocket: 10.64.0.2:49153 GET /ws open",
+        "websocket: 10.64.0.2:49153 ← ping 1 bytes",
+        "websocket: 10.64.0.2:49153 → pong 1 bytes",
+        "websocket: 10.64.0.2:49153 ← text 5 bytes",
+        "websocket: 10.64.0.2:49153 ← binary 200 bytes",
+        "websocket: 10.64.0.2:49153 ← pong 4 bytes",
+        "websocket: 10.64.0.2:49153 → text 10 bytes",
+        "websocket: 10.64.0.2:49153 → binary 2 bytes",
+        "websocket: 10.64.0.2:49153 → ping 1 bytes",
+    ]
+
+
+def test_a_frame_right_behind_the_upgrade_is_read(server: Server) -> None:
+    endpoint = server.network.http.websocket("/ws")
+    server.client().send(UPGRADE + b"\r\n" + masked(TEXT, b"early"))
+    assert [m.text for m in endpoint.connections[0].messages] == ["early"]
+
+
+def test_an_unmasked_frame_from_the_device_fails_the_connection_with_1002(server: Server) -> None:
+    endpoint = server.network.http.websocket("/ws")
+    client = server.client()
+    client.upgrade()
+    peer = endpoint.connections[0]
+    later = peer.next_message()
+    client.send(masked(TEXT, b"ok") + encode_frame(TEXT, b"bare"))
+    # The message before the bad frame is kept; the server's close carries 1002, then its FIN.
+    assert [m.text for m in peer.messages] == ["ok"]
+    assert client.frames() == [Frame(CLOSE, struct.pack(">H", 1002))]
+    assert client.ended == "close"
+    message = "WebSocket 10.64.0.2:49153 /ws: an unmasked frame from a client"
+    assert later() is not None
+    with pytest.raises(ValueError, match=f"^{message}$"):
+        peer.closed()
+    with pytest.raises(ValueError, match=f"^{message}$"):
+        peer.send_text("more")
+    client.connection.on_close()
+    assert server.events("failed") == [f"websocket: 10.64.0.2:49153 failed: {message}"]
+    assert server.events("ended") == []
+
+
+def test_the_device_closes_and_the_server_answers_then_closes_tcp(server: Server) -> None:
+    endpoint = server.network.http.websocket("/ws")
+    client = server.client()
+    client.upgrade()
+    peer = endpoint.connections[0]
+    server.now += 5
+    client.send(masked(CLOSE, struct.pack(">H", 1001) + b"away") + masked(TEXT, b"after"))
+    assert peer.closed() == WebSocketClose(Duration(1_000_005), 1001, "away")
+    assert client.frames() == [Frame(CLOSE, struct.pack(">H", 1001))]
+    assert client.ended == "close" and peer.messages == []
+    with pytest.raises(ConnectionEnded, match="the device closed it with 1001: nothing more"):
+        peer.send_text("x")
+    peer.close()  # does nothing once the device has closed
+    assert len(client.frames()) == 1
+    client.connection.on_close()
+    assert server.events("10.64.0.2:49153 ")[-2:] == [
+        "websocket: 10.64.0.2:49153 ← close 1001 'away'",
+        "websocket: 10.64.0.2:49153 → close 1001",
+    ]
+
+
+def test_the_test_closes_and_the_server_closes_tcp_on_the_device_s_answer(server: Server) -> None:
+    endpoint = server.network.http.websocket("/ws")
+    client = server.client()
+    client.upgrade()
+    peer = endpoint.connections[0]
+    peer.close(1001, "going")
+    assert client.frames() == [Frame(CLOSE, struct.pack(">H", 1001) + b"going")]
+    assert client.ended is None
+    with pytest.raises(ValueError, match="send_text after close"):
+        peer.send_text("x")
+    # Its messages still land until its close frame, and its pings get their pong.
+    client.send(masked(TEXT, b"last") + masked(PING, b"q", 2))
+    client.send(masked(CLOSE, struct.pack(">H", 1001), 3))
+    assert [m.text for m in peer.messages] == ["last"]
+    assert client.frames()[1:] == [Frame(PONG, b"q")]
+    closed = peer.closed()
+    assert closed is not None and closed.code == 1001
+    assert client.ended == "close"
+
+
+def test_a_reset_by_the_test_ends_the_connection_with_a_rst(server: Server) -> None:
+    endpoint = server.network.http.websocket("/ws")
+    client = server.client()
+    client.upgrade()
+    peer = endpoint.connections[0]
+    waiting = peer.next_message()
+    peer.reset()
+    assert client.ended == "reset"
+    client.connection.on_close()  # the network's notice of the end it made
+    peer.reset()  # nothing more
+    message = "WebSocket 10.64.0.2:49153 /ws: its TCP connection was reset by the test"
+    with pytest.raises(ConnectionEnded, match=f"^{message}: nothing more reaches the device$"):
+        peer.send_text("x")
+    with pytest.raises(ConnectionEnded, match=f"^{message} before the device sent the message$"):
+        waiting()
+    assert server.events("10.64.0.2:49153 ")[-1] == "websocket: 10.64.0.2:49153 reset by the test"
+    assert server.events("ended") == []
+
+
+def test_a_peer_s_end_with_no_close_frame_is_a_connection_ended(server: Server) -> None:
+    endpoint = server.network.http.websocket("/ws")
+    client = server.client()
+    client.upgrade()
+    peer = endpoint.connections[0]
+    client.connection.on_close()
+    with pytest.raises(ConnectionEnded, match="its TCP connection ended before the device sent a"):
+        peer.closed()
+    assert server.events("ended") == [
+        "websocket: 10.64.0.2:49153 ended with no close frame: its TCP connection ended"
+    ]
+
+
+def test_on_message_answers_each_message_once_at_its_arrival(server: Server) -> None:
+    calls: list[tuple[str | None, int]] = []
+
+    def answer(message: WebSocketMessage, peer: WebSocketPeer) -> None:
+        calls.append((message.text, server.now))
+        assert message in peer.messages  # recorded before the handler runs
+        if message.text == "ping-app":
+            peer.send_text("pong-app")
+
+    endpoint = server.network.http.websocket("/ws", on_message=answer)
+    client = server.client()
+    client.upgrade()
+    server.now += 7
+    client.send(masked(TEXT, b"ping-app") + masked(TEXT, b"other", 2))
+    server.now += 7
+    client.send(masked(PING, b"", 3))
+    assert calls == [("ping-app", 1_000_007), ("other", 1_000_007)]
+    # The answer goes in the same instant, before the pong to the later ping.
+    assert client.frames() == [Frame(TEXT, b"pong-app"), Frame(PONG, b"")]
+    assert endpoint.connections[0].messages[0].at == Duration(1_000_007)
+
+
+def test_an_on_message_error_goes_to_the_test_and_the_connection_goes_on() -> None:
+    errors: list[BaseException] = []
+    clock = [0]
+    http = HttpServer(lambda: clock[0], test_error=errors.append)
+
+    def wrong(message: WebSocketMessage, peer: WebSocketPeer) -> str:
+        if message.text == "wait":
+            refuse_wait("board.wait_until")
+        return "answer"
+
+    endpoint = http.websocket("/ws", on_message=wrong)  # type: ignore[arg-type]
+    received = bytearray()
+    connection = http.accept(("10.64.0.2", 1), received.extend, lambda *, reset=False: None)
+    connection.on_data(UPGRADE + b"\r\n")
+    connection.on_data(masked(TEXT, b"hi") + masked(TEXT, b"wait", 2))
+    assert [str(e) for e in errors] == [
+        "http.websocket: the on_message handler for '/ws' returned 'answer', not None: send the"
+        " answer with the peer's send_text or send_binary",
+        "board.wait_until: called from the WebSocket endpoint's on_message handler for '/ws':"
+        " a handler must not wait",
+    ]
+    assert [type(e) for e in errors] == [TypeError, RuntimeError]
+    # Both messages are recorded, and the connection still carries the test's frames.
+    peer = endpoint.connections[0]
+    assert [m.text for m in peer.messages] == ["hi", "wait"]
+    peer.send_text("still")
+
+
+def test_without_a_board_a_handler_s_error_is_raised_once_the_bytes_are_read() -> None:
+    http = HttpServer(lambda: 0)
+
+    def fail(message: WebSocketMessage, peer: WebSocketPeer) -> None:
+        raise KeyError(message.text)
+
+    endpoint = http.websocket("/ws", on_message=fail)
+    connection = http.accept(("10.64.0.2", 1), lambda data: None, lambda *, reset=False: None)
+    connection.on_data(UPGRADE + b"\r\n")
+    with pytest.raises(KeyError, match="first"):
+        connection.on_data(masked(TEXT, b"first") + masked(TEXT, b"second", 2))
+    assert [m.text for m in endpoint.connections[0].messages] == ["first", "second"]
+
+
+def test_websocket_checks_what_it_is_given() -> None:
+    http = HttpServer(lambda: 0)
+    with pytest.raises(ValueError, match=r"^http.websocket: 'ws' is not a path, which starts"):
+        http.websocket("ws")
+    with pytest.raises(ValueError, match=r"^http.websocket: '/ws\?a' holds a query"):
+        http.websocket("/ws?a")
+    with pytest.raises(ValueError, match=r"^http.websocket: subprotocol 'a b' is not a token$"):
+        http.websocket("/ws", subprotocol="a b")
+    with pytest.raises(TypeError, match=r"^http.websocket: refuse is an HttpResponse, not 401$"):
+        http.websocket("/ws", refuse=401)  # type: ignore[arg-type]
+    with pytest.raises(TypeError, match=r"^http.websocket: on_message 'x' is not callable$"):
+        http.websocket("/ws", on_message="x")  # type: ignore[arg-type]
+
+
+def test_through_tcp_the_handler_answers_in_the_segment_s_turn_and_reset_sends_a_rst() -> None:
+    sent: list[bytes] = []
+    net = Network(sent.append)
+    http = HttpServer(lambda: 0)
+
+    def answer(message: WebSocketMessage, peer: WebSocketPeer) -> None:
+        if message.text == "ping-app":
+            peer.send_text("pong-app")
+
+    endpoint = http.websocket("/ws", on_message=answer)
+    net.tcp[1883] = http
+    net.receive(tcp(100, 0, SYN))
+    net.receive(tcp(101, ISN + 1, ACK))
+    upgrade = UPGRADE + b"\r\n"
+    net.receive(tcp(101, ISN + 1, ACK | PSH, upgrade))
+    assert sent[-1][40:].startswith(b"HTTP/1.1 101 Switching Protocols\r\n")
+    head = len(sent[-1]) - 40
+    ping = masked(TEXT, b"ping-app")
+    net.receive(tcp(101 + len(upgrade), ISN + 1 + head, ACK | PSH, ping))
+    # The answer goes in the turn of the segment that completed the message.
+    assert sent[-1][40:] == b"\x81\x08pong-app"
+    endpoint.connections[0].reset()
+    assert sent[-1][33] & RST and not sent[-1][33] & FIN
+
+
+def test_a_reset_in_the_handler_ends_the_reading_of_its_segment(server: Server) -> None:
+    calls: list[str | None] = []
+
+    def vanish(message: WebSocketMessage, peer: WebSocketPeer) -> None:
+        calls.append(message.text)
+        if message.text == "a":
+            peer.reset()
+        else:
+            peer.send_text("answer")
+
+    endpoint = server.network.http.websocket("/ws", on_message=vanish)
+    client = server.client()
+    client.upgrade()
+    # `b` and a bad frame behind `a` in the same data: neither is read once `a`'s handler reset it.
+    client.send(masked(TEXT, b"a") + masked(TEXT, b"b", 2) + encode_frame(TEXT, b"bare"))
+    peer = endpoint.connections[0]
+    assert calls == ["a"] and [m.text for m in peer.messages] == ["a"]
+    assert client.ended == "reset" and client.frames() == []
+    assert server.events("failed") == []
