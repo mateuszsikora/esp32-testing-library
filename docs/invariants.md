@@ -3183,7 +3183,8 @@ What the firmware shows on the ESP32-S3's RGB panel (`board.display`, protocol 5
   `tests/test_rgb_panel.py::TestOnRgbPanel::test_a_panel_that_refreshes_the_same_picture_adds_no_frame`,
   `tests/test_rgb_panel.py::TestOnRgbPanel::test_the_first_frame_after_a_reset_is_a_frame_whatever_it_shows`,
   `tests/test_rgb_panel.py::TestOnRgbPanel::test_each_fill_is_the_next_frame_whole`
-  (and with the frame buffers in PSRAM, `TestOnRgbPanelPsram`)
+  (and with the frame buffers in PSRAM, `TestOnRgbPanelPsram`, and behind bounce buffers,
+  `TestOnRgbPanelBounce`)
 - **327.** `image()` returns the pixels of the last complete frame in `frames`, its digest that
   frame's, even when the panel has taken a later one past the turn's block point, and only a frame
   of the boot under way: before the first frame since power-on, and from a reset to the new boot's
@@ -3196,11 +3197,18 @@ What the firmware shows on the ESP32-S3's RGB panel (`board.display`, protocol 5
   `tests/test_rgb_panel.py::TestOnRgbPanel::test_the_image_before_the_first_frame_says_so`,
   `tests/test_rgb_panel.py::TestOnRgbPanel::test_the_first_frame_after_a_reset_is_a_frame_whatever_it_shows`,
   `tests/test_rgb_panel.py::TestOnRgbPanel::test_the_board_off_has_no_image_nor_the_boot_before_a_power_cycle`
-  (and with the frame buffers in PSRAM, `TestOnRgbPanelPsram`)
+  (and with the frame buffers in PSRAM, `TestOnRgbPanelPsram`, and behind bounce buffers,
+  `TestOnRgbPanelBounce`)
 - **328.** On a chip other than the ESP32-S3, and on the serial backend, `board.display` skips the
   test with the reason.
   `tests/test_rgb_panel.py::test_another_chip_skips_with_the_reason`,
   `tests/test_serial_backend.py::test_serial_capabilities_skip_at_the_call`
+- **332.** The firmware's VSYNCs come at the period of the panel's timings, the clocks of a frame,
+  blanking included, over the pixel clock, to within 1 %, with the frame buffers in internal RAM, in
+  PSRAM, and in PSRAM behind bounce buffers at 800 x 480 and 16 MHz, measured by the firmware's own
+  `esp_timer_get_time` over 20 frames.
+  `tests/test_rgb_panel.py::TestOnRgbPanel::test_the_vsync_period_is_the_panel_timings`
+  (and `TestOnRgbPanelPsram`, `TestOnRgbPanelBounce`)
 
 ## The device's WebSocket client
 

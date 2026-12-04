@@ -95,8 +95,9 @@ profile:
 | `console_repl_usb` | the three, `esp32p4`, `esp32s31` | Not built for the classic ESP32, which has no USB-Serial/JTAG controller: `firmware/console_repl_usb`, `console_repl` with its console on the chip's USB-Serial/JTAG controller ([below](#console_repl_usb)) |
 | `hello_world`, `console_repl`, `gpio_echo`, `nvs_reader` | `esp32p4`, `esp32s31` | As for the three; the P4's are built for chip revision v3.0 and later, ESP-IDF's default |
 | `reset_reasons` | the three, `esp32p4`, `esp32s31` | Nothing; the deep sleep of its fourth boot does not wake on any of the five, which esp32sim does not model there, so `tests/test_chips.py` runs it to the sleep ([below](#reset_reasons)) |
-| `rgb_panel` | `esp32s3` | `firmware/rgb_panel`: a 160 x 120 RGB panel on the LCD_CAM with ESP-IDF's `esp_lcd` RGB driver, which shows four coloured quadrants and fills the screen with a colour on a console command. Only for the S3, the one chip whose RGB frames esp32sim gives the board ([below](#rgb_panel)) |
+| `rgb_panel` | `esp32s3` | `firmware/rgb_panel`: a 160 x 120 RGB panel on the LCD_CAM with ESP-IDF's `esp_lcd` RGB driver, which shows four coloured quadrants, fills the screen with a colour and times the panel's VSYNCs on console commands. Only for the S3, the one chip whose RGB frames esp32sim gives the board ([below](#rgb_panel)) |
 | `rgb_panel_psram` | `esp32s3` | `rgb_panel` with `firmware/rgb_panel_psram/sdkconfig.defaults`: the S3 devkit's octal PSRAM on and the frame buffers in it ([below](#rgb_panel)) |
+| `rgb_panel_bounce` | `esp32s3` | `rgb_panel` with `firmware/rgb_panel_bounce/sdkconfig.defaults`: an 800 x 480 panel at a 16 MHz pixel clock, its frame buffers in octal PSRAM behind ESP-IDF's bounce buffers ([below](#rgb_panel)) |
 | `i2c_devices` | the three | Its default bus, the `[i2c.main]` of the chip's devkit profile: SDA GPIO 8 and SCL GPIO 9 on the S3, 1 and 3 on the C3, 2 and 3 on the C6. Not for the P4 and the S31, which match no I2C device by its pins in esp32sim ([below](#i2c_devices)) |
 | `hello_world_rev1` | `esp32p4` | ESP-IDF's `hello_world` with `firmware/hello_world_rev1/sdkconfig.defaults`: `CONFIG_ESP32P4_SELECTS_REV_LESS_V3=y` and `CONFIG_ESP32P4_REV_MIN_100=y`, for P4 revisions below v3.0 (v0.x, v1.x), which the runner runs on esp32sim's rev < 3 model |
 
@@ -391,35 +392,60 @@ S3, the C3 and the C6.
 
 `rgb_panel` checks the frames a test reads from an RGB panel
 ([pytest plugin](pytest-plugin-user.md#the-display)) against ESP-IDF's own `esp_lcd` RGB driver,
-on the ESP32-S3 only. Build it with `firmware/build.sh --chips rgb_panel@esp32s3`, and with its
-frame buffers in PSRAM, as a panel larger than internal RAM has them, with
-`firmware/build.sh --chips rgb_panel_psram@esp32s3`; `make firmware` and `make test` include both.
-Its panel is 160 x 120 pixels, RGB565 on a 16-bit bus at a 2 MHz pixel clock, refreshed about 85
-times a second from one of two frame buffers, in internal RAM or in PSRAM, on GPIOs none of the
-devkit profile's routes use. Before the panel starts it fills the first frame buffer
-with four quadrants, red (`f800`) at the top left, green (`07e0`) at the top right, blue (`001f`) at
-the bottom left and white (`ffff`) at the bottom right, so the panel's first frame shows them, and
-prints:
+and how often they come, on the ESP32-S3 only. It has three images:
+
+| Image | Build | Panel |
+|---|---|---|
+| `rgb_panel` | `firmware/build.sh --chips rgb_panel@esp32s3` | 160 x 120 pixels at a 2 MHz pixel clock, frame buffers in internal RAM: a frame every 11,700 µs, about 85 a second |
+| `rgb_panel_psram` | `firmware/build.sh --chips rgb_panel_psram@esp32s3` | the same, with the frame buffers in PSRAM, as a panel larger than internal RAM has them |
+| `rgb_panel_bounce` | `firmware/build.sh --chips rgb_panel_bounce@esp32s3` | 800 x 480 pixels at a 16 MHz pixel clock, the frame buffers in PSRAM and ESP-IDF's two bounce buffers, 10 lines each, in internal RAM, as large panels are usually driven: a frame every 26,445 µs, about 38 a second |
+
+`make firmware` and `make test` include all three. Each panel is RGB565 on a 16-bit bus, refreshed
+continuously from one of two frame buffers, on GPIOs none of the devkit profile's routes use.
+Before the panel starts the image fills the first frame buffer with four quadrants, red (`f800`)
+at the top left, green (`07e0`) at the top right, blue (`001f`) at the bottom left and white
+(`ffff`) at the bottom right, so the panel's first frame shows them, and prints:
 
 ```text
 rgb_panel: 160x120 quadrants
 ```
 
-`rgb_panel_psram` prints `rgb_panel: 160x120 quadrants, frame buffers in PSRAM`. Then it starts a console REPL with the prompt `rgb_panel>` and one command, `fill RGB565`, four hex
-digits: it fills the frame buffer the panel does not show with that colour and has the driver switch
-to it at the end of the frame under way, so that no frame shows half of each. It waits for two
-VSYNCs, by which the panel shows the new buffer and the old one is free for the next `fill`, so
-`fill` after `fill` never writes a buffer the panel still shows, and prints
+`rgb_panel_psram` prints `rgb_panel: 160x120 quadrants, frame buffers in PSRAM`, and
+`rgb_panel_bounce` `rgb_panel: 800x480 quadrants, frame buffers in PSRAM, 10-line bounce buffers`.
+Then it starts a console REPL with the prompt `rgb_panel>` and two commands.
+
+`fill RGB565`, four hex digits, fills the frame buffer the panel does not show with that colour and
+has the driver switch to it at the end of the frame under way, so that no frame shows half of each.
+It waits for two VSYNCs, by which the panel shows the new buffer and the old one is free for the
+next `fill`, so `fill` after `fill` never writes a buffer the panel still shows, and prints
 
 ```text
 rgb_panel: fill 001f: ESP_OK
 ```
 
 with `esp_err_to_name` of what the driver returned, or `ESP_ERR_TIMEOUT` when a VSYNC did not come
-within 100 ms; a command without one argument, or with one that
-is empty, not hexadecimal or over `ffff`, prints `rgb_panel: fill takes an RGB565 colour, four hex
-digits`. A test writes the command once the
-prompt is there: the REPL reads the console from then on. `tests/test_rgb_panel.py` runs it.
+within ten frames of the panel's timings, 100 ms at least; a command without one argument, or with
+one that is empty, not hexadecimal or over `ffff`, prints `rgb_panel: fill takes an RGB565 colour,
+four hex digits`.
+
+`vsync N`, N from 1 to 1000, times N frames by the firmware's own clock: from the next VSYNC to the
+Nth after it, each taken with `esp_timer_get_time` in the driver's `on_vsync` callback, and prints
+the mean period, rounded to the microsecond, beside the one the panel's timings give:
+
+```text
+rgb_panel: vsync 20 frames, 11714 us a frame, expected 11700 us
+```
+
+The expected period is the clocks of a frame, blanking included, over the pixel clock the image asks
+for; the driver may round the pixel clock to what the LCD_CAM's clock divider can give, which for
+these images, 160 MHz divided by 80 and by 10, it does not. A command without one argument, or with
+one that is not a number from 1 to 1000, prints `rgb_panel: vsync takes a number of frames, 1 to
+1000`; when a VSYNC does not come within ten frames of the timings, 100 ms at least, it prints
+`rgb_panel: vsync: no VSYNC in <ms> ms` instead. What the three images measure on esp32sim is in
+the [technical documentation](validation-firmware-technical.md#rgb_panel).
+
+A test writes a command once the prompt is there: the REPL reads the console from then on.
+`tests/test_rgb_panel.py` runs it.
 
 ## `deep_sleep`
 

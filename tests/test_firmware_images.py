@@ -109,7 +109,9 @@ CHIP_IMAGES += [
     ("reset_reasons", chip) for chip in ("esp32s3", "esp32c3", "esp32c6", "esp32p4", "esp32s31")
 ]
 CHIP_IMAGES += [("i2c_devices", chip) for chip in ("esp32s3", "esp32c3", "esp32c6")]
-CHIP_IMAGES += [("rgb_panel", "esp32s3"), ("rgb_panel_psram", "esp32s3")]
+CHIP_IMAGES += [
+    (image, "esp32s3") for image in ("rgb_panel", "rgb_panel_psram", "rgb_panel_bounce")
+]
 
 
 @pytest.mark.parametrize("chip", ["esp32s3", "esp32c3", "esp32c6", "esp32p4", "esp32s31"])
@@ -169,6 +171,26 @@ def test_rgb_panel_psram_has_its_frame_buffers_in_octal_psram_and_rgb_panel_not(
         True,
     )
     assert "RGB_PANEL_FB_IN_PSRAM" not in sdkconfig("rgb_panel")
+
+
+def test_rgb_panel_bounce_is_an_800_x_480_panel_behind_bounce_buffers() -> None:
+    path = FIRMWARE / "rgb_panel_bounce" / "build-esp32s3" / "config" / "sdkconfig.json"
+    config = json.loads(path.read_text())
+    assert (config["SPIRAM"], config["SPIRAM_MODE_OCT"], config["RGB_PANEL_FB_IN_PSRAM"]) == (
+        True,
+        True,
+        True,
+    )
+    assert (
+        config["RGB_PANEL_WIDTH"],
+        config["RGB_PANEL_HEIGHT"],
+        config["RGB_PANEL_PCLK_HZ"],
+        config["RGB_PANEL_VSYNC_PULSE"],
+        config["RGB_PANEL_VSYNC_PORCH"],
+        config["RGB_PANEL_BOUNCE_LINES"],
+    ) == (800, 480, 16_000_000, 4, 16, 10)
+    # as ESP-IDF's own rgb_panel example has them for bounce buffers
+    assert (config["ESP_DEFAULT_CPU_FREQ_MHZ"], config["SPIRAM_SPEED"]) == (240, 80)
 
 
 @pytest.mark.parametrize("chip", ["esp32p4", "esp32s31"])

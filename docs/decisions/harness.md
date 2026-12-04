@@ -6235,6 +6235,38 @@ the same picture is the test's, and the PNG and `pixel` give it what it needs. *
 digest computed in the harness from the pixels: the runner's comes with every change, without the
 pixels.
 
+## A frame's time is esp32sim's, and the harness does not correct it
+
+Status: decided (#390)
+
+`DisplayFrame.at` is the board's time at which esp32sim's LCD_CAM finished the frame, the instant
+the firmware's VSYNC interrupt comes, and the harness passes it on as it is. Whatever esp32sim makes
+of the panel's period, the firmware sees the same: its `esp_timer`, its VSYNC callbacks and every
+pace it keeps by them run on the board's time. A test that times frames reads what the firmware
+would.
+
+What the period is was measured, not assumed: `firmware/rgb_panel` has a `vsync N` command that
+times N frames by `esp_timer_get_time` in `on_vsync`, and `tests/test_rgb_panel.py` runs it on
+`rgb_panel`, `rgb_panel_psram` and `rgb_panel_bounce`, an 800 x 480 panel at 16 MHz with its frame
+buffers in PSRAM behind bounce buffers. At the esp32sim pin `cecd69c` all three come about 0.12 %
+long ([validation firmware](../features/validation-firmware-technical.md#frame-timing)), so the test
+holds them to 1 % of the timings, and none needs an `xfail`. A report of the same panel and buffers
+measuring 3.5 times the period was not reproduced, by these images nor by the variants of the bounce
+image the validation firmware's documentation lists; there is no esp32sim gap to write for #229
+until a firmware shows one.
+
+**Rejected:** rescaling `at`, or any time the harness reports, by the ratio of the panel's timings
+to the measured period. The firmware would still see the stretched period, and a test would then
+compare the harness's frame times with console lines on another clock. A wrong period is
+esp32sim's to fix, written as a gap with its evidence; the test of an image whose period esp32sim
+misses is then a strict `xfail`, so that the pin bump that fixes it fails the test and lifts the
+mark.
+
+**Rejected:** a tolerance under 1 %. The 0.12 % is esp32sim's pacing, not the firmware's, most
+likely the part of a byte's time it drops at each step of its panel
+([validation firmware](../features/validation-firmware-technical.md#frame-timing)); a tighter bound
+would test that rounding, not the period.
+
 ## The network's HTTP server answers the device's WebSocket client at a path
 
 Status: decided (#381)

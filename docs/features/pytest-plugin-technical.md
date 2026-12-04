@@ -1059,8 +1059,8 @@ whose bytes are not two a pixel, as esp32sim's frame of an 8-bit bus would be, i
 
 `tests/test_display.py` covers the pixel arithmetic, the PNG, `next_frame` and the messages without
 the emulator, `tests/test_boardlink.py` and `tests/test_clock.py` the request in a held turn, and
-`tests/test_rgb_panel.py` runs `firmware/rgb_panel` and `rgb_panel_psram` on the S3 and the skip on
-the C3.
+`tests/test_rgb_panel.py` runs `firmware/rgb_panel`, `rgb_panel_psram` and `rgb_panel_bounce` on
+the S3, the period of their VSYNCs included, and the skip on the C3.
 
 ### The Wi-Fi station
 

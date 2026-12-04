@@ -1,0 +1,17 @@
+# rgb_panel as a panel of a real size is usually driven, on top of the project's own configuration
+# (firmware/build.sh names it): 800 x 480 pixels at a 16 MHz pixel clock, a VSYNC pulse of 4 and
+# porches of 16 lines (820 x 516 clocks a frame, 26,445 us), its two frame buffers in the S3
+# devkit's octal PSRAM, and ESP-IDF's two bounce buffers in internal RAM, 10 lines each, which the
+# driver refills from the frame buffer at each of the GDMA's EOF interrupts. The CPU at 240 MHz and
+# the PSRAM at 80 MHz, as ESP-IDF's own rgb_panel example has them for bounce buffers.
+CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240=y
+CONFIG_SPIRAM=y
+CONFIG_SPIRAM_MODE_OCT=y
+CONFIG_SPIRAM_SPEED_80M=y
+CONFIG_RGB_PANEL_FB_IN_PSRAM=y
+CONFIG_RGB_PANEL_WIDTH=800
+CONFIG_RGB_PANEL_HEIGHT=480
+CONFIG_RGB_PANEL_PCLK_HZ=16000000
+CONFIG_RGB_PANEL_VSYNC_PULSE=4
+CONFIG_RGB_PANEL_VSYNC_PORCH=16
+CONFIG_RGB_PANEL_BOUNCE_LINES=10
