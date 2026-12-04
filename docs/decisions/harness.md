@@ -6154,11 +6154,12 @@ every `next_*` does; `opened` and `closed`, what has happened once and for good,
 as a TCP connection's `established` and `closed` are (the issue suggested `open`, which reads as a
 state). A ping from the device gets its pong at once and a close frame its answer, as RFC 6455 asks
 of a client. A protocol error from the device fails the connection with its close code, and
-`closed`, `next_message` and `next_pong` raise its `ValueError` from then on, so a test of a
-firmware that sends a bad frame fails at the frame, not at a timeout; `opened`, once the `101` came,
-keeps returning it. `reset()` ends the TCP connection with a RST, through the same ABORT the
-network's services use (`close(reset=True)`), so a test can vanish as a client whose power went: the
-device's next send fails.
+`closed`, `next_message` and `next_pong` raise its `ValueError` from then on unless what they wait
+for came before the error: a `next_*` made before it still returns a match received before it. So a
+test of a firmware that sends a bad frame fails at the frame, not at a timeout; `opened`, once the
+`101` came, keeps returning it. `reset()` ends the TCP connection with a RST, through the same ABORT
+the network's services use (`close(reset=True)`), so a test can vanish as a client whose power went:
+the device's next send fails.
 
 **Rejected:** `wss://`. The client has no TLS, as `http_client` has none.
 

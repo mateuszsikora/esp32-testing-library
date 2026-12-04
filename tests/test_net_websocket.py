@@ -729,8 +729,14 @@ def test_frames_before_a_protocol_error_in_the_same_bytes_are_returned() -> None
 
 def test_a_message_before_a_bad_frame_in_one_segment_is_recorded(wire: Wire) -> None:
     ws = opened(wire)
+    hello, other = ws.next_message(text="Hello"), ws.next_message(text="other")
     wire.connection.on_data(HELLO + b"\x83\x00")
     assert [m.text for m in ws.messages] == ["Hello"]
+    # A condition made before the error returns its match from before it, and raises with none.
+    found = hello()
+    assert found is not None and found.text == "Hello"
+    with pytest.raises(ValueError, match="reserved opcode 0x3"):
+        other()
     with pytest.raises(ValueError, match="reserved opcode 0x3"):
         ws.closed()
     assert wire.frames() == [Frame(CLOSE, struct.pack(">H", 1002))]

@@ -1548,8 +1548,10 @@ The conditions are built at each read, as `TcpConnection`'s: `opened` and `close
 length at the call, and whose description is `the next message on WebSocket device:80/1 /ws`
 with ` saying 'x'` or ` matching '<pattern>'`; `next_pong(data=None)` the same over `pongs`,
 `the next pong on … with b'beat'`. Their `waiting` is the connection's `unanswered`.
-`opened` returns `_open` once set, else raises the stored error; `closed` and the `next_*` raise
-the stored error first, then `ConnectionEnded` naming `_over()`. `send_text`, `send_binary` and
+`opened` returns `_open` once set, else raises the stored error; `closed` and the `next_*` return
+what they wait for when it came, before an error too (the `FirstFrom` of a `next_*` made before
+the error still finds a match received before it), and otherwise raise the stored error first,
+then `ConnectionEnded` naming `_over()`. `send_text`, `send_binary` and
 `ping` raise the stored error, then `ConnectionEnded` once `_over()` says so, `ValueError` before
 the `101` and after `close()`. `close` does nothing once a close frame went, the connection failed
 or `_over()` says so. `reset()` logs `websocket: <identity> reset by the test` and calls

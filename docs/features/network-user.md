@@ -2393,16 +2393,17 @@ was still connecting). A wait on any of them that times out before the device an
 connection's SYN says so, as the TCP conditions do.
 
 A frame or a message from the device that breaks RFC 6455 fails the connection: a reserved bit or
-opcode, a masked frame, a control frame over 125 bytes or fragmented, a continuation with no
-message to continue, a new message inside a fragmented one, invalid UTF-8 in a text message or a
-close reason, a 1-byte close payload, a close code that is not sent on the wire (1005, 1006, 1015,
-below 1000, 1016 to 2999, 5000 and up), and a frame or a message over 1 MiB (1,048,576 bytes, as
-the HTTP client's bodies). The client sends a close frame with 1002, 1007 for invalid UTF-8 or 1009
-for a message over 1 MiB, closes its end of the TCP connection, and `closed`, `next_message` and
-`next_pong` raise `ValueError` with the reason, as `WebSocket device:80/1 /ws: invalid UTF-8 in a
-text message at byte 0`. The frames before the bad one, in the same segment, are taken first: a
-message lands in `messages`, and a close frame ends the reading before the bad frame is reached.
-The answer to the upgrade is limited to 64 KiB as an HTTP head.
+opcode, a masked frame, a control frame over 125 bytes or fragmented, a continuation with no message
+to continue, a new message inside a fragmented one, invalid UTF-8 in a text message or a close
+reason, a 1-byte close payload, a close code that is not sent on the wire (1005, 1006, 1015, below
+1000, 1016 to 2999, 5000 and up), and a frame or a message over 1 MiB (1,048,576 bytes, as the HTTP
+client's bodies). The client sends a close frame with 1002, 1007 for invalid UTF-8 or 1009 for a
+message over 1 MiB, closes its end of the TCP connection, and `closed`, `next_message` and
+`next_pong` raise `ValueError` with the reason unless what they wait for came before the error (a
+`next_message` made before it still returns a message received before it), as `WebSocket device:80/1
+/ws: invalid UTF-8 in a text message at byte 0`. The frames before the bad one, in the same segment,
+are taken first: a message lands in `messages`, and a close frame ends the reading before the bad
+frame is reached. The answer to the upgrade is limited to 64 KiB as an HTTP head.
 
 The transcript and the report's network section have the WebSocket's events beside the TCP stream
 bytes, recorded as they happen: `websocket: device:80/1 GET /ws requested`, `websocket: device:80/1
