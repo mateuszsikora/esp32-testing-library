@@ -292,8 +292,7 @@ directory), `runner/target/`, `firmware/**/build/`, `firmware/**/.pio/`, the sou
 generates per-test certificates, and the harness's TLS server takes its AEADs, ECDHE and RSA
 signatures from it; no external broker or network daemon is needed. `make firmware` and `make test` include `pppos_client`, `modem_recovery`, `mqtt_session`,
 `http_request` and `websocket_client`; `make determinism` requires `pppos_client`, `modem_recovery`, `mqtt_session`, `http_request`, `bt_spp_initiator` and `sd_remount` as well as `nmea_reader`, and the `position_tracker` example. The first build of `pppos_client` fetches the pinned
-esp-protocols source archive, and `modem_recovery`, `mqtt_session` and `websocket_client` (for its `esp_websocket_client` 1.4.0) fetch the same archive into their own build directories, verified by SHA-256, under `firmware/.esp-protocols-<commit>/`
-(or `$FIRMWARE_OUT`). The preparation script uses Python's tarfile `data` extraction filter; the pinned ESP-IDF
+esp-protocols source archive, verified by SHA-256, into `firmware/.esp-protocols-<commit>/` (or `$FIRMWARE_OUT`); `modem_recovery`, `mqtt_session` and `websocket_client` (for its `esp_websocket_client` 1.4.0) fetch the same archive, verified the same way, into their own build directories, as `firmware/websocket_client/build/dependencies/.esp-protocols-<commit>/`. The preparation script uses Python's tarfile `data` extraction filter; the pinned ESP-IDF
 container supplies a Python with that filter.
 See [validation firmware](../features/validation-firmware-technical.md#pinned-esp-protocols-source).
 `http_request`'s first build copies ESP-IDF's example to `firmware/.http_request-<ESP-IDF version>/`

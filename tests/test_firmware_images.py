@@ -431,9 +431,6 @@ def test_websocket_client_is_a_wifi_station_with_esp_websocket_client() -> None:
     ]
     # esp_websocket_client is built only with ESP-IDF's WebSocket transport
     assert app.sdkconfig["WS_TRANSPORT"] is True
-    # esp-protocols' esp_websocket_client, fetched by pppos_client's script, not the registry's
-    [component] = (build / "dependencies").glob(".esp-protocols-*/components/esp_websocket_client")
-    assert (component / "idf_component.yml").read_text().startswith('version: "1.4.0"\n')
     assert all(Path(f.file_path).is_file() for f in app.flash_files)
 
 

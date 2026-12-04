@@ -1273,8 +1273,10 @@ def test_the_device_answers_its_hub(board, wifi, console):
 `network.http.websocket(path, *, subprotocol=None, refuse=None, on_message=None)` returns a
 `WebSocketEndpoint`. From then on a request for `path` is answered so:
 
-- A valid upgrade, a `GET` in HTTP/1.1 with `Host`, `Upgrade: websocket`, `Connection: Upgrade`,
-  one `Sec-WebSocket-Key` of 16 bytes in base64 and `Sec-WebSocket-Version: 13` (RFC 6455 §4.2.1),
+- A valid upgrade, a `GET` in HTTP/1.1 with one `Host`, `Upgrade: websocket`, `Connection:
+  Upgrade`, one `Sec-WebSocket-Key` of 16 bytes in base64, the subprotocols it offers in
+  `Sec-WebSocket-Protocol`, if any, tokens each named once, and `Sec-WebSocket-Version: 13` (RFC
+  6455 §4.2.1, §4.1; RFC 9112 §3.2 for `Host`),
   gets `HTTP/1.1 101 Switching Protocols` with `Upgrade: websocket`, `Connection: Upgrade`, the key's
   `Sec-WebSocket-Accept` and, when the device listed `subprotocol` in its `Sec-WebSocket-Protocol`,
   `Sec-WebSocket-Protocol: <subprotocol>`. A subprotocol the device did not offer is not sent, and no
@@ -1284,10 +1286,11 @@ def test_the_device_answers_its_hub(board, wifi, console):
   `refuse=HttpResponse(401, headers={"WWW-Authenticate": "Bearer"})`, and the connection closes
   after it, as for any response; its `after` delays it. To accept the device's next attempt, call
   `network.http.websocket(path)` again without `refuse`.
-- Anything else, a `POST`, an HTTP/1.0 request, a plain `GET` with no upgrade, a wrong key or
-  version, gets `400 Bad Request` with the body `not a WebSocket upgrade: <why>\n`, as `not a
-  WebSocket upgrade: no Upgrade: websocket` or `not a WebSocket upgrade: Sec-WebSocket-Version '8',
-  not 13`; a wrong version also gets `Sec-WebSocket-Version: 13`, as RFC 6455 §4.2.2 asks.
+- Anything else, a `POST`, an HTTP/1.0 request, a plain `GET` with no upgrade, two `Host` fields, a
+  wrong key or version, a subprotocol offered twice or that is no token, gets `400 Bad Request`
+  with the body `not a WebSocket upgrade: <why>\n`, as `not a WebSocket upgrade: no Upgrade:
+  websocket`, `not a WebSocket upgrade: Sec-WebSocket-Protocol names chat more than once` or `not a
+  WebSocket upgrade: Sec-WebSocket-Version '8', not 13`; a wrong version also gets `Sec-WebSocket-Version: 13`, as RFC 6455 §4.2.2 asks.
 
 Every one of these requests, the accepted, the refused and the invalid, is recorded in
 `network.http.requests` like any other, so `next_request("/ws")` and `find_request("/ws")` see it.

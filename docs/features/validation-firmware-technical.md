@@ -959,14 +959,16 @@ disconnection, and at the first address writes `ws://<gateway>/ws` into `uri` fr
 gateway, `10.64.0.1` behind the access point, and gives the binary semaphore `start`. `app_main`
 takes it, makes the client with `esp_websocket_client_init` from `uri` and `reconnect_timeout_ms`
 2000 (`RECONNECT_MS`), everything else the component's default (`network_timeout_ms` 10 s, a ping
-every 10 s, a pong timeout of 120 s, a 1024-byte buffer), registers `on_websocket` for every event,
+once 10 s pass with nothing received, since every read resets that timer, a pong timeout of
+120 s, a 1024-byte buffer), registers `on_websocket` for every event,
 and then loops: it prints `websocket_client: connecting to <uri>`, starts the client, takes `start`
 again, waits `RECONNECT_MS` with `vTaskDelay` and prints `websocket_client: starting again`.
 
 `on_websocket` runs on the client's task. At `WEBSOCKET_EVENT_CONNECTED` it sends `hello` with
 `esp_websocket_client_send_text`, which takes the client's lock recursively, so it may be called
-there. At `WEBSOCKET_EVENT_DATA` it looks only at a whole frame (`payload_offset` 0 and `data_len`
-equal to `payload_len`): a text frame is printed and, when it is `ping-app` (8 bytes), answered
+there. At `WEBSOCKET_EVENT_DATA` it looks only at a whole, final frame (`fin` set, `payload_offset` 0
+and `data_len` equal to `payload_len`), so no fragment of a message is printed or answered, its
+final continuation (`op_code` 0) included: a text frame is printed and, when it is `ping-app` (8 bytes), answered
 with `pong-app`; a binary frame's length is printed; a close frame's code is printed from its first
 two bytes. Pings and pongs (`op_code` 9 and 10) also arrive as `DATA` events and are ignored; the
 component answers a ping itself. `WEBSOCKET_EVENT_ERROR` prints `error_handle.esp_ws_handshake_status_code`,

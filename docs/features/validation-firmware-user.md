@@ -1072,7 +1072,7 @@ first address (`websocket_client: got address 10.64.0.2`) connects to `ws://<its
 |---|---|
 | `websocket_client: connecting to ws://10.64.0.1/ws` | it starts the client, at the first address and after each close |
 | `websocket_client: connected`, then `websocket_client: sent hello` | the server answered the upgrade with `101`, and the client sent the text `hello` |
-| `websocket_client: <- text "<text>"` | a text message arrived whole, up to the client's 1024-byte buffer |
+| `websocket_client: <- text "<text>"` | a text message arrived in one frame, up to the client's 1024-byte buffer |
 | `websocket_client: sent pong-app` | it answered the text `ping-app` with the text `pong-app` |
 | `websocket_client: <- binary <n> bytes` | a binary message arrived |
 | `websocket_client: <- close <code>` or `websocket_client: <- close` | the server's close frame arrived, with its code or empty |
@@ -1080,15 +1080,19 @@ first address (`websocket_client: got address 10.64.0.2`) connects to `ws://<its
 | `websocket_client: disconnected` | the connection dropped; the client connects again by itself, more than 2 s and at most 3 s after it gave the connection up (`reconnect_timeout_ms` 2000, checked every second) |
 | `websocket_client: closed`, then `websocket_client: starting again` | after the server's close, `esp_websocket_client` answers with an empty close frame, waits for the server to close the TCP connection and stops; the firmware starts it again 2 s later |
 
-The component sends a ping every 10 s and answers the server's pings itself. A message in
-fragments, or over 1024 bytes, is not printed.
+The component sends a ping once 10 s pass with nothing received from the server, since every
+read restarts that wait, and answers the server's pings itself. A message in fragments, none of
+its frames, or a frame over 1024 bytes, is not printed, and is not answered even when it is
+`ping-app`.
 
 `tests/test_websocket_client.py` runs it with the `wifi` fixture: the upgrade and `hello`, a push
 printed, the same message pushed twice and printed twice, `on_message` answering `hello` and
-`pong-app`, an upgrade refused with `401` and the attempt 2 s later accepted, `reset()` and the
-connection 2 s later, and a close with `1001` answered with an empty close and the connection 2 s
-later. `tests/test_firmware_images.py::test_websocket_client_is_a_wifi_station_with_esp_websocket_client`
-checks the build's flash layout and the component's version.
+`pong-app`, an upgrade refused with `401` and the next attempt accepted, and `reset()` and the
+next connection, each more than 2 s and at most about 3 s later (the test allows up to 3.1 s), and
+a close with `1001` answered with an empty close and the connection 2 s later.
+`tests/test_firmware_images.py::test_websocket_client_is_a_wifi_station_with_esp_websocket_client`
+checks the build's flash layout and `CONFIG_WS_TRANSPORT`; the component's version is checked
+when the build configures, since CI's firmware tarballs leave `build/dependencies/` out.
 
 ## `arduino_shell`
 

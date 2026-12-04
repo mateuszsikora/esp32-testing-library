@@ -35,8 +35,9 @@ static void on_websocket(void *arg, esp_event_base_t base, int32_t id, void *eve
         }
         break;
     case WEBSOCKET_EVENT_DATA:
-        /* Whole frames only: what the tests send fits the client's 1024-byte buffer. */
-        if (data->payload_offset != 0 || data->data_len != data->payload_len) break;
+        /* Unfragmented frames, whole, only: what the tests send is one frame that fits the client's
+         * 1024-byte buffer. A fragment, its final continuation included, is not printed. */
+        if (!data->fin || data->payload_offset != 0 || data->data_len != data->payload_len) break;
         if (data->op_code == 0x1) {
             printf("websocket_client: <- text \"%.*s\"\n", data->data_len, data->data_ptr);
             if (data->data_len == 8 && memcmp(data->data_ptr, "ping-app", 8) == 0 &&

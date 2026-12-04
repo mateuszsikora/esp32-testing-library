@@ -896,6 +896,19 @@ def test_the_subprotocol_goes_only_when_the_device_offered_it(
         (UPGRADE.replace(b"GET", b"POST"), "the method is POST, not GET"),
         (UPGRADE.replace(b"HTTP/1.1", b"HTTP/1.0"), "the version is HTTP/1.0, not HTTP/1.1"),
         (UPGRADE.replace(b"Host: 10.64.0.1\r\n", b""), "no Host"),
+        (UPGRADE + b"Host: 10.64.0.9\r\n", "2 Host fields, not one"),
+        (
+            UPGRADE + b"Sec-WebSocket-Protocol: chat, chat\r\n",
+            "Sec-WebSocket-Protocol names chat more than once",
+        ),
+        (
+            UPGRADE + b"Sec-WebSocket-Protocol: chat\r\nSec-WebSocket-Protocol: v1, chat\r\n",
+            "Sec-WebSocket-Protocol names chat more than once",
+        ),
+        (
+            UPGRADE + b"Sec-WebSocket-Protocol: chat, v[1]\r\n",
+            "Sec-WebSocket-Protocol names 'v[1]', which is not a token",
+        ),
         (UPGRADE.replace(b"Upgrade: websocket\r\n", b""), "no Upgrade: websocket"),
         (UPGRADE.replace(b"Upgrade: websocket", b"Upgrade: h2c"), "no Upgrade: websocket"),
         (

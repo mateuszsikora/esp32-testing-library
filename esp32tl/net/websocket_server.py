@@ -43,9 +43,10 @@ def _tokens(request: HttpRequest, name: str) -> list[str]:
 
 def invalid_upgrade(request: HttpRequest) -> tuple[str, dict[str, str]] | None:
     """What makes `request` no WebSocket opening handshake (RFC 6455 §4.2.1), and the header
-    fields its `400` carries, or `None` for one that is: a `GET` in HTTP/1.1 with `Host`, `Upgrade`
-    naming `websocket`, `Connection` naming `Upgrade`, one `Sec-WebSocket-Key` of 16 bytes in base64
-    and `Sec-WebSocket-Version: 13`. A wrong version's `400` names the version the server takes
+    fields its `400` carries, or `None` for one that is: a `GET` in HTTP/1.1 with one `Host`,
+    `Upgrade` naming `websocket`, `Connection` naming `Upgrade`, one `Sec-WebSocket-Key` of 16 bytes
+    in base64, the subprotocols it offers, if any, tokens named once, and
+    `Sec-WebSocket-Version: 13`. A wrong version's `400` names the version the server takes
     (§4.2.2)."""
     why = _invalid(request)
     if why is not None:
@@ -63,8 +64,10 @@ def _invalid(request: HttpRequest) -> str | None:
         return f"the method is {request.method}, not GET"
     if request.version != "HTTP/1.1":
         return f"the version is {request.version}, not HTTP/1.1"
-    if not _fields(request, "host"):
-        return "no Host"
+    hosts = len(_fields(request, "host"))
+    if hosts != 1:
+        # RFC 9112 3.2: a request with no Host or more than one gets 400.
+        return "no Host" if hosts == 0 else f"{hosts} Host fields, not one"
     if "websocket" not in {token.lower() for token in _tokens(request, "upgrade")}:
         return "no Upgrade: websocket"
     if "upgrade" not in {token.lower() for token in _tokens(request, "connection")}:
@@ -78,6 +81,14 @@ def _invalid(request: HttpRequest) -> str | None:
         nonce = b""
     if len(nonce) != 16:
         return f"Sec-WebSocket-Key {keys[0]!r} is not 16 bytes in base64"
+    offered = _tokens(request, "sec-websocket-protocol")
+    for name in offered:
+        if not TOKEN.fullmatch(name):
+            return f"Sec-WebSocket-Protocol names {name!r}, which is not a token"
+    if len(set(offered)) != len(offered):
+        # RFC 6455 §4.1: the subprotocols a client offers are unique.
+        twice = sorted({name for name in offered if offered.count(name) > 1})
+        return f"Sec-WebSocket-Protocol names {', '.join(twice)} more than once"
     return None
 
 
