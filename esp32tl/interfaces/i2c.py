@@ -376,8 +376,16 @@ class I2cBus(Interface):
         """The runner's `reset` at `t` with `cause`, from the link's thread. The first power-on
         reset at or after the last switch on ends what the switch off lost: the runner restored
         the devices before it, and what it reports after it is the devices' again."""
+        # Here, not at the top: esp32tl.interfaces.board imports this module.
+        from esp32tl.interfaces.board import POWERON_RESET
+
         with self._lock:
-            if self._lost and self._on_at is not None and cause == 1 and t >= self._on_at:
+            if (
+                self._lost
+                and self._on_at is not None
+                and cause == POWERON_RESET
+                and t >= self._on_at
+            ):
                 self._lost = False
 
     def close(self) -> None:
