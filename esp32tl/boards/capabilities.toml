@@ -1,11 +1,11 @@
 # What each backend can put at the far end of a board's interfaces, and which of them it can tap
 # (plan §4.5; the table "Backends and what each can swap" of the specification, issue #1).
 # `console` is the firmware's UART0, which every board has; `uart` is every [uart.<role>] route
-# of a board profile; `sd_card` is a profile's [sd_card] slot; `wifi` is the chip's station and
-# `bluetooth` its controller, which every classic ESP32 has. A source or a tap that a backend does
-# not list here skips the test on that backend, with the reason, at the call in the test's body that
-# asks for it (`gnss.replay`, `gnss.tap`, `sd_card.insert`, `wifi.access_point`), or at the
-# `bt` fixture.
+# of a board profile; `sd_card` is a profile's [sd_card] slot; `i2c` is every [i2c.<bus>] bus of a
+# board profile; `wifi` is the chip's station and `bluetooth` its controller, which every classic
+# ESP32 has. A source or a tap that a backend does not list here skips the test on that backend,
+# with the reason, at the call in the test's body that asks for it (`gnss.replay`, `gnss.tap`,
+# `sd_card.insert`, `board.i2c(bus).device`, `wifi.access_point`), or at the `bt` fixture.
 
 # The emulator: whatever is at the far end of a route is esp32tl's to choose.
 [esp32sim]
@@ -13,6 +13,8 @@ console = { tap = true }
 uart = { sources = ["model", "replay", "real"], tap = true }
 # A card model in the runner, holding an image file (sd_card.insert).
 sd_card = { sources = ["model"] }
+# Register devices in the runner, on the bus's pins (board.i2c(bus).device).
+i2c = { sources = ["model"] }
 # esp32sim's access point, with the simulated network behind it (wifi.access_point).
 wifi = { sources = ["model"] }
 # The guest's controller in the harness, on the air with the test's devices (the bt fixture).
@@ -27,6 +29,7 @@ console = { tap = true }
 uart = { sources = ["real"], tap = false }
 # The card in the board's slot.
 sd_card = { sources = ["real"] }
+# No i2c: the parts on a real board's buses are soldered on, and the harness puts none there.
 # Whatever access points are around the real board.
 wifi = { sources = ["real"] }
 # No bluetooth: the real board's controller is on a real air, which the harness has no device on.

@@ -44,7 +44,7 @@ P4_CONTAINER=espressif/idf:$P4_IDF_VERSION@sha256:b9f2d6ea1c19e0c9f7959bdb74a9e3
 S31_IDF_VERSION=v6.1
 S31_CONTAINER=espressif/idf:$S31_IDF_VERSION@sha256:81893c71bb5e570088901f21def8684c25cd2a9020281bd01b843a7655edb18c
 # bt_spp_ota_v2 last, four places after bt_spp_ota: CI's four idf shards then build both in one.
-IMAGES="hello_world console_repl nmea_reader gpio_echo sdspi sd_remount modem_at modem_recovery nvs_reader pppos_client mqtt_session http_request http_server persistence ota_state timer_wake reset_reasons deep_sleep bt_spp_initiator bt_spp_ota bt_spp_initiator_psram hello_world_8mb uart_rate_switch bt_spp_ota_v2"
+IMAGES="hello_world console_repl nmea_reader gpio_echo sdspi sd_remount modem_at modem_recovery nvs_reader pppos_client mqtt_session http_request http_server persistence ota_state timer_wake reset_reasons i2c_devices deep_sleep bt_spp_initiator bt_spp_ota bt_spp_initiator_psram hello_world_8mb uart_rate_switch bt_spp_ota_v2"
 # The images of the other chips: what their tests in tests/test_chips.py run.
 CHIP_IMAGES=
 for chip in esp32s3 esp32c3 esp32c6; do
@@ -77,6 +77,10 @@ CHIP_IMAGES="$CHIP_IMAGES hello_world_rev1@esp32p4"
 # Each boot's reset reason as ESP-IDF names it, on every chip.
 for chip in esp32s3 esp32c3 esp32c6 esp32p4 esp32s31; do
 	CHIP_IMAGES="$CHIP_IMAGES reset_reasons@$chip"
+done
+# The board's I2C devices, on the chips whose I2C controllers esp32sim matches devices to by pins.
+for chip in esp32s3 esp32c3 esp32c6; do
+	CHIP_IMAGES="$CHIP_IMAGES i2c_devices@$chip"
 done
 family=firmware
 if [ "${1:-}" = --chips ]; then
@@ -174,6 +178,7 @@ project_of() {
 	bt_spp_ota | bt_spp_ota_v2) echo "$PWD/firmware/bt_spp_ota" ;;
 	timer_wake) echo "$PWD/firmware/timer_wake" ;;
 	reset_reasons) echo "$PWD/firmware/reset_reasons" ;;
+	i2c_devices) echo "$PWD/firmware/i2c_devices" ;;
 	sd_remount) echo "$PWD/firmware/sd_remount" ;;
 	http_server) echo "$PWD/firmware/http_server" ;;
 	uart_rate_switch) echo "$PWD/firmware/uart_rate_switch" ;;

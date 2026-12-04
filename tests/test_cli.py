@@ -110,7 +110,7 @@ def test_the_help_names_run_replay_and_recording(
         (
             [*REPLAY, "--interface", "modem", "--recording", str(RECORDING)],
             "esp32tl: the board profile esp32-devkitc has no uart.modem; its interfaces are"
-            " console, uart.gnss, sd_card, wifi, bluetooth\n",
+            " console, uart.gnss, sd_card, i2c.main, wifi, bluetooth\n",
         ),
         (
             [*REPLAY, "--interface", "uart.gnss", "--recording", "recordings/none.jsonl"],
@@ -474,7 +474,7 @@ def test_recording_retime_writes_the_capture_on_the_emulated_clock(tmp_path: Pat
         (
             ["nmea", str(NEO_M8N.with_suffix(".nmea")), "out.jsonl", "--interface", "modem"],
             "esp32tl: the board profile esp32-devkitc has no uart.modem; its interfaces are"
-            " console, uart.gnss, sd_card, wifi, bluetooth\n",
+            " console, uart.gnss, sd_card, i2c.main, wifi, bluetooth\n",
         ),
         (
             ["nmea", str(NEO_M8N.with_suffix(".nmea")), "out.jsonl", "--period", "0.5"],

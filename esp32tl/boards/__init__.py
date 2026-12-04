@@ -2,8 +2,9 @@
 
 A profile is `<name>.toml` in this directory. It says which chip the board carries, where its
 console is (`console`: UART0, or the chip's USB-Serial/JTAG controller) and which UART and pins
-each of its interfaces uses: `[uart.<role>]` routes, `[lines.<role>]` sets of GPIO lines and an
-`[sd_card]` slot on SPI. Nothing in it says what the firmware does with them.
+each of its interfaces uses: `[uart.<role>]` routes, `[lines.<role>]` sets of GPIO lines, an
+`[sd_card]` slot on SPI and `[i2c.<bus>]` I2C buses. Nothing in it says what the firmware does with
+them.
 `capabilities.toml`, beside the profiles, is no profile: it says what each backend can put at
 the far end of an interface (`esp32tl.boards.capabilities`).
 """
@@ -11,7 +12,7 @@ the far end of an interface (`esp32tl.boards.capabilities`).
 import re
 import tomllib
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import cache
 from pathlib import Path
 from types import MappingProxyType
@@ -139,7 +140,7 @@ UART0: Literal["uart0"] = "uart0"
 USB_SERIAL_JTAG: Literal["usb-serial-jtag"] = "usb-serial-jtag"
 CONSOLES: tuple[ConsoleKind, ...] = (UART0, USB_SERIAL_JTAG)
 
-# Role names: `[uart.gnss]`, `[lines.modem]`, the `pwrkey` of a line set.
+# Role names: `[uart.gnss]`, `[lines.modem]`, `[i2c.sensors]`, the `pwrkey` of a line set.
 ROLE = re.compile(r"[a-z][a-z0-9_]*")
 
 
@@ -182,6 +183,15 @@ class SdCardRoute:
 
 
 @dataclass(frozen=True)
+class I2cRoute:
+    """`[i2c.<bus>]`: the GPIOs of an I2C bus, its data line `sda` and its clock `scl`, as the chip
+    sees them."""
+
+    sda: int
+    scl: int
+
+
+@dataclass(frozen=True)
 class BoardProfile:
     """A loaded profile. `flash_mb` and `psram_mb` are None when the profile does not know them.
 
@@ -197,17 +207,19 @@ class BoardProfile:
     sd_card: SdCardRoute | None = None
     # `uart0` or `usb-serial-jtag`: where the firmware's console is.
     console: ConsoleKind = "uart0"
+    i2c: Mapping[str, I2cRoute] = field(default_factory=lambda: MappingProxyType({}))
 
     @property
     def interfaces(self) -> list[str]:
         """`console`, which every board has, then `uart.<role>` and `lines.<role>`, as the
-        profile lists them, then `sd_card` when the board has a slot, then `wifi` and
-        `bluetooth`, which every chip esp32tl runs has."""
+        profile lists them, then `sd_card` when the board has a slot, then `i2c.<bus>` as the
+        profile lists them, then `wifi` and `bluetooth`, which every chip esp32tl runs has."""
         return [
             "console",
             *(f"uart.{role}" for role in self.uart),
             *(f"lines.{role}" for role in self.lines),
             *(["sd_card"] if self.sd_card is not None else []),
+            *(f"i2c.{bus}" for bus in self.i2c),
             "wifi",
             "bluetooth",
         ]
@@ -291,7 +303,7 @@ class Reader:
             "",
             data,
             {"name", "chip"},
-            {"console", "flash_mb", "psram_mb", "uart", "lines", "sd_card"},
+            {"console", "flash_mb", "psram_mb", "uart", "lines", "sd_card", "i2c"},
         )
         name = data["name"]
         stem = self.file.removesuffix(".toml")
@@ -315,7 +327,11 @@ class Reader:
             for role, value in self.roles("lines", data.get("lines", {})).items()
         }
         sd_card = self.sd_card(data["sd_card"]) if "sd_card" in data else None
-        self.distinct(uart, lines, sd_card, console)
+        i2c = {
+            bus: self.i2c(f"i2c.{bus}", value)
+            for bus, value in self.roles("i2c", data.get("i2c", {})).items()
+        }
+        self.distinct(uart, lines, sd_card, console, i2c)
         return BoardProfile(
             name=name,
             chip=data["chip"],
@@ -325,6 +341,7 @@ class Reader:
             lines=MappingProxyType({role: MappingProxyType(ls) for role, ls in lines.items()}),
             sd_card=sd_card,
             console=console,
+            i2c=MappingProxyType(i2c),
         )
 
     def console(self, value: object) -> ConsoleKind:
@@ -356,6 +373,15 @@ class Reader:
             mosi=self.gpio("sd_card.mosi", table["mosi"], output=True),
             miso=self.gpio("sd_card.miso", table["miso"]),
             cs=self.gpio("sd_card.cs", table["cs"], output=True),
+        )
+
+    def i2c(self, key: str, value: object) -> I2cRoute:
+        table = self.table(key, value)
+        self.keys(key, table, {"sda", "scl"}, set())
+        # The chip drives both low, open drain: neither may be an input-only pad.
+        return I2cRoute(
+            sda=self.gpio(f"{key}.sda", table["sda"], output=True),
+            scl=self.gpio(f"{key}.scl", table["scl"], output=True),
         )
 
     def lines(self, key: str, value: object) -> dict[str, LineRoute]:
@@ -393,6 +419,7 @@ class Reader:
         lines: dict[str, dict[str, LineRoute]],
         sd_card: SdCardRoute | None,
         console: str,
+        i2c: dict[str, I2cRoute] | None = None,
     ) -> None:
         """One UART per route, and one use per pin; a console on UART0 takes UART0 and its pins,
         one on USB-Serial/JTAG the controller's USB D- and D+ pads instead: firmware that
@@ -412,6 +439,11 @@ class Reader:
             uses += [
                 (f"sd_card.{end}", getattr(sd_card, end)) for end in ("sclk", "mosi", "miso", "cs")
             ]
+        uses += [
+            (f"i2c.{bus}.{end}", getattr(route, end))
+            for bus, route in (i2c or {}).items()
+            for end in ("sda", "scl")
+        ]
         for key, pin in uses:
             if pin in pins:
                 raise self.fail(key, f"GPIO {pin} is {pins[pin]} already")

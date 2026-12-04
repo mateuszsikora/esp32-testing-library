@@ -625,3 +625,67 @@ fn sleep_names_the_wakes_in_esp_idf_s_words() {
         r#"{"type":"sleep","t":5,"earliest":1,"latest":5,"wakes":[]}"#
     );
 }
+
+#[test]
+fn i2c_set_and_the_transfers_of_the_devices() {
+    assert_eq!(
+        parse(
+            r#"{"type":"i2c_set","t":5,"sda":8,"scl":9,"address":32,"register":65535,"data":"AQI="}"#
+        ),
+        Ok(Incoming::I2cSet {
+            t: 5,
+            sda: 8,
+            scl: 9,
+            address: 32,
+            register: 65535,
+            data: vec![1, 2],
+        })
+    );
+    for (line, error) in [
+        (
+            r#"{"type":"i2c_set","t":5,"sda":8,"scl":9,"address":128,"register":0,"data":"AQ=="}"#,
+            "i2c_set: \"address\" is not a 7-bit address",
+        ),
+        (
+            r#"{"type":"i2c_set","t":5,"sda":8,"scl":9,"address":32,"register":65536,"data":"AQ=="}"#,
+            "i2c_set: \"register\" is not a register from 0 to 65535",
+        ),
+        (
+            r#"{"type":"i2c_set","t":5,"sda":8,"scl":9,"address":32,"register":0,"data":""}"#,
+            "i2c_set: 0 bytes of data; one sets 1 to 65536",
+        ),
+        (
+            r#"{"type":"i2c_set","t":5,"sda":64,"scl":9,"address":32,"register":0,"data":"AQ=="}"#,
+            "i2c_set: \"sda\" is not a GPIO number",
+        ),
+    ] {
+        assert_eq!(parse(line), Err(error.to_string()), "{line}");
+    }
+    let mut x = Transfer {
+        cycle: 0,
+        sda: 8,
+        scl: 9,
+        address: 0x20,
+        read: false,
+        register: Some(16),
+        data: vec![0xff],
+    };
+    assert_eq!(
+        i2c_transfer(7, &x),
+        r#"{"type":"i2c_write","t":7,"sda":8,"scl":9,"address":32,"register":16,"data":"/w=="}"#
+    );
+    x.read = true;
+    x.register = None;
+    assert_eq!(
+        i2c_transfer(8, &x),
+        r#"{"type":"i2c_read","t":8,"sda":8,"scl":9,"address":32,"register":null,"data":"/w=="}"#
+    );
+}
+
+#[test]
+fn writes_i2c_set_ack() {
+    assert_eq!(
+        i2c_set_ack(9, 8, 9, 32, true),
+        r#"{"type":"i2c_set_ack","t":9,"sda":8,"scl":9,"address":32,"applied":true}"#
+    );
+}

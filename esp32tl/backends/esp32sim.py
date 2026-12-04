@@ -98,6 +98,7 @@ from esp32tl.interfaces.board import (
 from esp32tl.interfaces.console import ConsoleInput, ConsoleLines
 from esp32tl.interfaces.gnss import Gnss
 from esp32tl.interfaces.history import History
+from esp32tl.interfaces.i2c import I2cBus
 from esp32tl.interfaces.lines import Lines
 from esp32tl.interfaces.modem import Modem
 from esp32tl.interfaces.sd_card import SdCard
@@ -173,6 +174,8 @@ CHIP_GAPS: dict[str, dict[str, str]] = {
         "uart": "esp32sim's ESP32-P4 tells the board nothing its UARTs send or receive on their"
         " pins (#229, G6)",
         "sd_card": "esp32sim's ESP32-P4 tells the board no SPI pins (#229, G6)",
+        "i2c": "esp32sim's ESP32-P4 does not tell its I2C controller its pins, so no device on"
+        " the board's pins would answer",
         "wifi": "the ESP32-P4 has no Wi-Fi of its own, and esp32sim's co-processor for it is"
         " not in the runner",
         "bluetooth": "the ESP32-P4 has no Bluetooth",
@@ -181,6 +184,8 @@ CHIP_GAPS: dict[str, dict[str, str]] = {
         "uart": "esp32sim's ESP32-S31 tells the board nothing its UARTs send or receive on their"
         " pins (#229, G7)",
         "sd_card": "esp32sim's ESP32-S31 tells the board no SPI pins (#229, G7)",
+        "i2c": "esp32sim's ESP32-S31 does not tell its I2C controllers their pins, so no device"
+        " on the board's pins would answer",
         "wifi": "esp32sim's ESP32-S31 has no Ethernet relay for the test's network (#229, G7)",
         "bluetooth": "esp32sim models no Bluetooth on the ESP32-S31",
     },
@@ -365,6 +370,7 @@ def runner_command(
     flash_mb: int | None = None,
     psram_mb: int | None = None,
     sd_card: SdCard | None = None,
+    i2c: Sequence[I2cBus] = (),
     extra_flash: tuple[tuple[int, Path], ...] = (),
     wifi: Wifi | None = None,
     bluetooth: Bluetooth | None = None,
@@ -379,20 +385,21 @@ def runner_command(
     is the flash the runner gives the chip; `None` leaves the runner's default. `psram_mb`, the
     board profile's, is the PSRAM it gives the chip; `None`, a profile that does not say, leaves the
     runner's default. An `sd_card` puts the runner's card slot on its pins, and a card holding its
-    image in it when the test has inserted one. `extra_flash` overrides the build's flash contents
-    at the supplied offsets, in order. A `wifi` with an access point puts it, and the networks
-    around, on the runner's air, with the network behind it on the link. A `bluetooth` the test uses
-    makes the runner forward the guest's HCI on the link (`--bt`), with the symbols of the
-    application's ELF, `app.elf`, then of each other ELF of `bluetooth.add_elf`; one it does not
-    use gives the runner the ELF as `--no-bt`, on a chip esp32sim models Bluetooth on, so that
-    the firmware's call to `esp_bt_controller_init` ends the run. A `realtime` run is paced to
-    wall time, for a real device at the far end of a route. `flash_out` is the file the runner
-    writes the whole flash to when the link asks, and at the end of the run. `console` is the
+    image in it when the test has inserted one. Each device declared on a bus of `i2c` goes on the
+    runner's board as an `--i2c-device`, with its declared bytes. `extra_flash` overrides the
+    build's flash contents at the supplied offsets, in order. A `wifi` with an access point puts it,
+    and the networks around, on the runner's air, with the network behind it on the link. A
+    `bluetooth` the test uses makes the runner forward the guest's HCI on the link (`--bt`), with
+    the symbols of the application's ELF, `app.elf`, then of each other ELF of `bluetooth.add_elf`;
+    one it does not use gives the runner the ELF as `--no-bt`, on a chip esp32sim models Bluetooth
+    on, so that the firmware's call to `esp_bt_controller_init` ends the run. A `realtime` run is
+    paced to wall time, for a real device at the far end of a route. `flash_out` is the file the
+    runner writes the whole flash to when the link asks, and at the end of the run. `console` is the
     board profile's: `usb-serial-jtag` makes the chip's USB-Serial/JTAG controller the console, on
-    stdout and on the link, in place of UART0 (`--console-port usb`). `parent_fd` is the
-    descriptor, inherited by the runner, of the read end of a pipe whose write end the backend
-    holds: the runner ends the run once it reads end of file on it, when the backend's process
-    has ended (`--parent-fd`, protocol §9)."""
+    stdout and on the link, in place of UART0 (`--console-port usb`). `parent_fd` is the descriptor,
+    inherited by the runner, of the read end of a pipe whose write end the backend holds: the runner
+    ends the run once it reads end of file on it, when the backend's process has ended
+    (`--parent-fd`, protocol §9)."""
     command = [
         *(str(runner), "--chip", app.chip, "--rom", str(rom)),
         *("--max-seconds", str(max_seconds)),
@@ -415,6 +422,8 @@ def runner_command(
         command += ["--sd-spi", f"sclk={r.sclk},mosi={r.mosi},miso={r.miso},cs={r.cs}"]
         if sd_card.image_path is not None:
             command += ["--sd-rw", str(sd_card.image_path)]
+    for bus in i2c:
+        command += bus.runner_args()
     if wifi is not None:
         command += wifi.runner_args()
     if bluetooth is not None and bluetooth.used:
@@ -713,6 +722,18 @@ class Esp32Sim(Board):
             if profile.sd_card is not None
             else None
         )
+        self._i2c = {
+            bus: I2cBus(
+                bus,
+                route,
+                asked=self._declared,
+                log=self.log,
+                now=lambda: self._hold.now,
+                started=lambda: self.started,
+                ended=lambda: self._hold.ended,
+            )
+            for bus, route in profile.i2c.items()
+        }
         self._wifi = Wifi(
             now=lambda: self._hold.now,
             world=lambda: self._utc,
@@ -732,7 +753,15 @@ class Esp32Sim(Board):
         slot = [] if self._sd_card is None else [self._sd_card]
         self.link = BoardLink(
             profile.name,
-            [self._console, *self._uarts.values(), self._lines, self._wifi, self._bluetooth, *slot],
+            [
+                self._console,
+                *self._uarts.values(),
+                self._lines,
+                self._wifi,
+                self._bluetooth,
+                *slot,
+                *self._i2c.values(),
+            ],
             chip=profile.chip,
             on_error=self._end_run,
             hold=self._hold,
@@ -800,6 +829,17 @@ class Esp32Sim(Board):
                 f" its interfaces are {', '.join(self.profile.interfaces)}"
             )
         return uart
+
+    def i2c(self, bus: str) -> I2cBus:
+        """The `I2cBus` on the link for the profile's `[i2c.<bus>]`, whose devices the runner
+        answers the firmware's transactions with."""
+        found = self._i2c.get(bus)
+        if found is None:
+            raise BackendError(
+                f"the board profile {self.profile.name} has no i2c.{bus};"
+                f" its interfaces are {', '.join(self.profile.interfaces)}"
+            )
+        return found
 
     def _get_lines(self) -> Lines:
         """The `Lines` on the link for the profile's `[lines.<role>]` sets."""
@@ -1059,6 +1099,7 @@ class Esp32Sim(Board):
         ] + [f"the level of {name}" for name in driven]
         if self._sd_card is not None and self._sd_card.image_path is not None:
             set_up.append(f"a card in {self._sd_card.name}")
+        set_up += [f"the devices on {bus.name}" for bus in self._i2c.values() if bus.devices]
         if self._wifi.configuration is not None:
             set_up.append(
                 "the station of wifi"
@@ -1172,6 +1213,8 @@ class Esp32Sim(Board):
         reason = boot.reason if idf is None else f"{boot.reason}, {idf}"
         self.log.chip(message.t, f"boot {boot.number}: {reason} (reset cause {boot.cause})")
         self._bluetooth.chip_reset(message.t)
+        for bus in self._i2c.values():
+            bus.chip_reset(message.t, message.cause)
         # The chip's TCP and address go with it: the test's connections to it are lost.
         for _, network in self._networks():
             network.device_reset(message.t, "the device reset")
@@ -1218,6 +1261,7 @@ class Esp32Sim(Board):
                 flash_mb=self.flash_mb,
                 psram_mb=self.profile.psram_mb,
                 sd_card=self._sd_card,
+                i2c=tuple(self._i2c.values()),
                 extra_flash=tuple(self._nvs.values()),
                 wifi=self._wifi,
                 bluetooth=self._bluetooth,
@@ -1302,6 +1346,11 @@ class Esp32Sim(Board):
                 network.device_reset(now, "the device lost its power")
         for uart in self._uarts.values():
             uart.supply(on)
+        for bus in self._i2c.values():
+            if on:
+                bus.power_on(now)
+            else:
+                bus.power_off(now)
         self._bluetooth.supply(on)
         self.log.test(now, step)
 
@@ -1503,6 +1552,7 @@ class Esp32Sim(Board):
         whatever another one raises: a port left open holds its thread, and its lock against the
         next test. Returns what raised."""
         closing = [("sd_card", self._sd_card.close)] if self._sd_card is not None else []
+        closing += [(bus.name, bus.close) for bus in self._i2c.values()]
         closing += [
             (uart.name, uart.source.close)
             for uart in self._uarts.values()
@@ -1704,6 +1754,10 @@ class Esp32Sim(Board):
                 for change in changes
             ]
             lines += self._sd_card.report()
+        for bus in self._i2c.values():
+            if bus.devices:
+                lines.append(f"{bus.name}: SDA GPIO {bus.route.sda}, SCL GPIO {bus.route.scl}")
+                lines += bus.report()
         for uart in self._uarts.values():
             if isinstance(uart, Modem):
                 lines += uart.command_report()
@@ -1719,9 +1773,10 @@ class Esp32Sim(Board):
     def properties(self) -> dict[str, object]:
         """The link's `properties()`, `build` (`build_properties`), and the routes: for each, the
         kind of source at the far end and what it was made from (a replay's recording, as the
-        test named it), the bytes each way and the tap's file; and `sd_card`, the card's image as
+        test named it), the bytes each way and the tap's file; `sd_card`, the card's image as
         the run has it, the changes the runner acknowledged while the board was on and those it
-        did not reach, or None without a slot."""
+        did not reach, or None without a slot; and `i2c`, by bus, the devices the test declared
+        with the firmware's writes and reads of each."""
         routes: dict[str, dict[str, object]] = {}
         for name, uart in self._uarts.items():
             traffic = self.log.traffic.get(name)
@@ -1783,6 +1838,7 @@ class Esp32Sim(Board):
             "build": build_properties(self.app, self.app_sha256),
             "routes": routes,
             "sd_card": sd_card,
+            "i2c": {bus.name: bus.properties() for bus in self._i2c.values() if bus.devices},
             "wifi": self._wifi.properties(),
             "bluetooth": self._bluetooth.properties(),
         }

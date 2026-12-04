@@ -1,0 +1,8 @@
+# An ESP32-P4 board with an I2C bus on GPIO 7 (SDA) and 8 (SCL): a bus esp32sim's ESP32-P4
+# cannot put a device on, since it does not tell its I2C controllers their pins.
+name = "esp32-p4-i2c"
+chip = "esp32p4"
+
+[i2c.main]
+sda = 7
+scl = 8

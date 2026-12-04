@@ -52,7 +52,9 @@ the containers, and once inside each, which builds. With `IDF_LOCAL=1` it runs o
    then `hello_world`, `console_repl`, `console_repl_usb`, `gpio_echo`, `nvs_reader` and
    `hello_world_psram` on each of `esp32p4` and `esp32s31`, then `hello_world_rev1@esp32p4`
    (`project_of`: ESP-IDF's `hello_world`), then `reset_reasons` on each of `esp32s3`, `esp32c3`,
-   `esp32c6`, `esp32p4` and `esp32s31` (`project_of`: `$PWD/firmware/reset_reasons`); `gpio_echo@esp32` is unknown there. `--chip CHIP,...`
+   `esp32c6`, `esp32p4` and `esp32s31` (`project_of`: `$PWD/firmware/reset_reasons`), then
+   `i2c_devices` on each of `esp32s3`, `esp32c3` and `esp32c6` (`project_of`:
+   `$PWD/firmware/i2c_devices`); `gpio_echo@esp32` is unknown there. `--chip CHIP,...`
    right after `--chips` keeps the entries whose chip it names, in their order
    (`--chip esp32h2: no images for these chips` when none is left). The family's output tree
    is `firmware/` for `--chips` as without a family, `examples/` for `--examples`.
@@ -133,7 +135,7 @@ the containers, and once inside each, which builds. With `IDF_LOCAL=1` it runs o
      ([`http_request`](#http_request)), `pppos_client` what `firmware/pppos_client/prepare.py`
      prints ([Pinned esp-protocols source](#pinned-esp-protocols-source)), `nmea_reader` is `$PWD/firmware/nmea_reader`,
      `gpio_echo` `$PWD/firmware/gpio_echo`, `sd_remount` `$PWD/firmware/sd_remount`, `modem_at`
-     `$PWD/firmware/modem_at`, `modem_recovery` `$PWD/firmware/modem_recovery`, `nvs_reader` `$PWD/firmware/nvs_reader`, `uart_rate_switch` `$PWD/firmware/uart_rate_switch`, and `softap` `$PWD/firmware/softap`, the working directory being the repository's
+     `$PWD/firmware/modem_at`, `modem_recovery` `$PWD/firmware/modem_recovery`, `nvs_reader` `$PWD/firmware/nvs_reader`, `uart_rate_switch` `$PWD/firmware/uart_rate_switch`, `reset_reasons` `$PWD/firmware/reset_reasons`, `i2c_devices` `$PWD/firmware/i2c_devices`, and `softap` `$PWD/firmware/softap`, the working directory being the repository's
      root: in
      the container `/project/firmware/nmea_reader`, in a local build the checkout's own path), the
      build directory `$out/IMAGE/build`, or `$out/IMAGE/build-CHIP` for `IMAGE@CHIP`, whose
@@ -175,7 +177,7 @@ next build is still incremental; the marker, removed first, is what says it fini
 
 The Makefile's `firmware` target runs `FIRMWARE_OUT= firmware/build.sh`; the pattern rule
 `firmware/%/build/esp32tl-built` runs `FIRMWARE_OUT= firmware/build.sh $*`, and `test` depends on
-`$(FIRMWARE_IMAGES:%=firmware/%/build/esp32tl-built)` with `FIRMWARE_IMAGES := hello_world console_repl nmea_reader gpio_echo sdspi sd_remount modem_at modem_recovery nvs_reader pppos_client mqtt_session http_request http_server persistence ota_state timer_wake reset_reasons deep_sleep bt_spp_initiator bt_spp_initiator_psram bt_spp_ota bt_spp_ota_v2 hello_world_8mb uart_rate_switch`. `determinism` depends on
+`$(FIRMWARE_IMAGES:%=firmware/%/build/esp32tl-built)` with `FIRMWARE_IMAGES := hello_world console_repl nmea_reader gpio_echo sdspi sd_remount modem_at modem_recovery nvs_reader pppos_client mqtt_session http_request http_server persistence ota_state timer_wake reset_reasons i2c_devices deep_sleep bt_spp_initiator bt_spp_initiator_psram bt_spp_ota bt_spp_ota_v2 hello_world_8mb uart_rate_switch`. `determinism` depends on
 the markers of `nmea_reader`, `pppos_client`, `mqtt_session`, `http_request` and `bt_spp_initiator`,
 and of the `position_tracker` example. `firmware/bt_spp_ota_v2/build/esp32tl-built` has
 `firmware/bt_spp_ota/build/esp32tl-built` as an order-only prerequisite, so that `make -j` builds
@@ -188,12 +190,12 @@ The chips' images have one pattern rule per chip, `firmware/%/build-esp32s3/esp3
 `esp32p4` and `esp32s31`;
 `test` also depends on `$(CHIP_IMAGES:%=%/esp32tl-built)`, `CHIP_IMAGES` being the build
 directories `firmware/IMAGE/build-CHIP` of `firmware/build.sh --chips`, `console_repl_usb`'s
-three among them. GNU make 3.81, macOS's,
+and `i2c_devices`' three among them. GNU make 3.81, macOS's,
 takes the rule whose pattern matches: `firmware/%/build/esp32tl-built` never matches a
 `build-CHIP` directory, nor the reverse. `make firmware` runs `firmware/build.sh --chips` between
 the classic chip's images and the PlatformIO ones.
 
-`nmea_reader`, `gpio_echo`, `sd_remount`, `modem_at`, `mqtt_session`, `nvs_reader`, `uart_rate_switch` and `softap` are built from the read-only `/project`
+`nmea_reader`, `gpio_echo`, `sd_remount`, `modem_at`, `mqtt_session`, `nvs_reader`, `uart_rate_switch`, `i2c_devices` and `softap` are built from the read-only `/project`
 mount like any other project. They take no components from the component manager, and with `sdkconfig` and the
 build in the build directory ESP-IDF v5.3.6 writes nothing into their directories.
 
@@ -516,6 +518,30 @@ the same boots `tests/test_reset_reasons.py` checks: the resets come at 0.045, 0
 12, 12 and 5; the panic's and the task watchdog's hints survive esp32sim's chip reset in
 `RTC_CNTL_STORE6`, so the image prints `ESP_RST_PANIC` and `ESP_RST_TASK_WDT` where the ROM says
 `SW_CPU_RESET` for all three software resets.
+
+## `i2c_devices`
+
+`firmware/i2c_devices/main/main.c` depends on `esp_driver_i2c` and uses ESP-IDF's default
+`sdkconfig` and partition table; `main/Kconfig.projbuild` gives `CONFIG_I2C_DEVICES_SDA_PIN` and
+`CONFIG_I2C_DEVICES_SCL_PIN` per target, 21 and 22 on `esp32`, 8 and 9 on `esp32s3`, 1 and 3 on
+`esp32c3`, 2 and 3 on `esp32c6`, the `[i2c.main]` of each devkit profile. `IMAGES` holds it after
+`reset_reasons`, which leaves `bt_spp_ota_v2` four places after `bt_spp_ota`, and `CHIP_IMAGES` its
+three after the `reset_reasons` entries.
+
+`app_main` makes one master bus with `i2c_new_master_bus` (`i2c_port` -1, the first free one, the
+default clock source, a glitch filter of 7, `flags.enable_internal_pullup`) and adds four devices
+with 7-bit addresses at 100 kHz: 0x20, 0x50, 0x68 and 0x33. It writes `0x5a` to 0x20 with
+`i2c_master_transmit`; writes `01 00` and reads four bytes from 0x50 with
+`i2c_master_transmit_receive`, a repeated START between the two; writes `10 aa bb` to 0x68; and reads
+one byte from 0x33 with `i2c_master_receive`. Each with a 50 ms timeout, each printed with
+`esp_err_to_name`. Nothing answers 0x33, so the controller raises its NACK interrupt and the
+driver returns `ESP_ERR_INVALID_STATE` (`components/esp_driver_i2c/i2c_master.c:667-668` in
+v5.3.6). The loop then reads register 0x00 of 0x68 with `i2c_master_transmit_receive` every 20 ms
+(`vTaskDelay(pdMS_TO_TICKS(20))`), and on a value other than the one it printed last, -1 at the
+start, prints it and writes `01` and the value plus one, wrapping at 0xff, with
+`ESP_ERROR_CHECK`. A device declared with the contents `tests/test_i2c_firmware.py` gives makes the
+lines of [the user documentation](validation-firmware-user.md#i2c_devices); none of it has been
+run on a real board.
 
 ## `deep_sleep`
 
@@ -1058,7 +1084,8 @@ write their arguments to `$FAKE_LOG`, with a `PATH` holding only them and `cat`,
 - `test_local_build_runs_idf_py_and_records_how`: with no image named, every image in order,
   `hello_world` and `sdspi` from the fake `IDF_PATH`, `nmea_reader`, `gpio_echo`, `sd_remount`,
   `modem_at`, `modem_recovery` and `nvs_reader` from `firmware/`, `pppos_client` from what a fake `python3` prints,
-  `mqtt_session`, `persistence`, `ota_state`, `timer_wake` and `reset_reasons` from `firmware/`,
+  `mqtt_session`, `persistence`, `ota_state`, `timer_wake`, `reset_reasons` and `i2c_devices`
+  from `firmware/`,
   `http_request`
   from its copy, `.http_request-v9.9.9` in the output directory, which holds the fake example's
   `CMakeLists.txt`, and `deep_sleep`, `bt_spp_initiator`, `bt_spp_initiator_psram` and
@@ -1066,7 +1093,7 @@ write their arguments to `$FAKE_LOG`, with a `PATH` holding only them and `cat`,
   with `SDKCONFIG_DEFAULTS` naming the project's `sdkconfig.defaults` and then the image's own for
   `pppos_client` and `bt_spp_initiator_psram`, and the image's own alone for `hello_world_8mb`;
   `test_chip_images_build_their_projects_for_the_chip` the same of `--chips`, `hello_world_8mb`
-  on the three chips included,
+  and `i2c_devices` on the three chips included,
   the records with `"container": null`, the markers, the "not for goldens" warning and the
   `built in` lines;
 - reuse of a build directory with the same record, and removal of one with another record;

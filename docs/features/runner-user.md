@@ -353,6 +353,52 @@ MTOOLS_SKIP_CHECK=1 mtype -i card.img ::foo.txt
 What the card does and does not model is in
 [the technical side](runner-technical.md#the-sd-card).
 
+## I2C devices
+
+`--i2c-device sda=N,scl=N,address=A,pointer=P[,contents=FILE]`, once for each device, puts a
+register device on the chip's I2C bus of those GPIOs, as a part on the board's bus would be: the
+guest's `i2c_master` transactions to its 7-bit address, 0x08 to 0x77, decimal or `0x` hex, reach it,
+and every other address gets a NACK, which ESP-IDF's driver returns as `ESP_ERR_INVALID_STATE`. It
+needs `--board`: the peer sees what the guest wrote to the device and read from it, and changes its
+bytes ([protocol 5.27](../protocol.md#527-i2c_set-i2c_set_ack-i2c_write-and-i2c_read-ext-378)).
+
+- `pointer` is how many bytes of each write the device takes as its register pointer, big-endian:
+  `1`, a part with 8-bit registers, 256 bytes; `2`, one with 16-bit addresses, as an EEPROM, 65,536
+  bytes; `0`, one without, as an I/O expander's port, 256 bytes that every transfer starts at byte 0
+  of. A write stores its data from the pointer on, a read reads from it; both go on a byte at a time
+  and wrap at the end.
+- `contents` is a file of the device's bytes at power-on, from byte 0, at most the device's size;
+  without it the device holds zeros. Keep it the last key: the path may hold commas.
+- The device answers at once from its bytes. It keeps them through the guest's resets and the
+  peer's `chip_reset`, and goes back to the contents file, its pointer to 0, when the peer switches
+  the supply off.
+- The runner refuses a key it does not know or one given twice, a pin the chip does not have or
+  cannot drive, `sda` equal to `scl`, a reserved address, a pointer other than 0, 1 or 2 and a second
+  device at an address of the same bus, with a usage error (exit 2), for example
+  `--i2c-device sda=21,scl=21,address=0x20,pointer=1: sda and scl must differ`; and a contents file
+  it cannot read, or one longer than the device, before the run starts (exit 2):
+  `the contents of I2C device 0x20 on SDA GPIO 8, SCL GPIO 9 are 257 bytes; one with a 1-byte
+  pointer holds 256`.
+
+```sh
+B=firmware/i2c_devices/build
+runner/target/release/esp32tl-runner --chip esp32 \
+  --rom .cache/esp-rom-elfs/20260528/esp32_rev300_rom.elf \
+  --flash-at 0x1000=$B/bootloader/bootloader.bin \
+  --flash-at 0x8000=$B/partition_table/partition-table.bin \
+  --flash-at 0x10000=$B/i2c_devices.bin \
+  --board socket:/tmp/esp32tl.sock --console both --peer-timeout 0 \
+  --i2c-device sda=21,scl=22,address=0x20,pointer=0 \
+  --i2c-device sda=21,scl=22,address=0x50,pointer=2,contents=eeprom.bin \
+  --i2c-device sda=21,scl=22,address=0x68,pointer=1 \
+  --max-seconds 5
+```
+
+The harness declares the devices with `board.i2c(bus).device(...)`
+([pytest plugin](pytest-plugin-user.md#i2c-devices)). The runner refuses the flag on the ESP32-P4
+and the ESP32-S31 ([Chips](#chips)). How the devices sit on esp32sim's controllers is in
+[the technical side](runner-technical.md#i2c-devices).
+
 ## Put a Wi-Fi access point on the air
 
 `--wifi SPEC` puts esp32sim's virtual access point on the air for the chip's Wi-Fi station, from
@@ -607,6 +653,8 @@ instead. Everything the runner says goes to stderr, on lines that start with
   esp32tl-runner: Wi-Fi network around: 'cafe' bssid 02:28:90:58:e8:90 channel 3 -70 dBm (open)
   ```
 
+- `esp32tl-runner: I2C device 0xAA on SDA GPIO N, SCL GPIO N: S bytes, a P-byte register
+  pointer` for each `--i2c-device`, with `, from FILE` when it has a contents file;
 - `esp32tl-runner: ROM PATH` once the ROM ELF is loaded;
 - `esp32tl-runner: flash 0x1000: PATH (N bytes)` for each `--flash-at` file, offset in hex;
 - `esp32tl-runner: Bluetooth controller on the socket, VHCI hooks from ELF` with `--bt`, once for
@@ -745,9 +793,10 @@ non-inheritable, so `subprocess` passes only the read end, with `pass_fds`; the
 
 `--chip` selects one of esp32sim's machines. Everything above works on each of them, except what
 the last column lists: esp32sim does not model it on that chip. Where a flag asks for it
-(`--wifi-sta`, a PSRAM size, and on the P4 and the S31 `--wifi`, `--bt` and `--sd-spi`), the
-runner refuses the flag with a usage error (exit 2), for example
-`--sd-spi: esp32p4 tells the board no SPI pins in esp32sim`; deep sleep
+(`--wifi-sta`, a PSRAM size, and on the P4 and the S31 `--wifi`, `--bt`, `--sd-spi` and
+`--i2c-device`), the runner refuses the flag with a usage error (exit 2), for example
+`--sd-spi: esp32p4 tells the board no SPI pins in esp32sim` and `--i2c-device: esp32s31 tells its I2C
+controllers no pins in esp32sim, so no device on the board's pins would answer`; deep sleep
 and DMA are the guest's to use, and no flag asks for them. [Issue #229](https://github.com/mateuszsikora/esp32-testing-library/issues/229)
 tracks each gap.
 
@@ -757,7 +806,7 @@ tracks each gap.
 | `esp32s3` | `esp32s3` (two LX7 cores) | 240 MHz | 0 to 21 and 26 to 48 | 3 | `esp32s3_rev0_rom.elf` | deep sleep and its timer wake; GP-SPI RX DMA, so an SD card over ESP-IDF's SPI driver; `--wifi-sta` |
 | `esp32c3` | `esp32c3` (one RISC-V core) | 160 MHz | 0 to 21 | 2 | `esp32c3_rev3_rom.elf` | as the S3, and PSRAM |
 | `esp32c6` | `esp32c6` (one RISC-V core) | 160 MHz | 0 to 30 | 2 | `esp32c6_rev0_rom.elf` | as the C3; `--bt` needs an image built with ESP-IDF v5.5.x, which esp32sim checks |
-| `esp32p4` | `esp32p4`, rev < 3 or rev ≥ 3 as the images are built (two RISC-V cores) | 360 MHz | 0 to 54 | 2 | `esp32p4_rev300_rom.elf` for rev ≥ 3, `esp32p4_rev0_rom.elf` for rev < 3 | deep sleep; the pins of every UART, so no UART route, and UART0's console without its pins; `--sd-spi`; `--wifi`, `--wifi-sta` and `--bt`: the chip has no radio |
+| `esp32p4` | `esp32p4`, rev < 3 or rev ≥ 3 as the images are built (two RISC-V cores) | 360 MHz | 0 to 54 | 2 | `esp32p4_rev300_rom.elf` for rev ≥ 3, `esp32p4_rev0_rom.elf` for rev < 3 | deep sleep; the pins of every UART, so no UART route, and UART0's console without its pins; `--sd-spi`; the pins of its I2C controller, so `--i2c-device`; `--wifi`, `--wifi-sta` and `--bt`: the chip has no radio |
 | `esp32s31` | `esp32s31` (two RISC-V cores) | 320 MHz | 0 to 61 but 29 and 41 | 1 (UART0) | `esp32s31_rev0_rom.elf` | as the P4, with no Wi-Fi relay and no Bluetooth in esp32sim |
 
 - **The SD card.** `--sd-spi` and `--sd-rw` are taken on every chip: the card answers the SPI
@@ -767,6 +816,10 @@ tracks each gap.
   initialisation times out (`sdmmc_card_init failed (0x107)`). A driver that moves every byte
   through the CPU would reach the card; none is tested here. The esp32sim backend skips a test's
   `sd_card` on these chips ([esp32sim backend](esp32sim-backend-user.md#chips-other-than-the-classic-esp32)).
+- **I2C devices.** `--i2c-device` works on the classic ESP32 and the S3, whose two I2C
+  controllers each find the device when the guest routes them to its pins, and on the C3 and the
+  C6, with one controller. esp32sim's P4 and S31 set no pins on their I2C controllers, so a device
+  on pins never answers there, and the runner refuses the flag.
 - **Deep sleep.** On the S3, C3, C6, P4 and S31, `esp_deep_sleep_start()` puts the guest to sleep
   and nothing wakes it: the run goes on to its end without another boot, and the runner sends no
   `sleep` (protocol 5.26). On the P4 and the S31,

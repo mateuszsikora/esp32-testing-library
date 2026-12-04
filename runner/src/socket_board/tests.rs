@@ -127,3 +127,95 @@ fn the_card_hears_the_bus_cycle_and_its_reports_go_into_the_log() {
         "the board took it"
     );
 }
+
+#[test]
+fn every_controller_gets_a_proxy_of_each_device_and_their_transfers_go_into_the_log() {
+    let spec = i2c::Spec {
+        sda: 8,
+        scl: 9,
+        address: 0x20,
+        pointer: 0,
+        contents: None,
+    };
+    let mut devices = i2c::Devices::default();
+    devices
+        .devices
+        .push(i2c::Device::new(&spec, &[0x42]).unwrap());
+    let devices = Rc::new(RefCell::new(devices));
+    let shared = Shared::default();
+    let mut board = SocketBoard::new(shared.clone(), None).with_i2c(devices.clone(), 2);
+    let mut attached = board.i2c_devices();
+    assert_eq!(
+        attached
+            .iter()
+            .map(|(bus, address, device)| (*bus, *address, device.pins()))
+            .collect::<Vec<_>>(),
+        [(0, 0x20, Some((8, 9))), (1, 0x20, Some((8, 9)))]
+    );
+    // a write on bus 0, a byte on the UART after it, then a read on bus 1 of what it wrote
+    board.advance_to(100);
+    let (_, _, bus0) = &mut attached[0];
+    assert!(!bus0.start_address(0x20, 0x21, false), "another address");
+    assert!(bus0.start_address(0x20, 0x20, false));
+    assert!(bus0.write(0x07));
+    bus0.stop();
+    board.uart_tx(150, UartRoute::new(1, 1 << 4, None, None), b'x');
+    // the board was last told cycle 120: the read goes in after the byte at 150, at 150
+    board.advance_to(120);
+    let (_, _, bus1) = &mut attached[1];
+    assert!(bus1.start_address(0x20, 0x20, true));
+    assert_eq!(bus1.read(), 0x07);
+    bus1.stop();
+    let log = &shared.borrow().log;
+    let cycles: Vec<u64> = log.iter().map(Recorded::cycle).collect();
+    assert_eq!(cycles, [100, 150, 150]);
+    let Recorded::I2c(read) = &log[2] else {
+        panic!("{log:?}")
+    };
+    assert_eq!(
+        (read.read, read.register, &read.data[..]),
+        (true, None, &[0x07][..])
+    );
+}
+
+#[test]
+fn asked_again_after_a_reset_the_board_ends_the_transfer_under_way() {
+    let spec = i2c::Spec {
+        sda: 8,
+        scl: 9,
+        address: 0x20,
+        pointer: 1,
+        contents: None,
+    };
+    let mut devices = i2c::Devices::default();
+    devices.devices.push(i2c::Device::new(&spec, &[]).unwrap());
+    let devices = Rc::new(RefCell::new(devices));
+    let shared = Shared::default();
+    let mut board = SocketBoard::new(shared.clone(), None).with_i2c(devices.clone(), 1);
+    let mut attached = board.i2c_devices();
+    board.advance_to(10);
+    let (_, _, device) = &mut attached[0];
+    device.start_address(0x20, 0x20, false);
+    device.write(0x00);
+    device.write(0x99);
+    assert!(shared.borrow().log.is_empty());
+    assert_eq!(board.i2c_devices().len(), 1);
+    assert!(matches!(&shared.borrow().log[..], [Recorded::I2c(w)] if w.data == [0x99]));
+}
+
+#[test]
+fn a_transfer_goes_into_the_log_no_earlier_than_where_the_run_loop_last_took_it() {
+    let shared = Shared::default();
+    shared.borrow_mut().taken_at = 500;
+    let transfer = i2c::Transfer {
+        cycle: 400,
+        sda: 8,
+        scl: 9,
+        address: 0x20,
+        read: false,
+        register: None,
+        data: vec![1],
+    };
+    shared.borrow_mut().i2c([transfer]);
+    assert_eq!(shared.borrow().log[0].cycle(), 500);
+}

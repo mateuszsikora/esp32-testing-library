@@ -38,6 +38,10 @@ order; a second `sleep` in one boot is an error.
 What the runner reports of the SD card's fault rules (`sd_op`) goes to the same interface, which
 alone may send `sd_fault` and `sd_clear`.
 
+With `--i2c-device`, each interface that is an I2C bus (`Interface.i2c_bus`, its SDA and SCL) gets
+what the guest wrote to its devices and read from them (`i2c_write`, `i2c_read`), and alone may
+change their bytes (`i2c_set`); two interfaces on one bus's pins are refused.
+
 A hold may also ask for the flash (`flash_dump`, 5.21), or write a file into it with the board's
 supply off (`flash_write`, 5.25), in the turn it holds: the link sends the message, reads to the
 runner's `flash_dump_ack` or `flash_write_ack` and gives it to the hold, which holds the same turn
@@ -81,6 +85,10 @@ from esp32tl.link.protocol import (
     HarnessMessage,
     HciRx,
     HciTx,
+    I2cReadOp,
+    I2cSet,
+    I2cSetAck,
+    I2cWriteOp,
     Input,
     Power,
     ProtocolError,
@@ -201,6 +209,13 @@ class Interface:
         return False
 
     @property
+    def i2c_bus(self) -> tuple[int, int] | None:
+        """The SDA and SCL pins of the I2C bus the interface is, or `None`: it has no wire, its
+        `inputs` may change the bytes of the devices on the bus (`i2c_set`), and `i2c_transfer`
+        gets each write and read of them (`i2c_write`, `i2c_read`)."""
+        return None
+
+    @property
     def pins(self) -> frozenset[int]:
         """The GPIOs the interface is wired to, which the link watches: its wire's."""
         return frozenset() if self.wire is None else self.wire.pins
@@ -273,6 +288,14 @@ class Interface:
         """The runner applied the slot's next `sd_card` at `t`, in the order they were sent: the
         slot holds the image file `image` now, or no card; `error` says why it refused the
         change, which left the slot as it was."""
+
+    def i2c_transfer(self, message: I2cWriteOp | I2cReadOp) -> None:
+        """The guest wrote to a device on the interface's I2C bus, or read from one, as the
+        runner reported it once the transfer ended."""
+
+    def i2c_set_acked(self, message: I2cSetAck) -> None:
+        """The runner put the interface's next `i2c_set` into its device, or dropped it, in the
+        order they were sent."""
 
 
 @dataclass(frozen=True)
@@ -360,6 +383,17 @@ class BoardLink:
         slots = [interface.name for interface in interfaces if interface.card_slot]
         if len(slots) > 1:
             raise ValueError(f"one SD card slot, not {', '.join(slots)}")
+        buses: dict[tuple[int, int], str] = {}
+        for interface in interfaces:
+            bus = interface.i2c_bus
+            if bus is None:
+                continue
+            if bus in buses:
+                raise ValueError(
+                    f"the I2C bus on SDA GPIO {bus[0]}, SCL GPIO {bus[1]} is {buses[bus]} and"
+                    f" {interface.name}"
+                )
+            buses[bus] = interface.name
         self.board = board
         self.chip = chip
         self._clock = clock
@@ -566,6 +600,21 @@ class BoardLink:
                 raise LinkError("the runner sent sd_op, and no interface is the SD card slot")
             with calling(card.name, "sd_op"):
                 card.sd_op(message)
+        elif isinstance(message, I2cWriteOp | I2cReadOp | I2cSetAck):
+            bus = next(
+                (i for i in self.interfaces if i.i2c_bus == (message.sda, message.scl)), None
+            )
+            if bus is None:
+                raise LinkError(
+                    f"the runner sent {message.TYPE} on SDA GPIO {message.sda}, SCL GPIO"
+                    f" {message.scl}, and no interface is that I2C bus"
+                )
+            if isinstance(message, I2cSetAck):
+                with calling(bus.name, "i2c_set_acked"):
+                    bus.i2c_set_acked(message)
+            else:
+                with calling(bus.name, "i2c_transfer"):
+                    bus.i2c_transfer(message)
         elif isinstance(message, Sync):
             return self._turn(message.t)
         elif isinstance(message, FlashDumpAck | FlashWriteAck):
@@ -853,7 +902,8 @@ class BoardLink:
             | WifiAp
             | SdCardChange
             | SdFault
-            | SdClear,
+            | SdClear
+            | I2cSet,
         ):
             raise LinkError(f"{source} sent {message!r}, which is not an input")
         try:
@@ -889,6 +939,13 @@ class BoardLink:
         if isinstance(message, SdCardChange | SdFault | SdClear):
             if not interface.card_slot:
                 raise LinkError(f"{source} sent {message.TYPE}, and is not the SD card slot")
+            return
+        if isinstance(message, I2cSet):
+            if interface.i2c_bus != (message.sda, message.scl):
+                raise LinkError(
+                    f"{source} sent {message.TYPE} on SDA GPIO {message.sda}, SCL GPIO"
+                    f" {message.scl}, and is not that I2C bus"
+                )
             return
         if isinstance(message, GpioIn):
             pins = {pin for pin, _ in message.levels}

@@ -10,7 +10,16 @@
 //! it the bus cycle at every tick (`advance_to`) for the delays of the peer's fault rules. Of the
 //! card, only the peer's `sd_card`, `sd_fault` and `sd_clear` and the runner's `sd_card_ack` and
 //! `sd_op` go on the socket; an `sd_op` is recorded after the transaction it happened in.
+//!
+//! With `--i2c-device`, the board's I2C devices are on its buses: `i2c_devices` gives esp32sim a
+//! proxy of each, on every controller of the chip that matches devices by their pins, and the
+//! proxies share the devices, so a chip reset, after which esp32sim asks for the devices again,
+//! finds them as they were. A proxy answers the controller from its device at once, and records
+//! each transfer the device ends, with the bus cycle the board was last told (`advance_to`), as an
+//! `i2c_write` or `i2c_read` for the peer (protocol 5.27).
+use crate::i2c;
 use crate::sd_card;
+use esp_periph::i2c::I2cDevice;
 use esp_soc::board::{BoardEdge, BoardModel, SpiPins, VirtualCycle};
 use esp_soc::uart::UartRoute;
 use std::cell::RefCell;
@@ -36,6 +45,19 @@ pub enum Recorded {
     },
     /// A block operation of the SD card that one of the peer's fault rules applied to (`sd_op`).
     Sd(sd_card::Faulted),
+    /// A write or a read of an I2C device, once it ended (`i2c_write`, `i2c_read`).
+    I2c(i2c::Transfer),
+}
+
+impl Recorded {
+    pub fn cycle(&self) -> VirtualCycle {
+        match self {
+            Recorded::UartTx { cycle, .. }
+            | Recorded::Gpio { cycle, .. }
+            | Recorded::Sd(sd_card::Faulted { cycle, .. })
+            | Recorded::I2c(i2c::Transfer { cycle, .. }) => *cycle,
+        }
+    }
 }
 
 /// The state the board and the run loop share.
@@ -50,6 +72,9 @@ pub struct Recorder {
     /// Watched pins' pad levels as last reported in `changes`, an undriven pad at 0: what the
     /// peer last saw of each pin, for the report after a chip reset.
     pub levels_reported: u64,
+    /// The bus cycle the run loop last took the log at: what goes into it after that is no
+    /// earlier, even when the board's clock for it lies behind.
+    pub taken_at: VirtualCycle,
     /// Levels the peer drives that the chip has not taken yet (`take_edges`).
     edges: Vec<BoardEdge>,
     /// Pins the peer released that the chip has not taken yet (`released_inputs`).
@@ -69,6 +94,18 @@ impl Recorder {
         self.levels = self.levels & !(1 << pin) | u64::from(level) << pin;
     }
 
+    /// I2C transfers that ended, into the log. The board's clock for them is the cycle it was last
+    /// told, which may lie behind a byte the log has already, or behind the slice boundary the log
+    /// was last taken at: they go in no earlier than either, so the messages stay in the order of
+    /// the bus's time.
+    pub fn i2c(&mut self, transfers: impl IntoIterator<Item = i2c::Transfer>) {
+        for mut transfer in transfers {
+            let last = self.log.last().map_or(self.taken_at, Recorded::cycle);
+            transfer.cycle = transfer.cycle.max(last).max(self.taken_at);
+            self.log.push(Recorded::I2c(transfer));
+        }
+    }
+
     /// From now on the peer stops driving `pin` (`release`).
     pub fn release(&mut self, pin: u8) {
         self.released.push(pin);
@@ -82,11 +119,74 @@ pub type Shared = Rc<RefCell<Recorder>>;
 pub struct SocketBoard {
     shared: Shared,
     card: Option<sd_card::Shared>,
+    /// The I2C devices, and how many of the chip's controllers match devices by their pins: the
+    /// buses `i2c_devices` puts each on.
+    i2c: Option<(i2c::Shared, u8)>,
 }
 
 impl SocketBoard {
     pub fn new(shared: Shared, card: Option<sd_card::Shared>) -> Self {
-        Self { shared, card }
+        Self {
+            shared,
+            card,
+            i2c: None,
+        }
+    }
+
+    /// The board with `devices` on the chip's first `buses` I2C controllers.
+    pub fn with_i2c(mut self, devices: i2c::Shared, buses: u8) -> Self {
+        self.i2c = Some((devices, buses));
+        self
+    }
+}
+
+/// One device on one of the chip's I2C controllers, as esp32sim holds it: what it is told goes to
+/// the device the proxies of every controller share.
+struct I2cProxy {
+    devices: i2c::Shared,
+    index: usize,
+    pins: (u8, u8),
+    shared: Shared,
+}
+
+impl I2cProxy {
+    fn record(&self, transfer: Option<i2c::Transfer>) {
+        if transfer.is_some() {
+            self.shared.borrow_mut().i2c(transfer);
+        }
+    }
+}
+
+impl I2cDevice for I2cProxy {
+    fn pins(&self) -> Option<(u8, u8)> {
+        Some(self.pins)
+    }
+    /// Every START on the bus reaches every device on it: one addressed to another device ends
+    /// this one's transfer, as a STOP would.
+    fn start_address(&mut self, configured: u8, address: u8, read: bool) -> bool {
+        let addressed = configured == address;
+        let ended = {
+            let mut devices = self.devices.borrow_mut();
+            let now = devices.now;
+            devices.devices[self.index].start(now, addressed, read)
+        };
+        self.record(ended);
+        addressed
+    }
+    fn write(&mut self, b: u8) -> bool {
+        self.devices.borrow_mut().devices[self.index].write(b);
+        true
+    }
+    fn read(&mut self) -> u8 {
+        self.devices.borrow_mut().devices[self.index].read()
+    }
+    fn stop(&mut self) {
+        let ended = {
+            let mut devices = self.devices.borrow_mut();
+            let now = devices.now;
+            devices.devices[self.index].end(now)
+        };
+        self.record(ended);
     }
 }
 
@@ -116,11 +216,44 @@ impl BoardModel for SocketBoard {
         }
         rx
     }
-    /// The bus's tick: the slot's clock, for the delays of fault rules.
+    /// The bus's tick: the slot's clock, for the delays of fault rules, and the I2C devices', for
+    /// the times of their transfers.
     fn advance_to(&mut self, cycle: VirtualCycle) {
         if let Some(slot) = &self.card {
             slot.borrow_mut().advance(cycle);
         }
+        if let Some((devices, _)) = &self.i2c {
+            devices.borrow_mut().now = cycle;
+        }
+    }
+    /// A proxy of each device on each of the first `buses` controllers. esp32sim asks again after
+    /// every reset of the chip, which ends the transfers under way.
+    fn i2c_devices(&mut self) -> Vec<(u8, u8, Box<dyn I2cDevice>)> {
+        let Some((devices, buses)) = &self.i2c else {
+            return Vec::new();
+        };
+        let ended = devices.borrow_mut().end_all();
+        self.shared.borrow_mut().i2c(ended);
+        let list: Vec<(usize, u8, (u8, u8))> = devices
+            .borrow()
+            .devices
+            .iter()
+            .enumerate()
+            .map(|(index, d)| (index, d.address, (d.sda, d.scl)))
+            .collect();
+        let mut attached: Vec<(u8, u8, Box<dyn I2cDevice>)> = Vec::new();
+        for bus in 0..*buses {
+            for &(index, address, pins) in &list {
+                let proxy = I2cProxy {
+                    devices: devices.clone(),
+                    index,
+                    pins,
+                    shared: self.shared.clone(),
+                };
+                attached.push((bus, address, Box::new(proxy)));
+            }
+        }
+        attached
     }
     fn uart_tx(&mut self, cycle: VirtualCycle, route: UartRoute, byte: u8) {
         self.shared

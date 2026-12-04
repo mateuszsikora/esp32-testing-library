@@ -48,7 +48,10 @@ the build's files at their offsets, every file of `flasher_args.json` for an ESP
 ([board profiles](board-profiles-user.md#the-profiles-esp32tl-ships)). Its flash, `--flash-mb`, is
 the profile's `flash_mb`, 8 MB on `esp32-s3-devkitc` and 4 MB on `esp32-devkitc`; a profile
 without `flash_mb` gets the size the build's image headers give, and a build without them the
-runner's 4 MB ([the flash a run gets](board-profiles-user.md#the-flash-a-run-gets)).
+runner's 4 MB ([the flash a run gets](board-profiles-user.md#the-flash-a-run-gets)). Each device
+the test declared on an I2C bus of the profile goes on the runner's board as an `--i2c-device`, with
+a file of its declared bytes in a temporary directory of the bus, gone at teardown
+([pytest plugin](pytest-plugin-user.md#i2c-devices)).
 
 From power-on the run is on the test's clock: the firmware runs only while the test waits, in
 `board.wait`, `board.wait_until`, `board.wait_for_wake` or a console expect, and stands still in
@@ -460,12 +463,15 @@ failed gets the run on the
 board's clock after it
 ([the run on the board's clock](run-report-user.md#the-run-on-the-boards-clock)). The same data,
 but the run, is in the test's `esp32sim_link` user property, a JSON string with `board`, `watch`,
-`warnings`, `stats`, `error`, `build`, `routes`, `sd_card`, `wifi` and `bluetooth`, which
+`warnings`, `stats`, `error`, `build`, `routes`, `sd_card`, `i2c`, `wifi` and `bluetooth`, which
 `--junitxml` writes as a `<property>`; `wifi` is `null` without an access point, `bluetooth` without
 `board.bluetooth`, and
 `sd_card`, without a slot, else the
 card's `image` and its `faults`. With a slot the report also names the card and lists each fault
-rule the test gave with what it did.
+rule the test gave with what it did. `i2c` has, for each bus the test put devices on, by its name,
+every device's `address`, `pointer`, `writes` and `reads`, each with `t_ns`, `register` and the
+bytes as hex in `data`; the report lists the bus, `i2c.main: SDA GPIO 21, SCL GPIO 22`, and a line
+per device, `0x20, 0-byte pointer: 1 write, 0 reads`.
 With a [real source](real-source-user.md#what-the-report-says), the statistics have a line for the
 lags the run skipped, and the route's line and entry its port and the bytes it dropped.
 
@@ -475,8 +481,8 @@ lags the run skipped, and the route's line and entry its port and the bytes it d
 A board profile whose `chip` is `esp32s3`, `esp32c3` or `esp32c6` runs on esp32sim's machine for
 that chip, with the chip's ROM; esp32tl ships one profile of each, `esp32-s3-devkitc`,
 `esp32-c3-devkitm` and `esp32-c6-devkitc` ([board profiles](board-profiles-user.md)). On them
-the console, the UART routes, the lines, `board.nvs(...)` and `board.flash()`, `board.reset()` and
-the power cycle, the Wi-Fi access point with its network, the virtual station that joins the
+the console, the UART routes, the lines, the I2C devices, `board.nvs(...)` and `board.flash()`,
+`board.reset()` and the power cycle, the Wi-Fi access point with its network, the virtual station that joins the
 firmware's SoftAP (`wifi.station(...)`), PSRAM on the S3, and on the S3 and the C3
 the forwarding of the firmware's HCI to `bt.air` work as on the classic ESP32
 ([tests](../../tests/test_chips.py)).
@@ -514,6 +520,7 @@ work is skipped at the call that asks for it:
 | An SD card (`sd_card`) | `esp32sim's ESP32-P4 tells the board no SPI pins (#229, G6)` | `esp32sim's ESP32-S31 tells the board no SPI pins (#229, G7)` |
 | Wi-Fi (`wifi`) | `the ESP32-P4 has no Wi-Fi of its own, and esp32sim's co-processor for it is not in the runner` | `esp32sim's ESP32-S31 has no Ethernet relay for the test's network (#229, G7)` |
 | Bluetooth (`bt`) | `the ESP32-P4 has no Bluetooth` | `esp32sim models no Bluetooth on the ESP32-S31` |
+| An I2C device (`board.i2c(bus).device(...)`) | `esp32sim: i2c.main on esp32p4: esp32sim's ESP32-P4 does not tell its I2C controller its pins, so no device on the board's pins would answer` | `esp32sim's ESP32-S31 does not tell its I2C controllers their pins, so no device on the board's pins would answer` |
 | Deep sleep | Not modelled by esp32sim: the firmware goes to sleep and never wakes, as on the S3, C3 and C6. `firmware/reset_reasons`, which sleeps with a 100 ms timer wake, prints nothing more and has no other boot in the 3 s of the board's time after its sleep, measured in a run of the runner without a peer at the esp32sim pin `357b0e5` | the same |
 
 On the S3 and the C3, `bt` is the firmware's controller: a BLE host gets through its start-up and

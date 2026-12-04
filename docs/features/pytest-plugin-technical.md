@@ -336,6 +336,10 @@ The SD card, Wi-Fi and modem supply their writer's lock for these reads.
 | `CardCache(directory, limit, board)` | class, `esp32tl/interfaces/card_cache.py` | `get(name)` a `CardImage` or `None`; `put(name, image)`; `limit` in bytes; `board` a callable, the running `Board` or `None` |
 | `clone(source, target)`, `allocated(path)` | functions, `esp32tl/interfaces/card_cache.py` | The new file `target`, which reads as `source` and shares no write with it, mode `0o600`; `st_blocks * 512` |
 | `CARD_CACHE_MIB` | `int`, `esp32tl/interfaces/card_cache.py` | 4096, the default of `esp32tl_card_cache_mib` |
+| `Board.i2c(bus)` | abstract method, `esp32tl/interfaces/board.py` | The profile's `[i2c.<bus>]`, an `I2cBus`; esp32sim and serial raise `BackendError` for a bus the profile does not have |
+| `I2cBus(bus, route, *, asked=..., log=None, now=..., started=..., ended=...)` | class, `esp32tl/interfaces/i2c.py`, a `BoardLink` `Interface` named `i2c.<bus>` with no wire and `i2c_bus` `(route.sda, route.scl)` | `device(address, *, pointer=1, contents=b"")` an `I2cDevice`, `devices`; for the backend, `runner_args()` (the `--i2c-device` arguments, with a contents file in its temporary directory for a device whose declared bytes are not all zero), `power_off(t)`, `power_on(t)`, `close()`, `report()` and `properties()`; for the link, `inputs(now)` and `i2c_transfer(message)` |
+| `I2cDevice` | class, `esp32tl/interfaces/i2c.py` | `bus`, `address`, `pointer`, `name` (`i2c.main 0x20`), `size`; `writes` and `reads` (`History` views of `I2cWrite` and `I2cRead`), `next_write(register=None)` (`Condition[I2cWrite \| None]`, a `FirstFrom`), `contents(register, length=1)`, `set(register, data)` |
+| `I2cWrite(at, register, data)`, `I2cRead(at, register, data)` | frozen dataclasses, `esp32tl/interfaces/i2c.py` | `at` a `Duration`, `register` an `int` or `None`, `data` `bytes`; `I2cRead.length` is `len(data)` |
 | `Board.app_sha256` | abstract property, `esp32tl/interfaces/board.py` | The app image's SHA-256, from `app_image_sha256`, or `None` when the build has none: `CardCache`'s key |
 | `SdCard.owned_image()` | method, `esp32tl/interfaces/sd_card.py` | A `CardImage` with nothing at its path yet, in the slot's temporary directory |
 | `fat32_clusters(size_mb, cluster_kb)` | function, `esp32tl/interfaces/sd_card.py` | The clusters of a FAT32 file system on a whole card, with FATs just long enough, as mformat makes them |
@@ -363,7 +367,7 @@ The SD card, Wi-Fi and modem supply their writer's lock for these reads.
 | `Model`, `Timed`, `TimedAtRate`, `InNanoseconds`, `in_nanoseconds(model, name, fail, *, rates=False)` | class, alias, alias, class, function, `esp32tl/sources/model/__init__.py` | A model of the test's in `Duration`s, an `ABC` whose `receive(at, data)`, `poll(now)`, `quiet_until()` and `latency()` are abstract; `Timed` is `tuple[Duration, bytes]`, `TimedAtRate` `tuple[Duration, bytes, int]`, an output at its own line rate. `in_nanoseconds` wraps one as a `Source` in nanoseconds, of a class with each optional method the model has (`supply`, `transmitted`, `configured`, `frame_errors`), so that `Supplied`, `RateBound`, `Configured` and `TakesFrameErrors` find them; with `rates`, a `Uart`'s, it passes triples on; what is not of its kind it refuses with `fail(message)`, named `name`, and what the model raises it lets through. Detailed in [models-technical.md](models-technical.md#interfaces) |
 | `Source` | protocol, `esp32tl/interfaces/uart.py` | `receive(t, data)`, `poll(now)`, `quiet_until()`, `latency()`: what drives a `Uart`; `receive` and `poll` return `Output \| OutputAtRate` (`esp32tl/link/boardlink.py`), `(t, bytes)` pairs or `(t, bytes, baud)` triples. `Uart.model` checks a source against `SOURCE_METHODS`, with `callable(getattr(source, name, None))` for each, not their signatures: a method `__getattr__` gives counts, an attribute that cannot be called does not. It is not `runtime_checkable`: since Python 3.12 that `isinstance` asks only whether the attributes exist |
 | `SourceError` | exception, `esp32tl/interfaces/__init__.py` | A source or a tap after power-on, a second one on a route or in the slot, one no backend gives, an image the card cannot hold, or a second access point |
-| `BoardOff` | exception, `esp32tl/interfaces/__init__.py` | A wait, an expect, `now` or `utc` before `power_on()`, or a second `power_on()` |
+| `BoardOff` | exception, `esp32tl/interfaces/__init__.py` | A wait, an expect, `now` or `utc` before `power_on()`, a second `power_on()`, or an I2C device's `set` with the board's supply off |
 | `RunEnded` | exception, `esp32tl/interfaces/__init__.py` | The run ended while the test waited |
 | `NeverHappened(message, why=None)` | `AssertionError`, `esp32tl/interfaces/__init__.py` | A condition or a pattern that did not come within its time; `why` is what the condition's `waiting` said, also in `message`, or `None` |
 | `SERVICES` | `dict[str, str \| None]`, `esp32tl/backends/__init__.py` | Backend name to the `embedded_services` it runs under, in parametrisation order; `None` is no service, pytest-embedded's base `Dut`. Now `{"esp32sim": None}` |
@@ -425,6 +429,7 @@ The backend's own environment variables are in
 | `esp32sim: the board profile {name} has no sd_card; its interfaces are {interfaces}` | The `sd_card` fixture on a profile without a slot | Error at setup; `board.sd_card` raises the `BackendError` in the test body, which fails without the prefix |
 | `the board is off; call board.power_on() first` | `BoardOff` from a wait, an expect, `now` or `utc` before power-on; on esp32sim also from `boots` and `power_off()` (on serial these two skip the test) | Fails the test |
 | `the board is on already: call board.power_off() first` | `BoardOff` from `power_on()` on esp32sim with the supply on | Fails the test |
+| `i2c.{bus} {address}.set({register}, {data!r}): the board is off, and the device with it: call board.power_on() first` | `BoardOff` from `I2cDevice.set` between `board.power_off()` and the next `power_on()` ([I2C devices](pytest-plugin-user.md#i2c-devices)) | Fails the test |
 | `the board is off already: call board.power_on() to switch it on`, `the board is off: board.reset() resets a board that is on` | `BoardOff` from `power_off()` with the supply off, `reset()` with it off ([resets and power cycles](pytest-plugin-user.md#resets-and-power-cycles)) | Fails the test |
 | `{interface}: the board is on already: give an interface its source before board.power_on()` (`the board has been on` after `power_off()`), `no backend takes a '{source}' source on {interface}; the sources there are {sources}` | `SourceError` from `Uart.replay`, `Uart.model`, or from the first model call of `Gnss` | Fails the test ([replay-user.md](replay-user.md#when-the-test-gets-it-wrong)) |
 | `uart.gnss has its source already: one per test` | `SourceError` from `Uart.replay` on a route with a source, a replay or a model | Fails the test |
@@ -983,6 +988,46 @@ outlast a power cycle and a chip reset, `RunEnded` on a real run, and, through `
 example run with and without rules that observe, which give the same console at the same times and
 the same image, the writes they saw covering every block that changed.
 `examples/sd_data_logger/tests/test_logger.py` runs them against the logger on the real runner.
+
+### The I2C devices
+
+`I2cBus` is one of the `BoardLink`'s interfaces from construction, one per `[i2c.<bus>]` of the
+profile, the only one whose `i2c_bus` is its pins; `BoardLink` refuses two on one bus's pins
+(`the I2C bus on SDA GPIO 21, SCL GPIO 22 is i2c.a and i2c.b`). `device` asks `asked` for a `model`
+source first, so that the serial backend's capability declaration skips the test and the esp32sim
+backend's `CHIP_GAPS` skips it on the P4 and the S31, then refuses a device once `started()` is true,
+since the runner takes the devices on its command line (`runner_args`, which `runner_command`
+appends). Each `I2cDevice` keeps its declared bytes and the run's bytes as `bytearray`s of its size,
+under the bus's lock, which `writes` and `reads` take too.
+
+`set` before power-on changes both; after it, it queues an `I2cSet` stamped `now()`, in `_pending`
+and in `_unacknowledged`, and the call is a step of the `RunLog`. `inputs(now)` sends the pending
+sets in the next turn at the later of each stamp and the turn's `now`, and keeps them in `_sent`.
+The run's bytes are the runner's, in its order: `i2c_write` and `i2c_read` reach `i2c_transfer`, and
+`i2c_set_ack` `i2c_set_acked`, on the link's thread, through `BoardLink._receive`, which picks the
+interface by the message's `sda` and `scl`, and fails the link when no interface is that bus.
+`i2c_transfer` fails the link on an address with no device, and on a `register` that is `None` for a
+device with a pointer or a number for one without; it appends an `I2cWrite` or `I2cRead`, and a
+write goes into the run's bytes, wrapping at the end. `i2c_set_acked` takes the oldest set of
+`_sent` for the acknowledged address, since the runner answers each device's sets in order but may
+answer another device's while one waits for a transfer, fails the link when there is none, removes
+it from `_unacknowledged` and, with `applied`, puts it into the run's bytes. `contents` reads the
+run's bytes with `_unacknowledged` on top, in order, so a `set` shows at once and takes its place
+among the firmware's writes when the runner says where it went in.
+
+`power_off(t)` restores the run's bytes, drops `_pending` and `_unacknowledged`, since the link
+sends the `power` ahead of the sets and the runner drops what waits then, and makes `set` raise
+`BoardOff` until `power_on(t)`. From then on the runner's writes and applied sets do not go into
+the run's bytes: the runner had them before it restored the devices, at the slice boundary that
+switched the supply off. `chip_reset(t, cause)`, which the backend calls with every `reset` of the
+link, ends that at the first power-on reset (cause 1) at or after the last `power_on(t)`: the runner
+sends it before anything of the boot it starts, so the stream's order, not a time, says which
+reports the devices lost, also when `power_off` and `power_on` come at one instant.
+`BoardLink._check_input` refuses an `i2c_set` from an interface that is not that bus.
+
+`tests/test_i2c_devices.py` covers this without the emulator; `tests/test_i2c_firmware.py` runs
+`firmware/i2c_devices` on the classic ESP32, the S3, the C3 and the C6, and the skip on the P4 and the
+S31.
 
 ### The Wi-Fi station
 

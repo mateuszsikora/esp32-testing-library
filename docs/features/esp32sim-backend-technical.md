@@ -145,7 +145,12 @@ or `POWER_ON_UTC`, for `Esp32Sim.utc`, `Esp32Sim.utc_at` and the GNSS receiver's
    the pair is left out and the runner's flash is its default, 4 MiB. With a slot, `sd_card=` adds
    `--sd-spi sclk=N,mosi=N,miso=N,cs=N` from the slot's route at the end, and with a card in it
    `--sd-rw <image>`, the image's absolute path, after that: the slot is there empty, so that a
-   card can go in while the firmware runs. With an access point, `wifi=` adds `wifi.runner_args()` after that:
+   card can go in while the firmware runs. `i2c=`, the `I2cBus` of each `[i2c.<bus>]` of the
+   profile, adds each bus's `runner_args()` after that: one
+   `--i2c-device sda=N,scl=N,address=0xAA,pointer=P` per device the test declared, in order, with
+   `,contents=<file>` when its declared bytes are not all zero, the file written into the bus's own
+   temporary directory without the zeros after the last byte that is not, and removed by
+   `I2cBus.close`, which `_release` calls at teardown. With an access point, `wifi=` adds `wifi.runner_args()` after that:
    `--wifi ssid=<ssid>,chan=<channel>[,psk=<password>][,bssid=<bssid>]` and one
    `--wifi-nearby ssid=<ssid>,chan=<channel>,rssi=<dBm>,secure=<0|1>[,bssid=<bssid>]` per network
    around. With a `bluetooth` the test used (`Bluetooth.used`), `bluetooth=` adds
@@ -425,8 +430,10 @@ it looks the request up in `CHIP_GAPS`, by the profile's chip and the interface'
 `wifi`; a role such as `wifi.station`'s is not looked up on its own); a gap skips the test with
 `esp32sim: {interface} on {chip}: {reason}`. `CHIP_GAPS` holds, for `esp32s3`, `esp32c3` and
 `esp32c6`, `sd_card` (esp32sim models no GP-SPI RX DMA there, #229 G2); for `esp32p4` and `esp32s31`, `uart` (no UART pin hook, #229 G6 and
-G7), `sd_card` (no SPI pin hook), `wifi` (no radio on the P4, no Ethernet relay on the S31, G7)
-and `bluetooth`. It reads the declaration through
+G7), `sd_card` (no SPI pin hook), `i2c` (esp32sim sets no pins on their I2C controllers, so a
+device with pins never answers there; the runner refuses `--i2c-device` too), `wifi` (no radio on
+the P4, no Ethernet relay on the S31, G7) and `bluetooth`. `I2cBus.device` asks `_declared`, as the
+slot does, and refuses a device once the run has started on its own. It reads the declaration through
 `capabilities.declared()` at each call, so a test can swap it. `set_up()` lists
 `the {source_kind} of {interface}` for every `Uart` with a source (`the replay of uart.gnss`, `the
 model of uart.gnss`) and `the tap of {interface}` for every tapped one, then `the level of {line}`
@@ -627,7 +634,8 @@ repository makes.
 | `Esp32Sim.uart(role)` | The `Uart` of `uart.<role>` on the link, a `Gnss` for `gnss`; `BackendError` when the profile has no such route |
 | `Esp32Sim.lines` | The `Lines` of the profile's `[lines.<role>]` sets on the link; `BackendError` when the profile has none |
 | `Esp32Sim.sd_card` | The `SdCard` of the profile's slot; `BackendError` when the profile has none |
-| `Esp32Sim.set_up()` | What the test gave that only a run uses: `the replay of uart.gnss` or `the model of uart.gnss` per route with a source, `the tap of uart.gnss` per tapped route, `the level of modem.ri` per line the test drove, `a card in sd_card`, `the access point of wifi`, `the devices on the Bluetooth air`, `the tap of console`, `the tap of bluetooth`, `the NVS partition 'nvs'` |
+| `Esp32Sim.i2c(bus)` | The `I2cBus` of the profile's `[i2c.<bus>]`, on the link from construction; `BackendError` when the profile has no such bus, `the board profile {name} has no i2c.{bus}; its interfaces are ...`. `power_off` and `power_on` call each bus's `power_off(now)` and `power_on(now)`, and each `reset` of the link its `chip_reset(t, cause)`; `report` adds each bus with devices, `i2c.{bus}: SDA GPIO N, SCL GPIO N`, and its devices' lines, and `properties` its `properties()` under `i2c`, by the bus's name |
+| `Esp32Sim.set_up()` | What the test gave that only a run uses: `the replay of uart.gnss` or `the model of uart.gnss` per route with a source, `the tap of uart.gnss` per tapped route, `the level of modem.ri` per line the test drove, `a card in sd_card`, `the devices on i2c.main` per bus with devices, `the access point of wifi`, `the devices on the Bluetooth air`, `the tap of console`, `the tap of bluetooth`, `the NVS partition 'nvs'` |
 | `Esp32Sim.tap_console(path)` | The console `Tap`; before power-on only, shares file collision checks with UARTs and the SD card |
 | `Esp32Sim.close()` | Ends the run and writes the taps; raises `BackendError` for a tap that cannot be written, a failing exit code, a killed runner or a link error |
 | `Esp32Sim.report(run=False)`, `Esp32Sim.properties()` | The `esp32sim link` report section, with the run on the board's clock when `run`; the `esp32sim_link` user property's data |
@@ -643,7 +651,7 @@ repository makes.
 | `route_wire(profile, interface)` | The `Wire` of that route, or the same `BackendError`; `Esp32Sim` makes its `Uart`s and its `Gnss` on it |
 | `RUNNER_FLASH_MB` | `(1, 2, 4, 8, 16)`: the flash sizes, in MB, the runner's `--flash-mb` takes |
 | `runner_flash_mb(profile, app)` | The flash the runner gives the chip, in MB: `profile.flash_mb`, else the largest size the build's image headers give, else `None`; `BackendError` for a `flash_mb` outside `RUNNER_FLASH_MB`, a header that gives more than 16, whatever the profile, or a header that gives more than `flash_mb`. The constructor and the [`esp32tl` command](cli-user.md) call it before anything starts |
-| `runner_command(runner, rom, app, max_seconds, link, *, held=False, flash_mb=None, psram_mb=None, sd_card=None, extra_flash=(), wifi=None, bluetooth=None, realtime=False, flash_out=None, console="uart0", parent_fd=None)` | The runner's argument list; with `flash_mb`, `--flash-mb` of that size; with `psram_mb`, `--psram-mb` of that size; with an `SdCard` holding a card, the runner's card on its pins; with a `Wifi` holding an access point, `--wifi` and `--wifi-nearby`; with a `Bluetooth` the test used, `--bt` and the application's ELF; with one it did not use, `--no-bt` and the ELF, on a chip esp32sim models Bluetooth on and for a build whose ELF is a file; with `realtime`, `--realtime`; with `flash_out`, `--flash-out`; with `console="usb-serial-jtag"`, `--console-port usb`; with `parent_fd`, `--parent-fd`, last |
+| `runner_command(runner, rom, app, max_seconds, link, *, held=False, flash_mb=None, psram_mb=None, sd_card=None, i2c=(), extra_flash=(), wifi=None, bluetooth=None, realtime=False, flash_out=None, console="uart0", parent_fd=None)` | The runner's argument list; with `flash_mb`, `--flash-mb` of that size; with `psram_mb`, `--psram-mb` of that size; with an `SdCard` holding a card, the runner's card on its pins; with `I2cBus`es, an `--i2c-device` per device declared on them; with a `Wifi` holding an access point, `--wifi` and `--wifi-nearby`; with a `Bluetooth` the test used, `--bt` and the application's ELF; with one it did not use, `--no-bt` and the ELF, on a chip esp32sim models Bluetooth on and for a build whose ELF is a file; with `realtime`, `--realtime`; with `flash_out`, `--flash-out`; with `console="usb-serial-jtag"`, `--console-port usb`; with `parent_fd`, `--parent-fd`, last |
 | `Esp32Sim.wifi` | The chip's `Wifi`, on the link from construction |
 | `Esp32Sim.bluetooth` | The chip's `Bluetooth`, on the link from construction; the first look asks `_asked` for `Request("bluetooth", source="model")`, which refuses after power-on, then checks `app.elf`, then calls `Bluetooth.use()`, which asks again |
 | `RunnerPopen(msg_queue, cmd, meta, pass_fds=())` | `DuplicateStdoutPopen`, given `pass_fds` for the runner's `--parent-fd`, with `LogForwarder` as its forwarder, whose `close` waits up to `EXIT_SECONDS` for it to be ready, sends it `SIGTERM` and waits up to `EXIT_SECONDS` for it to end, and that closes its log when the start fails |

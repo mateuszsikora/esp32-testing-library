@@ -1,0 +1,23 @@
+# The I2C bus i2c_devices talks on: the [i2c.main] bus of the chip's devkit profile
+# (esp32-devkitc, esp32-s3-devkitc, esp32-c3-devkitm, esp32-c6-devkitc).
+menu "i2c_devices"
+
+config I2C_DEVICES_SDA_PIN
+    int "SDA GPIO"
+    range 0 48
+    default 21 if IDF_TARGET_ESP32
+    default 8 if IDF_TARGET_ESP32S3
+    default 1 if IDF_TARGET_ESP32C3
+    default 2 if IDF_TARGET_ESP32C6
+    default 21
+
+config I2C_DEVICES_SCL_PIN
+    int "SCL GPIO"
+    range 0 48
+    default 22 if IDF_TARGET_ESP32
+    default 9 if IDF_TARGET_ESP32S3
+    default 3 if IDF_TARGET_ESP32C3
+    default 3 if IDF_TARGET_ESP32C6
+    default 22
+
+endmenu

@@ -244,6 +244,10 @@ download mode and break the run. Examples:
 - `serial: uart.gnss takes no replay source on this backend, only real`
 - `serial: uart.gnss cannot be tapped on this backend`
 - `serial: sd_card takes no model source on this backend, only real`
+- `serial: i2c.main takes no model source on this backend`, for `board.i2c("main").device(...)`:
+  the parts on a real board's I2C bus are soldered on, and the harness puts no device there.
+  `board.i2c(bus)` alone does not skip; a bus the profile does not have raises `BackendError: the
+  board profile NAME has no i2c.BUS; its interfaces are ...`, as on the emulator
 - `serial: uart.gnss has the device wired to the board at its far end: a host serial port goes there
   on the emulator only`, for `gnss.real(port)`, which leaves `port` closed:
   [the real source](real-source-user.md#on-the-serial-backend) is not attempted here

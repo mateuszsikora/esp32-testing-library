@@ -11,12 +11,12 @@ with the reason.
 
 | Profile | Chip | Flash, PSRAM | Interfaces |
 |---|---|---|---|
-| `esp32-devkitc` | `esp32` | 4 MB, none | `console`; `uart.gnss`: UART1, TX GPIO 4, RX GPIO 5, 9600 baud; `sd_card`: SCLK GPIO 14, MOSI GPIO 15, MISO GPIO 2, CS GPIO 13 |
+| `esp32-devkitc` | `esp32` | 4 MB, none | `console`; `uart.gnss`: UART1, TX GPIO 4, RX GPIO 5, 9600 baud; `sd_card`: SCLK GPIO 14, MOSI GPIO 15, MISO GPIO 2, CS GPIO 13; `i2c.main`: SDA GPIO 21, SCL GPIO 22 |
 | `gps-alarm-clock` | `esp32` | 4 MB, none | `console`; `uart.gnss`: UART1, TX GPIO4, RX GPIO5, 9600 baud; `lines.alarm`: buzzer GPIO18 |
 | `sd-data-logger` | `esp32` | 4 MB, none | `console`; `uart.gnss`: UART1, TX GPIO4, RX GPIO5, 9600 baud; `sd_card`: SCLK GPIO14, MOSI GPIO15, MISO GPIO2, CS GPIO13; `lines.logger`: error GPIO18 |
-| `esp32-s3-devkitc` | `esp32s3` (ESP32-S3-DevKitC-1-N8R8) | 8 MB, 8 MB | `console` (UART0, GPIO 43 and 44); `uart.gnss`: UART1, TX GPIO 4, RX GPIO 5, 9600 baud; `lines.echo`: in GPIO 6 (pulled down), out GPIO 7 |
-| `esp32-c3-devkitm` | `esp32c3` (ESP32-C3-DevKitM-1) | 4 MB, none | `console` (UART0, GPIO 21 and 20); `uart.gnss`: UART1, TX GPIO 4, RX GPIO 5, 9600 baud; `lines.echo`: in GPIO 6 (pulled down), out GPIO 7 |
-| `esp32-c6-devkitc` | `esp32c6` (ESP32-C6-DevKitC-1) | 8 MB, none | `console` (UART0, GPIO 16 and 17); `uart.gnss`: UART1, TX GPIO 4, RX GPIO 5, 9600 baud; `lines.echo`: in GPIO 6 (pulled down), out GPIO 7 |
+| `esp32-s3-devkitc` | `esp32s3` (ESP32-S3-DevKitC-1-N8R8) | 8 MB, 8 MB | `console` (UART0, GPIO 43 and 44); `uart.gnss`: UART1, TX GPIO 4, RX GPIO 5, 9600 baud; `lines.echo`: in GPIO 6 (pulled down), out GPIO 7; `i2c.main`: SDA GPIO 8, SCL GPIO 9 |
+| `esp32-c3-devkitm` | `esp32c3` (ESP32-C3-DevKitM-1) | 4 MB, none | `console` (UART0, GPIO 21 and 20); `uart.gnss`: UART1, TX GPIO 4, RX GPIO 5, 9600 baud; `lines.echo`: in GPIO 6 (pulled down), out GPIO 7; `i2c.main`: SDA GPIO 1, SCL GPIO 3 |
+| `esp32-c6-devkitc` | `esp32c6` (ESP32-C6-DevKitC-1) | 8 MB, none | `console` (UART0, GPIO 16 and 17); `uart.gnss`: UART1, TX GPIO 4, RX GPIO 5, 9600 baud; `lines.echo`: in GPIO 6 (pulled down), out GPIO 7; `i2c.main`: SDA GPIO 2, SCL GPIO 3 |
 | `esp32-p4-function-ev-board` | `esp32p4` (ESP32-P4-Function-EV-Board, ESP32-P4NRW32) | 16 MB, 32 MB | `console` (UART0, GPIO 37 and 38, without its pins in the runner); `lines.echo`: in GPIO 6 (pulled down), out GPIO 7 |
 | `esp32-s31-module` | `esp32s31` (a module with an ESP32-S31NRV16) | 16 MB, 16 MB | `console` (UART0, GPIO 58 and 59, without its pins in the runner); `lines.echo`: in GPIO 6 (pulled down), out GPIO 7 |
 | `lilygo-t-a7670g-r2` | `esp32` (ESP32-WROVER-E) | 4 MB, 4 MB | `console`; `uart.modem`: UART1, TX GPIO 26, RX GPIO 27, 115200 baud; `uart.gnss`: UART2, TX GPIO 21, RX GPIO 22, 9600 baud; `sd_card`: SCLK GPIO 14, MOSI GPIO 15, MISO GPIO 2, CS GPIO 13; `lines.modem`, `lines.gnss`, `lines.board` ([control lines](#lilygo-control-lines-and-simulation-limits)) |
@@ -40,7 +40,8 @@ skipped ([esp32sim backend](esp32sim-backend-user.md#the-esp32-p4-and-the-esp32-
 [`board.bluetooth`](pytest-plugin-user.md#the-bt-fixture)).
 
 Everything a profile lists is on the board's supply: `board.power_off()` takes the power of the
-chip, the card in its slot, and the GNSS receiver and modem models at the far end of its routes
+chip, the card in its slot, the devices on its I2C buses, which hold their declared bytes again
+when it comes back, and the GNSS receiver and modem models at the far end of its routes
 together, and `board.reset()` that of none of them, only the chip's EN pin. A replay or a real
 device at the far end of a route stands for a part the test does not model, and keeps sending
 whatever the board's supply does
@@ -50,6 +51,29 @@ and the card are wired to the devkit's 3V3. What is beyond the board, the broker
 point and the network behind them, is not. A profile cannot yet put a part on a supply of its
 own, nor does `lines.board.power_enable` gate one
 ([decision](../decisions/harness.md#every-interface-of-a-profile-is-on-the-boards-supply)).
+
+### I2C buses
+
+`[i2c.<bus>]` names one of the board's I2C buses by its pins, `sda` and `scl`, GPIOs of the chip
+that it can drive, since the chip pulls both low:
+
+```toml
+[i2c.main]
+sda = 21
+scl = 22
+```
+
+A bus is where the test puts register devices, `board.i2c("main").device(0x20)`
+([pytest plugin](pytest-plugin-user.md#i2c-devices)); the profile says nothing of the parts on it.
+A devkit has no part of its own on a bus: the shipped devkits' `i2c.main`, on the classic ESP32,
+the S3, the C3 and the C6, is the bus `firmware/i2c_devices` talks on, as their other routes are
+the validation images' pins; a project's board has its parts' bus, on its own pins, in a
+[project-local profile](#a-project-local-profile). The devices are on the board's supply too
+([below](#the-profiles-esp32tl-ships)). The shipped ESP32-P4 and ESP32-S31 profiles have no bus,
+so `board.i2c("main")` raises `BackendError` there, `the board profile esp32-p4-function-ev-board has
+no i2c.main; its interfaces are ...`: esp32sim matches no I2C device by its pins on these chips. A
+project-local profile of either chip may name a bus, and a device declared on it skips the test with
+that reason ([esp32sim backend](esp32sim-backend-user.md#the-esp32-p4-and-the-esp32-s31)).
 
 `esp32-devkitc` is a generic ESP32 module on a devkit, and carries every validation firmware: its
 GNSS route is chosen for this repository's own firmware. GPIO 16 and 17 are left free because on
@@ -327,7 +351,8 @@ so choose distinct names if recordings need distinguishable board labels.
 A test says what is at the far end of an interface, and whether it records what crosses it, by
 what it does with it before `board.power_on()`. An interface is `console`, or the name of a route
 or a set of lines in the profile: `uart.gnss`, `uart.modem`, `lines.modem`, `sd_card`, the SD
-card slot, `wifi`, the chip's Wi-Fi station, or `bluetooth`, its Bluetooth controller.
+card slot, `i2c.main`, an I2C bus, `wifi`, the chip's Wi-Fi station, or `bluetooth`, its Bluetooth
+controller.
 
 ```python
 def test_reports_a_fix(board, tmp_path):
@@ -340,7 +365,8 @@ def test_reports_a_fix(board, tmp_path):
 - The source of an interface is the call that gives it: `gnss.replay(path)` is a `replay`, and
   `gnss.fix(at=...)` or another call of the receiver model a `model`
   ([models and units](models-user.md#the-gnss-receiver)), `sd_card.insert(image)` a `model`,
-  the runner's card holding the image, and `wifi.access_point(...)` or `wifi.nearby(...)` a
+  the runner's card holding the image, `board.i2c("main").device(...)` a `model` on `i2c.main`,
+  a register device in the runner, and `wifi.access_point(...)` or `wifi.nearby(...)` a
   `model`, esp32sim's access point with the simulated network behind it; `board.bluetooth` asks for
   a `model` on `bluetooth`, the firmware's controller in the harness on the air of the test's
   devices. `gnss.real(port)` asks for
@@ -361,6 +387,7 @@ Each backend declares what it can give:
 | `uart.*` | `model`, `replay` or `real`; tap | `real` only; no tap |
 | `lines.*` | nothing | nothing |
 | `sd_card` | `model`: a card holding an image file; no tap | `real`: the card in the slot; no tap |
+| `i2c.*` | `model`: register devices in the runner, on the bus's pins; no tap | nothing: a device skips |
 | `wifi` | `model`: esp32sim's access point, the network behind it the harness's; no tap | `real`: the access points around the board; no tap |
 | `bluetooth` | `model`: the firmware's controller in the harness, with the test's devices on its air; the tap of the HCI between the firmware's host and it (`board.bluetooth.tap`) | nothing: `board.bluetooth` skips |
 

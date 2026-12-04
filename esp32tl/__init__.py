@@ -42,6 +42,7 @@ from esp32tl.bluetooth.peer import Refusal as Refusal
 from esp32tl.bluetooth.peer import SppPeer as SppPeer
 from esp32tl.bluetooth.peer import WrittenLine as WrittenLine
 from esp32tl.boards import BoardProfile as BoardProfile
+from esp32tl.boards import I2cRoute as I2cRoute
 from esp32tl.boards import LineRoute as LineRoute
 from esp32tl.boards import ProfileError as ProfileError
 from esp32tl.boards import SdCardRoute as SdCardRoute
@@ -82,6 +83,10 @@ from esp32tl.interfaces.console import Console as Console
 from esp32tl.interfaces.console import ConsoleLine as ConsoleLine
 from esp32tl.interfaces.console import LineCondition as LineCondition
 from esp32tl.interfaces.gnss import Gnss as Gnss
+from esp32tl.interfaces.i2c import I2cBus as I2cBus
+from esp32tl.interfaces.i2c import I2cDevice as I2cDevice
+from esp32tl.interfaces.i2c import I2cRead as I2cRead
+from esp32tl.interfaces.i2c import I2cWrite as I2cWrite
 from esp32tl.interfaces.lines import LineEvent as LineEvent
 from esp32tl.interfaces.lines import Lines as Lines
 from esp32tl.interfaces.lines import OutputLine as OutputLine
@@ -249,6 +254,11 @@ __all__ = [
     "HttpRequest",
     "HttpResponse",
     "HttpServer",
+    "I2cBus",
+    "I2cDevice",
+    "I2cRead",
+    "I2cRoute",
+    "I2cWrite",
     "IdleFramedModel",
     "Internet",
     "LeConnection",
