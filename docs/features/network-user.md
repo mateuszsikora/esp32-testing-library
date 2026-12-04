@@ -1273,7 +1273,7 @@ def test_the_device_answers_its_hub(board, wifi, console):
 `network.http.websocket(path, *, subprotocol=None, refuse=None, on_message=None)` returns a
 `WebSocketEndpoint`. From then on a request for `path` is answered so:
 
-- A valid upgrade, a `GET` in HTTP/1.1 with one `Host`, `Upgrade: websocket`, `Connection:
+- A valid upgrade, a `GET` in HTTP/1.1 with one `Host` that names a host and an optional port, `Upgrade: websocket`, `Connection:
   Upgrade`, one `Sec-WebSocket-Key` of 16 bytes in base64, the subprotocols it offers in
   `Sec-WebSocket-Protocol`, if any, tokens each named once, and `Sec-WebSocket-Version: 13` (RFC
   6455 §4.2.1, §4.1; RFC 9112 §3.2 for `Host`),
@@ -1286,7 +1286,7 @@ def test_the_device_answers_its_hub(board, wifi, console):
   `refuse=HttpResponse(401, headers={"WWW-Authenticate": "Bearer"})`, and the connection closes
   after it, as for any response; its `after` delays it. To accept the device's next attempt, call
   `network.http.websocket(path)` again without `refuse`.
-- Anything else, a `POST`, an HTTP/1.0 request, a plain `GET` with no upgrade, two `Host` fields, a
+- Anything else, a `POST`, an HTTP/1.0 request, a plain `GET` with no upgrade, two `Host` fields or an empty or malformed one, a
   wrong key or version, a subprotocol offered twice or that is no token, gets `400 Bad Request`
   with the body `not a WebSocket upgrade: <why>\n`, as `not a WebSocket upgrade: no Upgrade:
   websocket`, `not a WebSocket upgrade: Sec-WebSocket-Protocol names chat more than once` or `not a

@@ -1603,7 +1603,7 @@ they run or are evaluated, so the two modules import in either order.
 `HttpServer._answer(request, peer)`, after recording the request, calls
 `Upgrading._upgrade(request, peer)` for such a path. It returns an `HttpResponse` that refuses the
 request, the test's `refuse` or a `400` from `invalid_upgrade`, which returns the reason and the
-header fields of the `400` (the method, the version, exactly one `Host`, the `Upgrade` and
+header fields of the `400` (the method, the version, exactly one `Host`, whose value `_HOST` matches, an IP literal in brackets or an RFC 3986 reg-name, which covers an IPv4 address, and an optional port, the `Upgrade` and
 `Connection` tokens, one `Sec-WebSocket-Key` that base64-decodes to 16 bytes, the
 `Sec-WebSocket-Protocol` elements of every such field, each an `http_client.TOKEN` and none named
 twice, and `Sec-WebSocket-Version` exactly `13`, in that order; the version is checked apart from the rest, and only its failure carries

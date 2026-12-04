@@ -10,6 +10,7 @@ routed, at its time on the board's clock.
 
 import base64
 import binascii
+import re
 from collections.abc import Callable, Sequence
 
 from esp32tl.interfaces.condition import Condition, FirstFrom
@@ -24,6 +25,10 @@ from esp32tl.net.websocket import (
     _WebSocket,
     accept_value,
 )
+
+# A Host field's value (RFC 9112 3.2, RFC 3986 3.2.2): an IP literal in brackets or a reg-name,
+# which covers an IPv4 address too, then an optional port; never empty for an origin-form target.
+_HOST = re.compile(r"(?:\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9\-._~!$&'()*+,;=%]+)(?::[0-9]*)?")
 
 
 def _fields(request: HttpRequest, name: str) -> list[str]:
@@ -64,10 +69,12 @@ def _invalid(request: HttpRequest) -> str | None:
         return f"the method is {request.method}, not GET"
     if request.version != "HTTP/1.1":
         return f"the version is {request.version}, not HTTP/1.1"
-    hosts = len(_fields(request, "host"))
-    if hosts != 1:
-        # RFC 9112 3.2: a request with no Host or more than one gets 400.
-        return "no Host" if hosts == 0 else f"{hosts} Host fields, not one"
+    hosts = _fields(request, "host")
+    if len(hosts) != 1:
+        # RFC 9112 3.2: a request with no Host, more than one, or an invalid one gets 400.
+        return "no Host" if not hosts else f"{len(hosts)} Host fields, not one"
+    if not _HOST.fullmatch(hosts[0]):
+        return f"Host {hosts[0]!r} is not a host and an optional port"
     if "websocket" not in {token.lower() for token in _tokens(request, "upgrade")}:
         return "no Upgrade: websocket"
     if "upgrade" not in {token.lower() for token in _tokens(request, "connection")}:

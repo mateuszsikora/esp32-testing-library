@@ -898,6 +898,14 @@ def test_the_subprotocol_goes_only_when_the_device_offered_it(
         (UPGRADE.replace(b"Host: 10.64.0.1\r\n", b""), "no Host"),
         (UPGRADE + b"Host: 10.64.0.9\r\n", "2 Host fields, not one"),
         (
+            UPGRADE.replace(b"Host: 10.64.0.1", b"Host: bad host"),
+            "Host 'bad host' is not a host and an optional port",
+        ),
+        (
+            UPGRADE.replace(b"Host: 10.64.0.1", b"Host:"),
+            "Host '' is not a host and an optional port",
+        ),
+        (
             UPGRADE + b"Sec-WebSocket-Protocol: chat, chat\r\n",
             "Sec-WebSocket-Protocol names chat more than once",
         ),
@@ -1026,6 +1034,15 @@ def test_the_device_s_messages_are_recorded_and_the_server_s_frames_are_unmasked
         "websocket: 10.64.0.2:49153 → binary 2 bytes",
         "websocket: 10.64.0.2:49153 → ping 1 bytes",
     ]
+
+
+@pytest.mark.parametrize("host", ["10.64.0.1:80", "hub.local", "[fe80::1]:8080", "example.com:"])
+def test_a_host_with_or_without_a_port_is_accepted(server: Server, host: str) -> None:
+    endpoint = server.network.http.websocket("/ws")
+    client = server.client()
+    client.send(UPGRADE.replace(b"Host: 10.64.0.1", f"Host: {host}".encode()) + b"\r\n")
+    assert bytes(client.received).startswith(b"HTTP/1.1 101 Switching Protocols\r\n")
+    assert len(endpoint.connections) == 1
 
 
 def test_a_frame_right_behind_the_upgrade_is_read(server: Server) -> None:
