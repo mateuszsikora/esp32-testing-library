@@ -152,7 +152,13 @@ the containers, and once inside each, which builds. With `IDF_LOCAL=1` it runs o
      that changes none of the three, a local ESP-IDF updated in place to a release with the same
      toolchain say, would be reused with the `sdkconfig` the old build wrote, and the image would
      not be the one a build from scratch makes. Then `esp32tl-built` is removed,
-     `esp32tl-build.json` written, and
+     `esp32tl-build.json` written, and, when the build directory kept a `sdkconfig`, any defaults
+     file the build reads (each of the `-DSDKCONFIG_DEFAULTS` list below, else the project's
+     `sdkconfig.defaults`) or its `.CHIP` variant that is newer than it (`-nt`) has the script
+     print `<file> is newer than <build>/sdkconfig, writing it anew` and remove that `sdkconfig`:
+     ESP-IDF applies the defaults only to a new `sdkconfig`, so an option a changed defaults file
+     turns on, as `CONFIG_HTTPD_WS_SUPPORT` for `http_server`'s `/ws`, would stay off, and the
+     source that needs it would not compile. Then
 
      ```sh
      idf.py -C "$project" -B "$build" -DSDKCONFIG="$build/sdkconfig" -DIDF_TARGET="$target" build
@@ -798,17 +804,18 @@ Wi-Fi options in `config/sdkconfig.json`. `tests/test_http_request.py` and
 
 `firmware/http_server/main/main.c`, one file; `main/CMakeLists.txt` asks for `esp_wifi`,
 `esp_netif`, `esp_event`, `esp_timer`, `nvs_flash`, `esp_http_server` and `json` (cJSON), and the
-project has no `sdkconfig.defaults`. Its `CMakeLists.txt` sets `PROJECT_VER` to `1`, so the boot
-prints `App version:      1` whatever the checkout: from `git describe`, the version would be a
-commit hash in CI and `1` in a worktree whose `.git` the container cannot read, and its length moves
-the times `tests/test_http_server.py` quotes by a millisecond. `app_main` initialises NVS (erasing
-it when it has no free pages or a new version), the default event loop and the Wi-Fi station netif,
-registers `on_event` for every `WIFI_EVENT` and for `IP_EVENT_STA_GOT_IP`, and starts the station
-with `SSID` `myssid`, `PASSWORD` `mypassword` and an auth mode threshold of `WIFI_AUTH_WPA2_PSK`.
-`on_event` calls `esp_wifi_connect()` at `WIFI_EVENT_STA_START` and after every
-`WIFI_EVENT_STA_DISCONNECTED`, and at the first `IP_EVENT_STA_GOT_IP` calls `start_server`, which
-registers `/status` (`HTTP_GET`), `/echo` with `HTTP_POST` and `HTTP_PUT` (both `echo`), `/echo`
-with `HTTP_DELETE` (`forget`) and `/refuse` with `HTTP_POST` (`refuse`), five of the default eight
+project's `sdkconfig.defaults` sets `CONFIG_HTTPD_WS_SUPPORT=y` alone. Its `CMakeLists.txt` sets
+`PROJECT_VER` to `1`, so the boot prints `App version:      1` whatever the checkout: from `git
+describe`, the version would be a commit hash in CI and `1` in a worktree whose `.git` the container
+cannot read, and its length moves the times `tests/test_http_server.py` quotes by a millisecond.
+`app_main` initialises NVS (erasing it when it has no free pages or a new version), the default
+event loop and the Wi-Fi station netif, registers `on_event` for every `WIFI_EVENT` and for
+`IP_EVENT_STA_GOT_IP`, and starts the station with `SSID` `myssid`, `PASSWORD` `mypassword` and an
+auth mode threshold of `WIFI_AUTH_WPA2_PSK`. `on_event` calls `esp_wifi_connect()` at
+`WIFI_EVENT_STA_START` and after every `WIFI_EVENT_STA_DISCONNECTED`, and at the first
+`IP_EVENT_STA_GOT_IP` calls `start_server`, which registers `/status` (`HTTP_GET`), `/echo` with
+`HTTP_POST` and `HTTP_PUT` (both `echo`), `/echo` with `HTTP_DELETE` (`forget`), `/refuse` with
+`HTTP_POST` (`refuse`) and `/ws` with `HTTP_GET` and `is_websocket` (`ws`), six of the default eight
 URI handlers, on `HTTPD_DEFAULT_CONFIG()`: port 80, seven sockets, no LRU purge and no TCP
 keep-alive, so the device sends nothing the test did not ask for.
 
@@ -841,12 +848,49 @@ the whole response. `httpd_resp_send` sent the status line, `Content-Type` and `
 first and the other header fields in sends of their own, which Nagle holds behind the unacknowledged
 first: those 84 bytes are what the test receives.
 
+`ws` is called once with `HTTP_GET` after `esp_http_server` has answered the upgrade (`httpd_uri.c`,
+`httpd_ws_respond_server_handshake`), and prints the socket; then once per data frame, since the URI
+does not set `handle_ws_control_frames`: `httpd_ws_get_frame_type` (`httpd_ws.c`) answers a ping
+with a pong of its payload and a close with an empty close frame, and `httpd_req_new`
+(`httpd_parse.c`) marks the session `ws_close` at a close frame, which `httpd_req_delete` turns into
+`httpd_sess_trigger_close`. `ws` reads the frame's length with `httpd_ws_recv_frame(req, &frame,
+0)`, refuses one over `MAX_BODY` with `ESP_FAIL`, which closes the session, and reads the payload
+into a static buffer of `MAX_BODY` bytes with a second call only when the length is not 0: a second
+call with a length of 0 would read the next frame's header. A text frame is a command only when its
+whole payload, `frame.len` bytes, is the command (`is`, with `memcmp`): `bye` with a NUL and more
+after it is echoed. A binary frame and any text but the three below go back with
+`httpd_ws_send_frame`, the same type, FIN set. `twice` goes back with two calls. `bye` sends a close
+frame, payload `03 e8` and `bye`, and leaves the session open: the client's close frame in answer
+then gets the server's own empty one and the close above, a FIN. `later` stores the socket in
+`later_fd`, sets `later_pending` and `later_due`, `esp_timer_get_time()` plus `LATER_US` (2 s),
+marks the session by setting its context to the address of `later_owner` (`req->sess_ctx`, with
+`keep_context` as `free_ctx`, since the marker is static), and starts `later_timer`, a one-shot
+`esp_timer` of `LATER_US`, stopping it first. Its callback, `send_later`, on the `esp_timer` task,
+reads none of these and only queues `later_work` on the server's task with `httpd_queue_work`. The
+handler and `later_work` both run on that task, so they never see the pending request half written.
+Work that finds nothing pending, or a request not due yet, was queued by the timer of a `later` that
+a newer one replaced, its timer having fired before the newer one stopped it, however close the two:
+it prints `http_server: ws later -> replaced by a newer later, not sent` and sends nothing, and the
+newer request's own timer answers it. Work that answers clears `later_pending`, so each `later` gets
+one answer at most. Then a socket with a session (`httpd_ws_get_fd_info` not
+`HTTPD_WS_CLIENT_INVALID`) whose context is not the marker belongs to a session that took the
+socket's number after the one that asked: it prints `http_server: ws later to socket <fd> -> another
+session, not sent` and sends nothing. Otherwise `httpd_ws_send_frame_async` sends `later`, and
+`later_sent` prints its result with `esp_err_to_name`. When the client reset the connection
+meanwhile and no session took the socket, the server's select found the socket readable,
+`httpd_ws_get_frame_type` failed to read a byte and took it as a close, and the session was deleted
+(read from the sources), so `httpd_ws_send_frame_async` finds no session for the socket and returns
+`ESP_ERR_INVALID_ARG` (measured on the emulator). On the emulator a connection opened after the
+reset gets the same socket number, and the answer is not sent to it. `esp_http_server` sends a
+frame's header and its payload in two sends, which Nagle may join.
+
 `tests/test_firmware_images.py::test_http_server_is_a_wifi_station_with_esp_http_server` checks
 target `esp32`, the flash files `0x1000` `bootloader/bootloader.bin`, `0x8000`
 `partition_table/partition-table.bin` and `0x10000` `http_server.bin`, all present, and ESP-IDF's
-default `HTTPD_MAX_REQ_HDR_LEN` of 512. `tests/test_http_server.py` runs it against the access
-point of the `wifi` fixture ([network](network-technical.md#connections-the-test-opens)).
-`tests/test_firmware_build.py` checks that the local build builds it from `firmware/http_server`.
+default `HTTPD_MAX_REQ_HDR_LEN` of 512, and `HTTPD_WS_SUPPORT` on. `tests/test_http_server.py` runs
+it against the access point of the `wifi` fixture
+([network](network-technical.md#connections-the-test-opens)). `tests/test_firmware_build.py` checks
+that the local build builds it from `firmware/http_server`.
 
 ## `arduino_shell`
 
@@ -1097,6 +1141,8 @@ write their arguments to `$FAKE_LOG`, with a `PATH` holding only them and `cat`,
   the records with `"container": null`, the markers, the "not for goldens" warning and the
   `built in` lines;
 - reuse of a build directory with the same record, and removal of one with another record;
+- a kept `sdkconfig` older than `firmware/http_server/sdkconfig.defaults` removed, with its line,
+  and one newer than it kept;
 - no marker when `flasher_args.json` is missing, and a failed build removing the marker of an
   earlier one (exit code 2, the fake's).
 

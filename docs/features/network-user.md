@@ -207,20 +207,21 @@ a previously true condition false.
 The names say which is which, on every service of the network, by the rule of [writing
 tests](../guides/writing-tests.md#which-shape-a-condition-has): a condition that sees only what
 happens after the call that makes it is a `next_*` method (`next_message`, `next_connection`,
-`next_connection_attempt`, `next_end`, `next_received_packet`, `next_delivery`, `next_subscribe`, HTTP's
-`next_request`, DHCP's `next_lease`, the station's `next_lease`, TLS's `next_handshake_started`
-and `next_handshake_completed`, NTP's `next_exchange`, DNS's `next_question`, a TCP connection's
-`next_data`); `find_*` reads the history now and returns a record or `None`; a plural attribute
-(`messages`, `clients`, `received_packets`, `connection_ends`, `subscribe_requests`, `leases`, NTP's `exchanges`, DNS's
-`questions`) is a [read-only view that sees later records](../guides/writing-tests.md#reading-a-history);
-a condition for a state that holds now, and can stop holding,
-is `is_<state>` (`is_subscribed(topic)`, the station's `is_leased`), true while it holds; and one
-for what has happened once and for good is named for it without `is_` (TLS's `handshake_started`
-and `handshake_completed`, a TCP connection's `established`, `closed`, `refused`, `reset` and
-`timed_out`), true from then on. A state condition with no argument is a property,
-`connection.established`; with one, a method, `broker.is_subscribed(topic)`. The network's
-`accepting(port)` is an action: it opens connections until the device accepts one, and returns
-the condition for that.
+`next_connection_attempt`, `next_end`, `next_received_packet`, `next_delivery`, `next_subscribe`,
+HTTP's `next_request`, DHCP's `next_lease`, the station's `next_lease`, TLS's
+`next_handshake_started` and `next_handshake_completed`, NTP's `next_exchange`, DNS's
+`next_question`, a TCP connection's `next_data`, a WebSocket's `next_message` and `next_pong`);
+`find_*` reads the history now and returns a record or `None`; a plural attribute (`messages`,
+`clients`, `received_packets`, `connection_ends`, `subscribe_requests`, `leases`, NTP's
+`exchanges`, DNS's `questions`) is a [read-only view that sees later
+records](../guides/writing-tests.md#reading-a-history); a condition for a state that holds now, and
+can stop holding, is `is_<state>` (`is_subscribed(topic)`, the station's `is_leased`), true while it
+holds; and one for what has happened once and for good is named for it without `is_` (TLS's
+`handshake_started` and `handshake_completed`, a TCP connection's `established`, `closed`,
+`refused`, `reset` and `timed_out`, a WebSocket's `opened` and `closed`), true from then on. A state
+condition with no argument is a property, `connection.established`; with one, a method,
+`broker.is_subscribed(topic)`. The network's `accepting(port)` is an action: it opens connections
+until the device accepts one, and returns the condition for that.
 
 All MQTT conditions have timeout representations such as `the next MQTT message on 'a/+' saying
 b'new'`, `the next MQTT client connection`, `the next MQTT connection attempt`, `the next MQTT
@@ -1271,7 +1272,9 @@ network's path at the board's current instant and reaches the device after the p
 1 ms by default ([the path](#give-the-network-a-round-trip-and-a-rate)). It works the same behind the access point and behind the modem.
 Build `firmware/build.sh http_server` ([validation firmware](validation-firmware-user.md#http_server)):
 a Wi-Fi station that serves `GET /status` and `POST /echo` on port 80 with ESP-IDF's
-`esp_http_server`.
+`esp_http_server`. For HTTP and WebSocket, [`network.http_client`](#call-the-devices-http-api) and
+[`network.websocket`](#talk-websocket-to-the-devices-server) write the protocol on such a
+connection.
 
 ```python
 import json
@@ -1388,7 +1391,7 @@ writes before the device accepts a connection waits for the handshake.
 | `write(data)` | Send bytes, or `str` as UTF-8: now, once the connection is established and the device's window has room, else as soon as it does |
 | `close()` | Close the test's end, a FIN after what was written; a second call, or one after the connection ended, does nothing |
 | `received`, `text` | Every byte the device sent so far, in order; the same as UTF-8 with replacement |
-| `state` | `"connecting"`, `"established"`, then `"closed"` (both ends closed), `"refused"` (a RST answered the SYN), `"reset"` (a RST later), `"lost"` (the link went down, the device's chip reset or lost its power, or [15 retransmissions](#what-the-devices-stack-drops-goes-again) went unacknowledged) or `"timed out"` (none of its 7 SYNs got an answer, 127 s after the first) |
+| `state` | `"connecting"`, `"established"`, then `"closed"` (both ends closed), `"refused"` (a RST answered the SYN), `"reset"` (a RST later), `"lost"` (the link went down, the device's chip reset or lost its power, or [15 retransmissions](#what-the-devices-stack-drops-goes-again) went unacknowledged), `"timed out"` (none of its 7 SYNs got an answer, 127 s after the first) or `"aborted"` (the test reset it, as [`WebSocketConnection.reset()`](#talk-websocket-to-the-devices-server) does) |
 | `syns` | When each SYN went, a list of `Duration`: the first at `connect`, then each one sent again, until the device answered or the connection ended |
 | `unanswered()` | While the connection is `"connecting"`, what its SYNs got: each one sent again got no answer in its RTO, and the last has had none so far, as `the SYN at 1.032 s has had no answer in 0.5 s (no SYN-ACK, no RST)`, `the SYN at 1.032 s got no answer (no SYN-ACK, no RST), and the SYN at 2.032 s has had none in 0.25 s`, or `..., and the SYN at 2.032 s has just gone` at the instant it went; `None` once the device answered or the connection ended |
 | `established` | Condition returning when the device accepted the connection, a `Duration` |
@@ -1502,24 +1505,28 @@ network's path, so what waits for the handshake or for the device's window is th
 and what never goes is not there; and the lines
 `net: TCP 10.64.0.1:49152 → 10.64.0.2:80 connecting`, `... SYN again, 2 of 7` for each SYN sent
 again, `... established`, then `... closed`, `... refused by the device`, `... reset by the
-device`, `... link lost`, `... lost: the device reset`, `... lost: the device lost its power` or
-`... timed out: no answer to 7 SYNs`. After the network's events, the report has the line
+device`, `... link lost`, `... lost: the device reset`, `... lost: the device lost its power`,
+`... timed out: no answer to 7 SYNs`, or, when the test ends it itself
+([`WebSocketConnection.reset()`](#talk-websocket-to-the-devices-server)), `... reset by the test`
+once established, after `... dropped <n> bytes the device had not acknowledged` when there were
+any, and `... abandoned by the test before it was established` before. After the network's events,
+the report has the line
 `TCP connections the test opened:` and one line for each connection, with its state, the time of
 that state for every state but `connecting`, and for a connecting one what its SYNs got. A
-`GET /status` and a `connect(8080)` to `http_server` at its lease, 1.032 s, read at 1.532 s:
+`GET /status` and a `connect(8080)` to `http_server` at its lease, 1.033 s, read at 1.533 s:
 
 ```text
 TCP connections the test opened:
-  device:80/1  TCP 10.64.0.1:49152 → 10.64.0.2:80  connecting: the SYN at 1.032 s has had no answer in 0.5 s (no SYN-ACK, no RST)
-  device:8080/1  TCP 10.64.0.1:49153 → 10.64.0.2:8080  connecting: the SYN at 1.032 s has had no answer in 0.5 s (no SYN-ACK, no RST)
+  device:80/1  TCP 10.64.0.1:49152 → 10.64.0.2:80  connecting: the SYN at 1.033 s has had no answer in 0.5 s (no SYN-ACK, no RST)
+  device:8080/1  TCP 10.64.0.1:49153 → 10.64.0.2:8080  connecting: the SYN at 1.033 s has had no answer in 0.5 s (no SYN-ACK, no RST)
 ```
 
-and once the SYNs sent again at 2.032 s are answered:
+and once the SYNs sent again at 2.033 s are answered:
 
 ```text
 TCP connections the test opened:
-  device:80/1  TCP 10.64.0.1:49152 → 10.64.0.2:80  established at 2.036 s
-  device:8080/1  TCP 10.64.0.1:49153 → 10.64.0.2:8080  refused at 2.036 s
+  device:80/1  TCP 10.64.0.1:49152 → 10.64.0.2:80  established at 2.037 s
+  device:8080/1  TCP 10.64.0.1:49153 → 10.64.0.2:8080  refused at 2.037 s
 ```
 
 ## Withhold PUBACK and disconnect a client
@@ -2139,7 +2146,7 @@ unchanged. See [the modem](modem-user.md) and [determinism](../guides/testing.md
 - [The modem](modem-user.md): the AT model the network behind the modem sits on.
 - [network-technical.md](network-technical.md): the layers and their lifecycle.
 - [Validation firmware](validation-firmware-user.md): `pppos_client`, `mqtt_session`,
-  `http_request` and `http_server`.
+  `http_request` and `http_server`, whose `/ws` is a WebSocket endpoint.
 
 ## Call the device's HTTP API
 
@@ -2199,7 +2206,9 @@ the underlying TCP connection. `network.http_client.exchanges` retains requests 
 Each request opens its own connection and sends `Connection: close`. Content-Length, read-to-close
 and chunked response bodies are supported; chunk extensions and trailers are accepted, but trailers
 are not added to response headers. Up to 16 informational responses are skipped; 204, 304 and a
-response to `HEAD` have no body. Explicit keep-alive responses and protocol switching are refused.
+response to `HEAD` have no body. Explicit keep-alive responses and protocol switching are refused:
+a `101` raises `ValueError: protocol switching is unsupported`, and a WebSocket goes through
+[`network.websocket`](#talk-websocket-to-the-devices-server).
 There is no TLS, connection reuse or redirect following. A malformed response raises `ValueError`
 from the condition with the reason only. A response cut short by a FIN raises `ValueError` too, and
 refused, reset, lost or timed-out connections raise `ConnectionEnded`, as `HTTP GET /status: TCP
@@ -2207,7 +2216,7 @@ refused, reset, lost or timed-out connections raise `ConnectionEnded`, as `HTTP 
 two end with [how far the response got](#a-response-the-device-cuts-off). A wait on
 `exchange.response` that times out before the device answered the connection's SYN says so, as the
 [TCP conditions](#open-a-tcp-connection-to-the-device) do: `HTTP GET /status response did not happen
-within 0.5 s: the SYN at 1.032 s has had no answer in 0.5 s (no SYN-ACK, no RST); waited from …`.
+within 0.5 s: the SYN at 1.033 s has had no answer in 0.5 s (no SYN-ACK, no RST); waited from …`.
 Heads, chunk size lines and trailers are limited to 64 KiB excluding their terminating separators,
 decoded bodies to 1 MiB. Limits are independent of TCP packet boundaries.
 
@@ -2275,6 +2284,139 @@ after the whole response. A body that stops arriving for longer than the server'
 `recv_wait_timeout` ends that read early; the socket then closes with nothing unread in lwIP, so
 with a FIN after the whole response, and body bytes that arrive after the close get a RST. This
 last case is read from the sources, not measured.
+
+## Talk WebSocket to the device's server
+
+Firmware that serves a WebSocket endpoint, ESP-IDF's `esp_http_server` with
+`CONFIG_HTTPD_WS_SUPPORT` or Arduino's AsyncWebSocket and the like, is tested with
+`network.websocket(path)`: a WebSocket client (RFC 6455) on the network's TCP, on the board's clock,
+as [`http_client`](#call-the-devices-http-api) is. It opens a connection as
+[`network.connect`](#open-a-tcp-connection-to-the-device) does and sends the upgrade request on it
+at once. `firmware/http_server` serves `/ws` ([validation
+firmware](validation-firmware-user.md#http_server)): it echoes each message, answers `twice` with
+two messages, `later` with one 2 s later, and closes on `bye`.
+
+```python
+import re
+
+import pytest
+from esp32tl import NeverHappened
+from esp32tl.units import seconds
+
+pytestmark = pytest.mark.app_path("../firmware/http_server")
+
+
+def test_the_device_answers_late(board, wifi, console):
+    network = wifi.access_point("myssid", password="mypassword")
+    listening = console.line(r"^http_server: listening on port 80$")
+    board.power_on()
+    board.wait_until(listening, within=seconds(30))
+    ws = network.websocket("/ws")
+    board.wait_until(ws.opened, within=seconds(5))
+    ws.send_text("hello")
+    assert board.wait_until(ws.next_message(), within=seconds(1)).text == "hello"
+    later = ws.next_message(text=re.compile(r"^later$"))
+    ws.send_text("later")
+    with pytest.raises(NeverHappened):
+        board.wait_until(later, within=seconds(1))
+    assert board.wait_until(later, within=seconds(2)).data == b"later"
+    ws.close()
+    assert board.wait_until(ws.closed, within=seconds(1)).code is None
+```
+
+`network.websocket(path, *, port=80, address=None, headers=None, subprotocols=())` returns a
+`WebSocketConnection`; `address` is the device's, as for `network.connect`, for a device with a
+static address behind the access point. The path and the headers are checked as `http_client`'s are,
+before the connection opens: a path is ASCII, starts with `/` and has no whitespace or fragment,
+else `ValueError: network.websocket('ws'): the path is ASCII starting with /, with no whitespace or
+fragment; wss:// is unsupported`. The request is `GET <path> HTTP/1.1` with `Host: <device
+address>:<port>` unless `headers` has one, `headers` as given, `Upgrade: websocket`, `Connection:
+Upgrade`, `Sec-WebSocket-Key`, `Sec-WebSocket-Version: 13`, and `Sec-WebSocket-Protocol` listing
+`subprotocols` in order when there are any. The client writes those itself: a header of `headers`
+named `Connection`, `Upgrade`, `Sec-WebSocket-Key`, `Sec-WebSocket-Version`,
+`Sec-WebSocket-Protocol`, `Sec-WebSocket-Extensions`, `Content-Length` or `Transfer-Encoding`, in
+any case, raises `ValueError: network.websocket('/ws'): the client writes Upgrade itself`, and a
+name given twice in different cases, as `Host` and `host`, `ValueError: network.websocket('/ws'):
+headers name host more than once`. A subprotocol is an RFC 9110 token, named once;
+`subprotocols="chat"` raises `TypeError` (a sequence of names, as `("chat",)`). It raises
+`NotReachable` as `network.connect` does.
+
+| `WebSocketConnection` API | Meaning |
+|---|---|
+| `opened` | Condition returning the device's `101` as a `WebSocketOpen`: `at`, `headers` (lowercase names) and `subprotocol`, the one the device chose or `None` |
+| `send_text(text)`, `send_binary(data)` | Send one text frame, `text` in UTF-8, or one binary frame |
+| `ping(data=b"")` | Send a ping, at most 125 bytes; the device's pong lands in `pongs` |
+| `close(code=1000, reason="")` | Send a close frame and leave the connection to the device's answer, which `closed` returns. `code=None` sends an empty close frame. A second call, or one once the device has closed, the connection has ended or a protocol error has failed it, does nothing; before `opened` holds it raises `ValueError`, as `send_text` does |
+| `reset()` | End the TCP connection with a RST at once, with no close frame, as a client that vanishes; its `state` becomes `"aborted"`. A connection still connecting is only abandoned, with no RST, as RFC 9293 has it |
+| `messages` | Every whole message from the device, in order, a read-only view: `WebSocketMessage` with `at`, `text` (`None` for a binary message) and `data`, its bytes |
+| `next_message(*, text=None)` | Condition returning the first message the device sends after the call: with `text` a `str`, the first text message equal to it; with a compiled pattern, the first text message it finds a match in (`re.search`) |
+| `pongs` | Every pong from the device, in order: `WebSocketPong` with `at` and `data` |
+| `next_pong(data=None)` | Condition returning the first pong the device sends after the call, with `data` as its payload when given |
+| `closed` | Condition returning the device's close frame, whoever closed first: `WebSocketClose` with `at`, `code` (`None` for an empty one) and `reason` |
+| `connection` | The `TcpConnection` underneath; `connection.received` holds the device's bytes as they came |
+| `path`, `subprotocols`, `name` | The path, the subprotocols offered, and `WebSocket device:80/1 /ws`, as conditions name it |
+
+What the device sends is read as it arrives, whether or not the test polls. A fragmented message is
+reassembled, with the device's control frames between its fragments taken as they come, and is in
+`messages` once its last frame has arrived, at that frame's time. A ping from the device is
+answered at once with a pong carrying its payload, as RFC 6455 §5.5.2 asks. A close frame from the
+device is answered with one carrying its code, unless the test sent its own first; what the device
+sends after its close frame is not read. After `close()`, the device's messages still land in
+`messages` until its close frame comes, its pings still get their pong, as §5.5.2 asks until the
+device's close frame, and `send_text`, `send_binary` and
+`ping` raise `ValueError: WebSocket device:80/1 /ws: send_text after close()`. Before `opened`
+holds they and `close` raise `ValueError: … send_text before the device accepted the upgrade; wait
+for opened`, and once the device has closed or the connection has ended, `ConnectionEnded: WebSocket
+device:80/1 /ws: the device closed it with 1000: nothing more reaches the device`.
+`esp_http_server` answers the test's close with an empty close frame, so `closed` returns `code`
+`None` there, and closes the connection after it.
+
+Every frame the test sends is one frame, FIN set, masked, its length in the fewest bits that hold
+it. The handshake key and every masking key come from a sequence derived from the connection's
+identity, `device:80/1`: two runs of a test put the same bytes on the wire. RFC 6455 asks a client
+for unpredictable masking keys, against proxies that would cache what it sends; the simulated
+network has no proxy
+([decision](../decisions/harness.md#the-tests-websocket-client-masks-with-keys-that-repeat-from-run-to-run)).
+
+The conditions fail loudly. `opened` raises `ConnectionEnded` when the device answers the upgrade
+with another status, as `WebSocket device:80/1 /ws: the device answered the upgrade with 404 Not
+Found, not 101 Switching Protocols`, or the connection ends before the `101`. It raises `ValueError`
+for a `101` that is wrong: its `Sec-WebSocket-Accept` is not the key's (`101 with
+Sec-WebSocket-Accept 'x', not '…'`), its `Upgrade` is not `websocket` or its `Connection` has no
+`Upgrade`, it names a subprotocol the test did not offer, or it names an extension: the client
+offers none. `closed` and `next_message` raise `ConnectionEnded` once the device can send nothing
+more and has not sent what they wait for (`next_pong` too): its close frame came first (`the device
+closed it with 1000 before the device sent the message saying 'later'`), or the TCP connection ended
+without one (`WebSocket device:80/1 /ws: TCP 10.64.0.1:49152 → 10.64.0.2:80 was reset by the test
+before the device sent a close frame`; `was abandoned by the test` when the test reset it while it
+was still connecting). A wait on any of them that times out before the device answered the
+connection's SYN says so, as the TCP conditions do.
+
+A frame or a message from the device that breaks RFC 6455 fails the connection: a reserved bit or
+opcode, a masked frame, a control frame over 125 bytes or fragmented, a continuation with no message
+to continue, a new message inside a fragmented one, invalid UTF-8 in a text message or a close
+reason, a 1-byte close payload, a close code that is not sent on the wire (1005, 1006, 1015, below
+1000, 1016 to 2999, 5000 and up), and a frame or a message over 1 MiB (1,048,576 bytes, as the HTTP
+client's bodies). The client sends a close frame with 1002, 1007 for invalid UTF-8 or 1009 for a
+message over 1 MiB, closes its end of the TCP connection, and `closed`, `next_message` and
+`next_pong` raise `ValueError` with the reason unless what they wait for came before the error (a
+`next_message` made before it still returns a message received before it), as `WebSocket device:80/1
+/ws: invalid UTF-8 in a text message at byte 0`. The frames before the bad one, in the same segment,
+are taken first: a message lands in `messages`, and a close frame ends the reading before the bad
+frame is reached. The answer to the upgrade is limited to 64 KiB as an HTTP head.
+
+The transcript and the report's network section have the WebSocket's events beside the TCP stream
+bytes, recorded as they happen: `websocket: device:80/1 GET /ws requested`, `websocket: device:80/1
+GET /ws open` (`…, subprotocol 'chat'` when the device chose one), `websocket: device:80/1 → text 5
+bytes` for what the test sent (`→ binary`, `→ ping`, `→ pong`, `→ close 1000`, `→ close` for an
+empty one), `websocket: device:80/1 ← text 5 bytes` for what the device sent (`← binary`, `← ping`,
+`← pong`, `← close 1000 'bye'`), `websocket: device:80/1 reset by the test`, `websocket: device:80/1
+ended with no close frame: …` (not after the test's own reset) and `websocket: device:80/1 failed:
+…`. The test's frames are masked in the TCP stream bytes; the events give their kind and length.
+
+The client has no TLS, so no `wss://`, and offers no extension, so a device never compresses with
+`permessage-deflate`; it never fragments what it sends
+([decision](../decisions/harness.md#the-test-talks-websocket-to-the-devices-server-with-networkwebsocket-on-the-networks-tcp)).
 
 ## Joining the device's own access point
 

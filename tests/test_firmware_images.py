@@ -399,6 +399,8 @@ def test_http_server_is_a_wifi_station_with_esp_http_server() -> None:
     ]
     # ESP-IDF's default limit on a request's head, which the tests' requests stay under
     assert app.sdkconfig["HTTPD_MAX_REQ_HDR_LEN"] == 512
+    # /ws needs esp_http_server's WebSocket support
+    assert app.sdkconfig["HTTPD_WS_SUPPORT"] is True
     assert all(Path(f.file_path).is_file() for f in app.flash_files)
 
 

@@ -6135,3 +6135,64 @@ needs a part no model library would have had, and the register file with the tes
 every part that answers from registers; a part model can be written on top of it later without a
 change to the wire. **Rejected:** a device declared after power-on, hot-plugged: no consumer has
 needed it, and the runner would have to attach a device esp32sim asks for only at a reset.
+
+## The test talks WebSocket to the device's server with network.websocket, on the network's TCP
+
+Status: decided (#380)
+
+Firmware that serves a WebSocket endpoint is tested with `network.websocket(path, *, port=80,
+address=None, headers=None, subprotocols=())`, a WebSocket client layered on the `TcpConnection`
+that `network.connect` opens, as `http_client` is: the same TCP, on the board's clock, with no host
+socket. Written over `network.connect` by each test, the upgrade, the masking, fragmentation, ping
+and pong and the close handshake are several hundred lines that are not about the firmware, and
+their exchanges stay out of the run report. The codec, `esp32tl/net/websocket.py`, takes either
+side's frames, so the device's own WebSocket client (#381) uses it too.
+
+What the device sends is read on the connection's notifications and kept in histories, `messages`
+and `pongs`, whether or not the test polls; `next_message` and `next_pong` start at their call, as
+every `next_*` does; `opened` and `closed`, what has happened once and for good, are named for it,
+as a TCP connection's `established` and `closed` are (the issue suggested `open`, which reads as a
+state). A ping from the device gets its pong at once and a close frame its answer, as RFC 6455 asks
+of a client. A protocol error from the device fails the connection with its close code, and
+`closed`, `next_message` and `next_pong` raise its `ValueError` from then on unless what they wait
+for came before the error: a `next_*` made before it still returns a match received before it. So a
+test of a firmware that sends a bad frame fails at the frame, not at a timeout; `opened`, once the
+`101` came, keeps returning it. `reset()` ends the TCP connection with a RST, through the same ABORT
+the network's services use (`close(reset=True)`), so a test can vanish as a client whose power went:
+the device's next send fails.
+
+**Rejected:** `wss://`. The client has no TLS, as `http_client` has none.
+
+**Rejected:** refusing a frame whose length takes more bytes than it needs, which RFC 6455 (§5.2)
+says a sender must not do. `esp_http_server` itself sends a 65,535-byte payload with a 64-bit length
+(`frame->len < UINT16_MAX` in `httpd_ws.c`): the client would fail every such frame from the very
+server it is for. It reads any length encoding, the top bit of a 64-bit one excepted.
+
+**Rejected:** extensions, `permessage-deflate` above all. The client offers none, so a device that
+follows RFC 6455 never uses one, and a `101` that names one fails the connection.
+
+**Rejected:** a `101` through `http_client`. It keeps refusing it (`protocol switching is
+unsupported`): a WebSocket goes through `network.websocket`, whose connection is not over after a
+response.
+
+**Rejected:** fragmenting what the test sends, and a message API that waits for JSON. Each `send_*`
+is one frame; a test of a device's reassembly is not asked for yet. A condition for JSON is the
+consumer's own helper on `next_message` or `messages`.
+
+## The test's WebSocket client masks with keys that repeat from run to run
+
+Status: decided (#380)
+
+The `Sec-WebSocket-Key` of the upgrade and the masking key of each frame the test sends come from
+SHA-256 of the connection's identity (`device:80/1`) and the frame's number on it, so two runs of a
+test put the same bytes on the wire, as the network's ISN and ephemeral ports do. RFC 6455 (§5.3,
+§10.3) asks a client for unpredictable masking keys, so that a script in a browser cannot make a
+proxy along the path cache what it chose to send; the simulated network has no proxy and no
+script, and a test that ran differently each time could not be compared with its last run.
+
+**Rejected:** `os.urandom` or a random seed per run. The bytes on the wire, and the transcript with
+them, would differ between runs of the same test.
+
+**Rejected:** one sequence per network, shared by its connections. A key would then depend on
+every other connection the test opened before it, so adding one connection to a test would change
+every frame of the next.

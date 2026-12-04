@@ -378,6 +378,27 @@ for entry in "$@"; do
 		;;
 	*) defaults= ;;
 	esac
+	# ESP-IDF reads the defaults only into a new sdkconfig: one the build directory kept from
+	# before a defaults file changed would keep the options as they were, an option the source
+	# now needs off. A defaults file newer than it, the project's own when none are named, and
+	# its .<target> variant, has it written anew.
+	if [ -f "$build/sdkconfig" ]; then
+		stale=
+		rest="${defaults:-$project/sdkconfig.defaults};"
+		while [ -n "$rest" ]; do
+			file=${rest%%;*}
+			rest=${rest#*;}
+			for each in "$file" "$file.$target"; do
+				if [ -f "$each" ] && [ "$each" -nt "$build/sdkconfig" ]; then
+					stale=$each
+				fi
+			done
+		done
+		if [ -n "$stale" ]; then
+			echo "firmware/build.sh: $image: $stale is newer than $shown/sdkconfig, writing it anew"
+			rm -f "$build/sdkconfig"
+		fi
+	fi
 	# ESP-IDF v6.1 builds for the ESP32-S31 as a preview target only.
 	set --
 	[ "$target" != esp32s31 ] || set -- --preview
