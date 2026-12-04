@@ -26,8 +26,9 @@ from esp32tl.units import Duration
 class DisplayFrame:
     """A complete frame of the panel that changed its picture, or came first in its boot, at `at`
     on the board's clock: `width` x `height` pixels, whose RGB565 bytes have the digest `digest`,
-    FNV-1a of 64 bits as 16 lowercase hexadecimal digits. Two frames with one digest show the
-    same picture."""
+    FNV-1a of 64 bits as 16 lowercase hexadecimal digits. The digest is of the bytes alone: two
+    frames with one digest and one size show the same picture, short of a collision of the hash,
+    and frames of other sizes may share a digest."""
 
     at: Duration
     width: int

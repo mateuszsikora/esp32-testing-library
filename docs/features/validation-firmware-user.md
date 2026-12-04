@@ -416,7 +416,7 @@ rgb_panel: fill 001f: ESP_OK
 
 with `esp_err_to_name` of what the driver returned, or `ESP_ERR_TIMEOUT` when a VSYNC did not come
 within 100 ms; a command without one argument, or with one that
-is not hexadecimal or is over `ffff`, prints `rgb_panel: fill takes an RGB565 colour, four hex
+is empty, not hexadecimal or over `ffff`, prints `rgb_panel: fill takes an RGB565 colour, four hex
 digits`. A test writes the command once the
 prompt is there: the REPL reads the console from then on. `tests/test_rgb_panel.py` runs it.
 

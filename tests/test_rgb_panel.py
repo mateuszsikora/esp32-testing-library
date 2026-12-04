@@ -88,6 +88,12 @@ def on_the_s3(image: str, line: str) -> type:
             first = first_frame(board, console)
             # the REPL reads the console from its prompt on
             console.expect_exact("rgb_panel>", timeout=1)
+            # an argument without a digit is no colour: the screen stays as it is
+            console.sendline('fill ""')
+            console.expect_exact(
+                "rgb_panel: fill takes an RGB565 colour, four hex digits", timeout=1
+            )
+            assert board.display.frames == [first]
             blue = fill(board, console, "001f")
             assert blue.digest != first.digest
             assert first.at < blue.at

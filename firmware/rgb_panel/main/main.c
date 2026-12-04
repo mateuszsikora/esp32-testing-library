@@ -67,7 +67,8 @@ static void quadrants(uint16_t *buffer) {
 static int fill_command(int argc, char **argv) {
     char *end = NULL;
     unsigned long colour = argc == 2 ? strtoul(argv[1], &end, 16) : 0x10000;
-    if (end == NULL || *end != '\0' || colour > 0xffff) {
+    // end == argv[1]: no digit at all, as in `fill ""`
+    if (end == NULL || end == argv[1] || *end != '\0' || colour > 0xffff) {
         printf("rgb_panel: fill takes an RGB565 colour, four hex digits\n");
         return 1;
     }

@@ -1523,8 +1523,10 @@ before, so the board keeps only the changes:
 
 - `display.frames` is every frame that changed the picture, oldest first, as `DisplayFrame`: `at`,
   on the board's clock, when the frame ended; `width` and `height` in pixels; `digest`, FNV-1a of 64
-  bits of the frame's RGB565 bytes as 16 lowercase hexadecimal digits, so that two frames with one
-  digest show one picture. A frame that repeats the one before adds nothing, however often the panel
+  bits of the frame's RGB565 bytes as 16 lowercase hexadecimal digits: a fingerprint of the bytes
+  alone, so compare the size too. Two frames with one size and one digest show one picture, short
+  of a collision of the hash; a 160x120 and a 120x160 frame of the same bytes share a digest. A
+  frame that repeats the one before adds nothing, however often the panel
   refreshes; the first frame of every boot is an entry, whatever it shows, so a test sees the screen
   come up again after `board.reset()` or a power cycle.
 - `display.next_frame()` is a [described condition](#described-conditions), `the next frame on the
