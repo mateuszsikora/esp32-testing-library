@@ -662,6 +662,8 @@ class WebSocketConnection:
             if len(received) > MAX_HEAD:
                 raise ValueError(f"the device's answer to the upgrade exceeds {MAX_HEAD} bytes")
             return False
+        if end > MAX_HEAD:
+            raise ValueError(f"the device's answer to the upgrade exceeds {MAX_HEAD} bytes")
         status_line, *lines = received[:end].decode("latin-1").split("\r\n")
         matched = _STATUS.fullmatch(status_line)
         if matched is None:
@@ -780,6 +782,10 @@ def open_websocket(
             raise ValueError(f"{call}: invalid request header: {name!r}: {value!r}")
         if name.lower() in _CONTROLLED:
             raise ValueError(f"{call}: the client writes {name} itself")
+    names = [name.lower() for name in fields]
+    twice = sorted({name for name in names if names.count(name) > 1})
+    if twice:
+        raise ValueError(f"{call}: headers name {', '.join(twice)} more than once")
     extra = "".join(f"{k}: {v}\r\n" for k, v in fields.items()).encode("latin-1")
     connection = connect(port)
     keys = KeySequence(connection.identity)

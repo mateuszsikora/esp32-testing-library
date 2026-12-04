@@ -32,6 +32,8 @@ static httpd_handle_t server;
 static int served;
 static esp_timer_handle_t later_timer;
 static int later_fd = -1;
+/* Its address is the session context of the session that asked for `later`. */
+static char later_owner;
 
 /* Sends `json`, or no body when it is NULL, as application/json either way. */
 static esp_err_t respond(httpd_req_t *req, const char *status, const char *json) {
@@ -109,16 +111,35 @@ static esp_err_t refuse(httpd_req_t *req) {
     return ESP_FAIL;
 }
 
-static void later_sent(esp_err_t err, int fd, void *arg) {
+static void later_sent(esp_err_t err, int fd) {
     printf("http_server: ws later to socket %d -> %s\n", fd, esp_err_to_name(err));
 }
 
-/* From the timer, 2 s after `later`: queued to the server's task, which finds the socket's session
- * gone when the client has reset the connection in the meantime, and the send fails. */
-static void send_later(void *arg) {
+/* The session context is `later_owner`, static: nothing to free. */
+static void keep_context(void *ctx) {}
+
+/* On the server's task, 2 s after `later`. When the client has reset the connection meanwhile, its
+ * session is gone and the send fails; when a new session has taken the socket's number since, the
+ * answer is not that session's, and is not sent. */
+static void later_work(void *arg) {
+    if (httpd_ws_get_fd_info(server, later_fd) != HTTPD_WS_CLIENT_INVALID &&
+        httpd_sess_get_ctx(server, later_fd) != &later_owner) {
+        printf("http_server: ws later to socket %d -> another session, not sent\n", later_fd);
+        return;
+    }
     httpd_ws_frame_t frame = {.type = HTTPD_WS_TYPE_TEXT, .payload = (uint8_t *)"later", .len = 5};
-    esp_err_t err = httpd_ws_send_data_async(server, later_fd, &frame, later_sent, NULL);
-    if (err != ESP_OK) later_sent(err, later_fd, NULL);
+    later_sent(httpd_ws_send_frame_async(server, later_fd, &frame), later_fd);
+}
+
+/* From the timer: the send goes on the server's task, as esp_http_server's sends must. */
+static void send_later(void *arg) {
+    esp_err_t err = httpd_queue_work(server, later_work, NULL);
+    if (err != ESP_OK) later_sent(err, later_fd);
+}
+
+/* Whether the text frame holds exactly `command`: its whole payload, an embedded NUL included. */
+static bool is(const httpd_ws_frame_t *frame, const char *command) {
+    return frame->len == strlen(command) && memcmp(frame->payload, command, frame->len) == 0;
 }
 
 static esp_err_t ws(httpd_req_t *req) {
@@ -128,7 +149,7 @@ static esp_err_t ws(httpd_req_t *req) {
         printf("http_server: ws open on socket %d\n", fd);
         return ESP_OK;
     }
-    static uint8_t payload[MAX_BODY + 1];
+    static uint8_t payload[MAX_BODY];
     httpd_ws_frame_t frame = {0};
     esp_err_t err = httpd_ws_recv_frame(req, &frame, 0);
     if (err != ESP_OK) return err;
@@ -139,22 +160,23 @@ static esp_err_t ws(httpd_req_t *req) {
     frame.payload = payload;
     /* A second call with a length of 0 would read the next frame's header. */
     if (frame.len > 0 && (err = httpd_ws_recv_frame(req, &frame, frame.len)) != ESP_OK) return err;
-    payload[frame.len] = '\0';
     if (frame.type != HTTPD_WS_TYPE_TEXT) {
         printf("http_server: ws <- binary %d bytes\n", (int)frame.len);
         return httpd_ws_send_frame(req, &frame);
     }
-    printf("http_server: ws <- text \"%s\"\n", (char *)payload);
-    if (strcmp((char *)payload, "twice") == 0) {
+    printf("http_server: ws <- text \"%.*s\"\n", (int)frame.len, (char *)payload);
+    if (is(&frame, "twice")) {
         err = httpd_ws_send_frame(req, &frame);
         return err == ESP_OK ? httpd_ws_send_frame(req, &frame) : err;
     }
-    if (strcmp((char *)payload, "later") == 0) {
+    if (is(&frame, "later")) {
         later_fd = fd;
+        req->sess_ctx = &later_owner;
+        req->free_ctx = keep_context;
         esp_timer_stop(later_timer);
         return esp_timer_start_once(later_timer, LATER_US);
     }
-    if (strcmp((char *)payload, "bye") == 0) {
+    if (is(&frame, "bye")) {
         /* The client's close frame in answer gets esp_http_server's empty one, and the close. */
         static uint8_t bye[] = {0x03, 0xe8, 'b', 'y', 'e'};
         httpd_ws_frame_t close = {.type = HTTPD_WS_TYPE_CLOSE, .payload = bye, .len = sizeof bye};

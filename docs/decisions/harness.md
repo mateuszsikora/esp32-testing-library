@@ -6141,8 +6141,8 @@ needed it, and the runner would have to attach a device esp32sim asks for only a
 Status: decided (#380)
 
 Firmware that serves a WebSocket endpoint is tested with `network.websocket(path, *, port=80,
-headers=None, subprotocols=())`, a WebSocket client layered on the `TcpConnection` that
-`network.connect` opens, as `http_client` is: the same TCP, on the board's clock, with no host
+address=None, headers=None, subprotocols=())`, a WebSocket client layered on the `TcpConnection`
+that `network.connect` opens, as `http_client` is: the same TCP, on the board's clock, with no host
 socket. Written over `network.connect` by each test, the upgrade, the masking, fragmentation, ping
 and pong and the close handshake are several hundred lines that are not about the firmware, and
 their exchanges stay out of the run report. The codec, `esp32tl/net/websocket.py`, takes either
@@ -6153,13 +6153,19 @@ and `pongs`, whether or not the test polls; `next_message` and `next_pong` start
 every `next_*` does; `opened` and `closed`, what has happened once and for good, are named for it,
 as a TCP connection's `established` and `closed` are (the issue suggested `open`, which reads as a
 state). A ping from the device gets its pong at once and a close frame its answer, as RFC 6455 asks
-of a client. A protocol error from the device fails the connection with its close code and raises
-`ValueError` from every condition, so a test of a firmware that sends a bad frame fails at the
-frame, not at a timeout. `reset()` ends the TCP connection with a RST, through the same ABORT the
+of a client. A protocol error from the device fails the connection with its close code, and
+`closed`, `next_message` and `next_pong` raise its `ValueError` from then on, so a test of a
+firmware that sends a bad frame fails at the frame, not at a timeout; `opened`, once the `101` came,
+keeps returning it. `reset()` ends the TCP connection with a RST, through the same ABORT the
 network's services use (`close(reset=True)`), so a test can vanish as a client whose power went: the
 device's next send fails.
 
 **Rejected:** `wss://`. The client has no TLS, as `http_client` has none.
+
+**Rejected:** refusing a frame whose length takes more bytes than it needs, which RFC 6455 (§5.2)
+says a sender must not do. `esp_http_server` itself sends a 65,535-byte payload with a 64-bit length
+(`frame->len < UINT16_MAX` in `httpd_ws.c`): the client would fail every such frame from the very
+server it is for. It reads any length encoding, the top bit of a 64-bit one excepted.
 
 **Rejected:** extensions, `permessage-deflate` above all. The client offers none, so a device that
 follows RFC 6455 never uses one, and a `101` that names one fails the connection.

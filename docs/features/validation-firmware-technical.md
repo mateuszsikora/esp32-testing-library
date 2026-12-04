@@ -152,7 +152,13 @@ the containers, and once inside each, which builds. With `IDF_LOCAL=1` it runs o
      that changes none of the three, a local ESP-IDF updated in place to a release with the same
      toolchain say, would be reused with the `sdkconfig` the old build wrote, and the image would
      not be the one a build from scratch makes. Then `esp32tl-built` is removed,
-     `esp32tl-build.json` written, and
+     `esp32tl-build.json` written, and, when the build directory kept a `sdkconfig`, any defaults
+     file the build reads (each of the `-DSDKCONFIG_DEFAULTS` list below, else the project's
+     `sdkconfig.defaults`) or its `.CHIP` variant that is newer than it (`-nt`) has the script
+     print `<file> is newer than <build>/sdkconfig, writing it anew` and remove that `sdkconfig`:
+     ESP-IDF applies the defaults only to a new `sdkconfig`, so an option a changed defaults file
+     turns on, as `CONFIG_HTTPD_WS_SUPPORT` for `http_server`'s `/ws`, would stay off, and the
+     source that needs it would not compile. Then
 
      ```sh
      idf.py -C "$project" -B "$build" -DSDKCONFIG="$build/sdkconfig" -DIDF_TARGET="$target" build
@@ -849,18 +855,27 @@ with a pong of its payload and a close with an empty close frame, and `httpd_req
 (`httpd_parse.c`) marks the session `ws_close` at a close frame, which `httpd_req_delete` turns into
 `httpd_sess_trigger_close`. `ws` reads the frame's length with `httpd_ws_recv_frame(req, &frame,
 0)`, refuses one over `MAX_BODY` with `ESP_FAIL`, which closes the session, and reads the payload
-into a static buffer of `MAX_BODY + 1` bytes with a second call only when the length is not 0: a
-second call with a length of 0 would read the next frame's header. A binary frame and any text but
-the three below go back with `httpd_ws_send_frame`, the same type, FIN set. `twice` goes back with
-two calls. `bye` sends a close frame, payload `03 e8` and `bye`, and leaves the session open: the
-client's close frame in answer then gets the server's own empty one and the close above, a FIN.
-`later` stores the socket in `later_fd` and starts `later_timer`, a one-shot `esp_timer` of
-`LATER_US` (2 s), stopping it first; its callback, `send_later`, on the `esp_timer` task, queues
-`later` with `httpd_ws_send_data_async`, whose callback, `later_sent`, prints the result with
-`esp_err_to_name`. When the client reset the connection meanwhile, the server's select found the
-socket readable, `httpd_ws_get_frame_type` failed to read a byte and took it as a close, and the
-session was deleted (read from the sources), so `httpd_ws_send_frame_async` finds no session for the
-socket and returns `ESP_ERR_INVALID_ARG` (measured on the emulator). `esp_http_server` sends a
+into a static buffer of `MAX_BODY` bytes with a second call only when the length is not 0: a second
+call with a length of 0 would read the next frame's header. A text frame is a command only when its
+whole payload, `frame.len` bytes, is the command (`is`, with `memcmp`): `bye` with a NUL and more
+after it is echoed. A binary frame and any text but the three below go back with
+`httpd_ws_send_frame`, the same type, FIN set. `twice` goes back with two calls. `bye` sends a close
+frame, payload `03 e8` and `bye`, and leaves the session open: the client's close frame in answer
+then gets the server's own empty one and the close above, a FIN. `later` stores the socket in
+`later_fd`, marks the session by setting its context to the address of `later_owner`
+(`req->sess_ctx`, with `keep_context` as `free_ctx`, since the marker is static), and starts
+`later_timer`, a one-shot `esp_timer` of `LATER_US` (2 s), stopping it first. Its callback,
+`send_later`, on the `esp_timer` task, queues `later_work` on the server's task with
+`httpd_queue_work`. There, a socket with a session (`httpd_ws_get_fd_info` not
+`HTTPD_WS_CLIENT_INVALID`) whose context is not the marker belongs to a session that took the
+socket's number after the one that asked: it prints `http_server: ws later to socket <fd> -> another
+session, not sent` and sends nothing. Otherwise `httpd_ws_send_frame_async` sends `later`, and
+`later_sent` prints its result with `esp_err_to_name`. When the client reset the connection
+meanwhile and no session took the socket, the server's select found the socket readable,
+`httpd_ws_get_frame_type` failed to read a byte and took it as a close, and the session was deleted
+(read from the sources), so `httpd_ws_send_frame_async` finds no session for the socket and returns
+`ESP_ERR_INVALID_ARG` (measured on the emulator). On the emulator a connection opened after the
+reset gets the same socket number, and the answer is not sent to it. `esp_http_server` sends a
 frame's header and its payload in two sends, which Nagle may join.
 
 `tests/test_firmware_images.py::test_http_server_is_a_wifi_station_with_esp_http_server` checks
@@ -1120,6 +1135,8 @@ write their arguments to `$FAKE_LOG`, with a `PATH` holding only them and `cat`,
   the records with `"container": null`, the markers, the "not for goldens" warning and the
   `built in` lines;
 - reuse of a build directory with the same record, and removal of one with another record;
+- a kept `sdkconfig` older than `firmware/http_server/sdkconfig.defaults` removed, with its line,
+  and one newer than it kept;
 - no marker when `flasher_args.json` is missing, and a failed build removing the marker of an
   earlier one (exit code 2, the fake's).
 

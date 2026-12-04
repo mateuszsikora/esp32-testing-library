@@ -10,7 +10,7 @@ from test_net_client import MS, Device
 
 from esp32tl import WebSocketClose, WebSocketMessage, WebSocketPong
 from esp32tl.net import Internet
-from esp32tl.net.client import ConnectionEnded, TcpConnection
+from esp32tl.net.client import ConnectionEnded, NotReachable, TcpConnection
 from esp32tl.net.ip import ACK, FIN, ISN, PSH, RST, SYN
 from esp32tl.net.websocket import (
     BINARY,
@@ -375,6 +375,27 @@ def test_a_101_without_its_upgrade_fields_is_a_value_error() -> None:
             ws.opened()
 
 
+def test_a_101_head_over_64_kib_fails_even_when_it_arrives_whole(wire: Wire) -> None:
+    ws = wire.open()
+    wire.connection.on_data(wire.switching(b"X-Pad: " + b"a" * 65_536 + b"\r\n") + HELLO)
+    with pytest.raises(ValueError, match="answer to the upgrade exceeds 65536 bytes"):
+        ws.opened()
+    assert ws.messages == []
+
+
+def test_websocket_takes_a_static_address_and_names_it_in_its_errors() -> None:
+    network = Internet(lambda: 0)
+    with pytest.raises(
+        NotReachable, match=re.escape("network.websocket('/ws', address='10.64.0.9'): ")
+    ):
+        network.websocket("/ws", address="10.64.0.9")
+    with pytest.raises(
+        ValueError,
+        match=re.escape("network.websocket('/ws', port=81, address='x'): 'x' is not an IPv4"),
+    ):
+        network.websocket("/ws", port=81, address="x")
+
+
 def test_an_end_before_the_101_is_a_connection_ended(wire: Wire) -> None:
     ws = wire.open()
     wire.connection.on_data(b"HTTP/1.1 101")
@@ -398,6 +419,10 @@ def test_an_end_before_the_101_is_a_connection_ended(wire: Wire) -> None:
         (lambda w: w.open(subprotocols=("a b",)), "subprotocol 'a b' is not a token"),
         (lambda w: w.open(subprotocols=("a", "a")), "name one twice"),
         (lambda w: w.open(subprotocols="chat"), "a sequence of names, not one name"),
+        (
+            lambda w: w.open(headers={"Host": "one.test", "host": "two.test"}),
+            "headers name host more than once",
+        ),
     ],
 )
 def test_what_is_wrong_is_refused_before_a_connection_opens(

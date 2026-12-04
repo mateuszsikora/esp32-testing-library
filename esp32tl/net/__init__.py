@@ -478,6 +478,7 @@ class Internet:
         path: str,
         *,
         port: int = 80,
+        address: str | None = None,
         headers: dict[str, str] | None = None,
         subprotocols: Iterable[str] = (),
     ) -> WebSocketConnection:
@@ -488,10 +489,16 @@ class Internet:
         whose `opened` returns the device's `101`. The path, the headers and the subprotocols are
         checked before the connection opens, and raise `ValueError`; the client writes the
         upgrade's own header fields, and refuses them in `headers`. Raises `NotReachable` as
-        `connect` does."""
-        call = f"network.websocket({path!r}" + (f", port={port!r})" if port != 80 else ")")
+        `connect` does; `address` is the device's, as for `connect`, for a device with a static
+        address behind the access point."""
+        call = (
+            f"network.websocket({path!r}"
+            + (f", port={port!r}" if port != 80 else "")
+            + (f", address={address!r}" if address is not None else "")
+            + ")"
+        )
         return open_websocket(
-            lambda port: self._open(port, None, "websocket", call),
+            lambda port: self._open(port, address, "websocket", call),
             self.log,
             call,
             path,

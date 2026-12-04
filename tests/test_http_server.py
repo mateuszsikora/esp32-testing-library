@@ -436,3 +436,22 @@ def test_a_reset_with_a_reply_pending_makes_the_devices_send_fail(
     board.wait_until(failed, within=seconds(3))
     assert ws.connection.state == "aborted"
     assert board.link.error is None
+
+
+def test_a_late_reply_never_reaches_a_session_that_took_the_socket_since(
+    board: Esp32Sim, wifi: Wifi, console: Console
+) -> None:
+    network = listening(board, wifi, console)
+    first = network.websocket("/ws")
+    board.wait_until(first.opened, within=seconds(5))
+    received = console.line(r'^http_server: ws <- text "later"$')
+    first.send_text("later")
+    board.wait_until(received, within=seconds(1))
+    first.reset()
+    second = network.websocket("/ws")
+    board.wait_until(second.opened, within=seconds(1))
+    [old, new] = console.lines(r"^http_server: ws open on socket (\d+)$")
+    assert old[1] == new[1], "the new session took the socket's number"
+    skipped = console.line(r"^http_server: ws later to socket \d+ -> another session, not sent$")
+    board.wait_until(skipped, within=seconds(3))
+    assert second.messages == []

@@ -682,7 +682,10 @@ and the ELF is `IMAGE.elf`, `sd_card.elf` for `sdspi` and `bt_spp_initiator_demo
 `bt_spp_initiator` and `bt_spp_initiator_psram`: the files take the project's name, and those two examples' projects are called
 `sd_card` and `bt_spp_initiator_demo`. Two more files say how the build was made:
 `esp32tl-build.json` (the ESP-IDF version, the container, and the project it was built from) and
-`esp32tl-built`, present only when the build finished. `firmware/**/build/` is ignored by git.
+`esp32tl-built`, present only when the build finished. `firmware/**/build/` is ignored by git. A
+build directory is reused for the next build made the same way, its `sdkconfig` too, unless a
+`sdkconfig.defaults` the build reads is newer than it: then the script prints `<file> is newer than
+<build>/sdkconfig, writing it anew`, and ESP-IDF writes it again from the defaults.
 
 ## What it needs: Docker
 
@@ -988,7 +991,7 @@ one frame each, and prints each, `http_server: ws <- text "<text>"` or `http_ser
 |---|---|
 | a binary message | the same message back |
 | the text `twice` | `twice`, twice: a duplicate reply |
-| the text `later` | `later`, 2 s later, from a timer; it prints `http_server: ws later to socket <fd> -> ESP_OK`, or `-> ESP_ERR_INVALID_ARG` when the client has reset the connection meanwhile and the server has closed the socket |
+| the text `later` | `later`, 2 s later, from a timer; it prints `http_server: ws later to socket <fd> -> ESP_OK`, `-> ESP_ERR_INVALID_ARG` when the client has reset the connection meanwhile and the server has closed the socket, or `-> another session, not sent` when a new connection has taken the socket's number since |
 | the text `bye` | a close frame with code 1000 and reason `bye`; the client's close frame in answer gets `esp_http_server`'s empty one, and the server closes the connection |
 | any other text | the same text back |
 | a message over 2048 bytes | it prints `http_server: ws message of <n> bytes, over 2048`, and the server closes the connection |
@@ -997,7 +1000,7 @@ A message in fragments is not handled: `ws` would answer each fragment as a whol
 continuation as binary; `network.websocket` sends none. `esp_http_server` answers a ping itself with
 a pong carrying its payload, and a close frame with an empty close frame, after which it closes the
 connection. Only one `later` is pending at a time: a second restarts the timer and the first answer
-is not sent.
+is not sent. A command is the whole text: `bye` followed by a NUL and more is echoed.
 
 `tests/test_http_server.py` runs it with the `wifi` fixture and is its client
 ([network](network-user.md#open-a-tcp-connection-to-the-device)): a `GET` closed on request, two
@@ -1005,8 +1008,9 @@ is not sent.
 connecting again after a reset and a power cycle, with `network.http_client` a `GET`, a `POST`, a
 `PUT` and a `DELETE` with and without `Authorization`, and `POST /refuse` with a long body, a short
 one and none; with `network.websocket`, an echo, a binary echo, `twice`, `later` past a 1 s deadline
-and within 2 s more, a ping and its pong with `next_pong`, a close from the test and `bye`, and a
-reset with `later` pending.
+and within 2 s more, a ping and its pong with `next_pong`, a close from the test and `bye`, a reset
+with `later` pending, and a reset with `later` pending followed by a new connection on the same
+socket number, which the answer does not reach.
 `tests/test_firmware_images.py::test_http_server_is_a_wifi_station_with_esp_http_server` checks the
 build's flash layout.
 

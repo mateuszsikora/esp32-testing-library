@@ -2324,19 +2324,22 @@ def test_the_device_answers_late(board, wifi, console):
     assert board.wait_until(ws.closed, within=seconds(1)).code is None
 ```
 
-`network.websocket(path, *, port=80, headers=None, subprotocols=())` returns a
-`WebSocketConnection`. The path and the headers are checked as `http_client`'s are, before the
-connection opens: a path is ASCII, starts with `/` and has no whitespace or fragment, else
-`ValueError: network.websocket('ws'): the path is ASCII starting with /, with no whitespace or
+`network.websocket(path, *, port=80, address=None, headers=None, subprotocols=())` returns a
+`WebSocketConnection`; `address` is the device's, as for `network.connect`, for a device with a
+static address behind the access point. The path and the headers are checked as `http_client`'s are,
+before the connection opens: a path is ASCII, starts with `/` and has no whitespace or fragment,
+else `ValueError: network.websocket('ws'): the path is ASCII starting with /, with no whitespace or
 fragment; wss:// is unsupported`. The request is `GET <path> HTTP/1.1` with `Host: <device
 address>:<port>` unless `headers` has one, `headers` as given, `Upgrade: websocket`, `Connection:
 Upgrade`, `Sec-WebSocket-Key`, `Sec-WebSocket-Version: 13`, and `Sec-WebSocket-Protocol` listing
 `subprotocols` in order when there are any. The client writes those itself: a header of `headers`
 named `Connection`, `Upgrade`, `Sec-WebSocket-Key`, `Sec-WebSocket-Version`,
 `Sec-WebSocket-Protocol`, `Sec-WebSocket-Extensions`, `Content-Length` or `Transfer-Encoding`, in
-any case, raises `ValueError: network.websocket('/ws'): the client writes Upgrade itself`. A
-subprotocol is an RFC 9110 token, named once; `subprotocols="chat"` raises `TypeError` (a sequence
-of names, as `("chat",)`). It raises `NotReachable` as `network.connect` does.
+any case, raises `ValueError: network.websocket('/ws'): the client writes Upgrade itself`, and a
+name given twice in different cases, as `Host` and `host`, `ValueError: network.websocket('/ws'):
+headers name host more than once`. A subprotocol is an RFC 9110 token, named once;
+`subprotocols="chat"` raises `TypeError` (a sequence of names, as `("chat",)`). It raises
+`NotReachable` as `network.connect` does.
 
 | `WebSocketConnection` API | Meaning |
 |---|---|

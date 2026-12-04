@@ -737,12 +737,12 @@ class Network:
         opened that is still connecting is only deleted (3.10.5: in SYN-SENT, no RST); once it is
         established, its RST goes as a service's and it ends as `"aborted"`."""
         device, dport, ours, oport = flow.key
-        if flow.client is not None and not flow.established:
-            self._drop(flow, "aborted")
-            return
         unsent = len(flow.pending) + len(flow.unacked)
         flow.pending.clear()
         flow.unacked.clear()
+        if flow.client is not None and not flow.established:
+            self._drop(flow, "aborted")  # what was written waits for no handshake: nothing went
+            return
         if flow.orphaned:
             self._drop(flow, "abandoned")
             return

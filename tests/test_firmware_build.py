@@ -10,6 +10,7 @@ import json
 import os
 import shutil
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -646,3 +647,32 @@ def test_bt_spp_ota_is_built_before_bt_spp_ota_v2_whatever_the_order_named(
         if before == "-B"
     ]
     assert builds == ["bt_spp_ota", "bt_spp_ota_v2", "hello_world"]
+
+
+def test_a_defaults_file_newer_than_the_kept_sdkconfig_has_it_written_anew(
+    tmp_path: Path, local_idf: dict[str, str]
+) -> None:
+    # http_server's own sdkconfig.defaults is the one ESP-IDF reads: none are named.
+    assert run_build(local_idf, "http_server").returncode == 0
+    sdkconfig = tmp_path / "out" / "http_server" / "build" / "sdkconfig"
+    sdkconfig.write_text("# CONFIG_HTTPD_WS_SUPPORT is not set\n")
+    os.utime(sdkconfig, (0, 0))
+    result = run_build(local_idf, "http_server")
+    assert result.returncode == 0, result.stderr
+    assert "http_server/sdkconfig.defaults is newer than" in result.stdout
+    assert "/http_server/build/sdkconfig, writing it anew" in result.stdout
+    assert not sdkconfig.exists()
+
+
+def test_a_sdkconfig_newer_than_its_defaults_is_kept(
+    tmp_path: Path, local_idf: dict[str, str]
+) -> None:
+    assert run_build(local_idf, "http_server").returncode == 0
+    sdkconfig = tmp_path / "out" / "http_server" / "build" / "sdkconfig"
+    sdkconfig.write_text("CONFIG_HTTPD_WS_SUPPORT=y\n")
+    future = time.time() + 3600
+    os.utime(sdkconfig, (future, future))
+    result = run_build(local_idf, "http_server")
+    assert result.returncode == 0, result.stderr
+    assert "writing it anew" not in result.stdout
+    assert sdkconfig.exists()

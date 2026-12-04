@@ -932,8 +932,9 @@ nothing sends a RST again; an orphaned flow is dropped as `"abandoned"`, with no
 calls it with `reset=True` (`WebSocketConnection.reset()` is its one caller): on an established
 flow the same RST goes, from `snd_nxt` acknowledging `rcv_nxt`, the `dropped <n> bytes` line naming
 the test's end first, and the flow ends as `"aborted"`, `TcpConnection.state` too, its `_HOW`
-`reset by the test`; a client flow still connecting is dropped as `"aborted"` with no segment, as
-ABORT in SYN-SENT only deletes the connection, logged from `ABORTED_BY_TEST`: `abandoned by the
+`reset by the test`; a client flow still connecting has what was written for after the handshake
+cleared too, and is dropped as `"aborted"` with no segment, as ABORT in SYN-SENT only deletes the
+connection, logged from `ABORTED_BY_TEST`: `abandoned by the
 test before it was established`.
 
 `Internet.device_reset(t, why)`, with `_at` set to `t`, calls `Network.forget_device(why)`, which
@@ -1507,35 +1508,38 @@ client, #381, takes it too), and the test's client. The codec:
   on which connection of the run it is and how many frames it sent before
   ([decision](../decisions/harness.md#the-tests-websocket-client-masks-with-keys-that-repeat-from-run-to-run)).
 
-`Internet.websocket(path, *, port=80, headers=None, subprotocols=())` calls `open_websocket`, which
-checks the path as `HttpClient._request` does, the subprotocols against `http_client._TOKEN`, and
-the headers against the same token pattern and `_CONTROLLED`, the fields the client writes itself,
-before `Internet._open(port, None, "websocket", call)` opens the connection, so a refusal opens
-none. `call`, `network.websocket('/ws')` (with `, port=…` when it is not 80), names the call in the
-checks' errors and in `NotReachable` alike. It writes the upgrade request in one `write`.
+`Internet.websocket(path, *, port=80, address=None, headers=None, subprotocols=())` calls
+`open_websocket`, which checks the path as `HttpClient._request` does, the subprotocols against
+`http_client._TOKEN`, and the headers against the same token pattern, against `_CONTROLLED`, the
+fields the client writes itself, and for a name given twice in different cases (`headers name host
+more than once`), before `Internet._open(port, address, "websocket", call)` opens the connection, so
+a refusal opens none; `_open` checks `address` as `connect` does. `call`, `network.websocket('/ws')`
+(with `, port=…` when it is not 80 and `, address=…` when given), names the call in the checks'
+errors and in `NotReachable` alike. It writes the upgrade request in one `write`.
 
 `WebSocketConnection` registers `_update` among the `TcpConnection`'s observers, as `HttpExchange`
 does, so everything happens on the connection's notifications, during the board's turns, whether or
 not the test polls. Before the `101`, `_update` searches `received` for the head's blank line from
-where its last search ended (less 3 bytes), up to `MAX_HEAD` (64 KiB). The status line is matched by
-`_STATUS` and the header fields parsed by `http_client._fields`. A status other than 101 fails the
-connection with `ConnectionEnded`; a `101` without `Upgrade: websocket`, `Connection` with
-`Upgrade`, the right `Sec-WebSocket-Accept`, with `Sec-WebSocket-Extensions` or a subprotocol not
-offered fails it with `ValueError`. An end of the TCP connection before the `101` fails it with
-`ConnectionEnded`. Once open, `_fed` is the offset after the head, and each notification feeds the
-bytes from `_fed` to the end of `received` to the decoder, then each frame to the reader, and stops
-reading at the device's close frame. Only then does it raise the decoder's `failed`, the error
-behind the frames it returned, unless a close frame came first. `_on` stamps each event with the
-connection's `_now()`, the segment's time: a message is appended to `_messages`, a pong to `_pongs`,
-a ping answered with a pong, and a close frame recorded and answered with a close frame carrying its
-code unless the test's close went first. A failure (`_fail`) keeps the error, logs `websocket:
-<identity> failed: <error>`, sends a close frame with the `ProtocolError`'s code when the connection
-can still carry one and none went yet, and closes the test's end of the TCP connection. Every frame
-the test sends goes through `_frame`, which masks it with `KeySequence.next()`, writes it and logs
-it. `_over()` says why the device can send nothing more: its close frame, else `_over_tcp()`, the
-TCP connection's end or the device's FIN. The first time a notification finds `_over()` without a
-close frame, the end is logged once, `websocket: <identity> ended with no close frame: <why>`,
-unless the test's `reset()` ended it, which logged its own event.
+where its last search ended (less 3 bytes), up to `MAX_HEAD` (64 KiB), which a whole head, found
+with its blank line in one segment, is held to as well, the frames behind it not counted. The status
+line is matched by `_STATUS` and the header fields parsed by `http_client._fields`. A status other
+than 101 fails the connection with `ConnectionEnded`; a `101` without `Upgrade: websocket`,
+`Connection` with `Upgrade`, the right `Sec-WebSocket-Accept`, with `Sec-WebSocket-Extensions` or a
+subprotocol not offered fails it with `ValueError`. An end of the TCP connection before the `101`
+fails it with `ConnectionEnded`. Once open, `_fed` is the offset after the head, and each
+notification feeds the bytes from `_fed` to the end of `received` to the decoder, then each frame to
+the reader, and stops reading at the device's close frame. Only then does it raise the decoder's
+`failed`, the error behind the frames it returned, unless a close frame came first. `_on` stamps
+each event with the connection's `_now()`, the segment's time: a message is appended to `_messages`,
+a pong to `_pongs`, a ping answered with a pong, and a close frame recorded and answered with a
+close frame carrying its code unless the test's close went first. A failure (`_fail`) keeps the
+error, logs `websocket: <identity> failed: <error>`, sends a close frame with the `ProtocolError`'s
+code when the connection can still carry one and none went yet, and closes the test's end of the TCP
+connection. Every frame the test sends goes through `_frame`, which masks it with
+`KeySequence.next()`, writes it and logs it. `_over()` says why the device can send nothing more:
+its close frame, else `_over_tcp()`, the TCP connection's end or the device's FIN. The first time a
+notification finds `_over()` without a close frame, the end is logged once, `websocket: <identity>
+ended with no close frame: <why>`, unless the test's `reset()` ended it, which logged its own event.
 
 The conditions are built at each read, as `TcpConnection`'s: `opened` and `closed` are properties,
 `next_message(*, text=None)` a method whose `find` is a `FirstFrom` over `messages` from its
@@ -1557,10 +1561,11 @@ before its payload, the close codes read, the keys from the identity, the upgrad
 byte, the `101` split at every byte with a frame behind it, each wrong answer to the upgrade, the
 refusals before connecting, the client's messages, masks, pings, pongs, both closes, an end with no
 close frame, a protocol error, the frames before a bad frame in one segment, what follows the
-device's close frame in one, and `next_pong` against handmade bytes; and against handmade TCP
-segments behind PPP and Ethernet, the test's RST, a reset while connecting, the device's close and
-FIN, and two runs of one exchange that put the same bytes on the wire. `tests/test_http_server.py`
-runs it against `firmware/http_server`'s `/ws` ([validation
+device's close frame in one, `next_pong`, a `101` head over 64 KiB that arrives whole, a header
+named twice in different cases, and `address=` in the call's name, against handmade bytes; and
+against handmade TCP segments behind PPP and Ethernet, the test's RST, a reset while connecting, the
+device's close and FIN, and two runs of one exchange that put the same bytes on the wire.
+`tests/test_http_server.py` runs it against `firmware/http_server`'s `/ws` ([validation
 firmware](validation-firmware-technical.md#http_server)): an echo, a binary echo, a reply twice, a
 late reply past a short deadline, a ping, a close from either side, and a reset with a reply
 pending, which the device's console shows failing with `ESP_ERR_INVALID_ARG`.

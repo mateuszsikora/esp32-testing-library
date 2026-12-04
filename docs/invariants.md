@@ -3122,8 +3122,10 @@ clones, and rejection of serial distributed execution before accessing hardware.
   continuation with nothing to continue, a message inside a fragmented one, a frame or a message
   over 1 MiB, invalid UTF-8 in a text message or a close reason, a 1-byte close payload, a close
   code not sent on the wire) raises `ValueError` with its reason and the close code it calls for,
-  1002, 1007 or 1009, checked on a frame's header before its payload; the frames whole before it in
-  the same bytes are returned first. Two runs of the same exchange put the same bytes on the wire.
+  1002, 1007 or 1009; the errors a frame's header shows (the wrong masking, a control frame over 125
+  bytes, a frame over 1 MiB) are raised on the header, before its payload arrives, and the frames
+  whole before an error in the same bytes are returned first. Two runs of the same exchange put the
+  same bytes on the wire.
   `tests/test_net_websocket.py::test_frames_encode_as_rfc_6455_s_examples`,
   `tests/test_net_websocket.py::test_rfc_6455_s_examples_decode`,
   `tests/test_net_websocket.py::test_the_codec_reads_a_stream_split_at_every_byte_boundary`,
@@ -3144,7 +3146,8 @@ clones, and rejection of serial distributed execution before accessing hardware.
   the TCP connection without a close frame raise `ConnectionEnded`; a wrong `101` and a protocol
   error raise `ValueError`, the latter after a close frame with its code and the test's FIN. On
   `firmware/http_server`, a reply sent twice is two messages, a reply 2 s late misses a 1 s deadline
-  and meets the next, and the test's reset with a reply pending makes the device's send fail.
+  and meets the next, the test's reset with a reply pending makes the device's send fail, and the
+  reply never reaches a new session on the same socket number.
   `tests/test_net_websocket.py::test_the_upgrade_request_and_the_101`,
   `tests/test_net_websocket.py::test_an_answer_that_is_not_a_101_fails_the_upgrade`,
   `tests/test_net_websocket.py::test_a_wrong_101_is_a_value_error`,
@@ -3160,4 +3163,5 @@ clones, and rejection of serial distributed execution before accessing hardware.
   `tests/test_net_websocket.py::test_a_reset_by_the_test_sends_a_rst_and_ends_the_connection`,
   `tests/test_http_server.py::test_a_websocket_echoes_and_a_reply_can_come_twice`,
   `tests/test_http_server.py::test_a_late_reply_misses_a_short_deadline_and_meets_a_longer_one`,
-  `tests/test_http_server.py::test_a_reset_with_a_reply_pending_makes_the_devices_send_fail`
+  `tests/test_http_server.py::test_a_reset_with_a_reply_pending_makes_the_devices_send_fail`,
+  `tests/test_http_server.py::test_a_late_reply_never_reaches_a_session_that_took_the_socket_since`
