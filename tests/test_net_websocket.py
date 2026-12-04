@@ -906,6 +906,38 @@ def test_the_subprotocol_goes_only_when_the_device_offered_it(
             "Host '' is not a host and an optional port",
         ),
         (
+            UPGRADE.replace(b"Host: 10.64.0.1", b"Host: bad%zz"),
+            "Host 'bad%zz' is not a host and an optional port",
+        ),
+        (
+            UPGRADE.replace(b"Host: 10.64.0.1", b"Host: bad%4"),
+            "Host 'bad%4' is not a host and an optional port",
+        ),
+        (
+            UPGRADE.replace(b"Host: 10.64.0.1", b"Host: [:::]"),
+            "Host '[:::]' is not a host and an optional port",
+        ),
+        (
+            UPGRADE.replace(b"Host: 10.64.0.1", b"Host: [fe80::1%eth0]"),
+            "Host '[fe80::1%eth0]' is not a host and an optional port",
+        ),
+        (
+            UPGRADE.replace(b"Host: 10.64.0.1", b"Host: [v1.]"),
+            "Host '[v1.]' is not a host and an optional port",
+        ),
+        (
+            UPGRADE.replace(b"Host: 10.64.0.1", b"Host: [1.2.3.4]"),
+            "Host '[1.2.3.4]' is not a host and an optional port",
+        ),
+        (
+            UPGRADE.replace(b"Host: 10.64.0.1", b"Host: a/b"),
+            "Host 'a/b' is not a host and an optional port",
+        ),
+        (
+            UPGRADE.replace(b"Host: 10.64.0.1", b"Host: host:8o"),
+            "Host 'host:8o' is not a host and an optional port",
+        ),
+        (
             UPGRADE + b"Sec-WebSocket-Protocol: chat, chat\r\n",
             "Sec-WebSocket-Protocol names chat more than once",
         ),
@@ -1036,7 +1068,18 @@ def test_the_device_s_messages_are_recorded_and_the_server_s_frames_are_unmasked
     ]
 
 
-@pytest.mark.parametrize("host", ["10.64.0.1:80", "hub.local", "[fe80::1]:8080", "example.com:"])
+@pytest.mark.parametrize(
+    "host",
+    [
+        "10.64.0.1:80",
+        "hub.local",
+        "example.com:",
+        "caf%C3%A9.example",
+        "[fe80::1]:8080",
+        "[::ffff:10.64.0.1]",
+        "[v7.fe80::a+en1]",
+    ],
+)
 def test_a_host_with_or_without_a_port_is_accepted(server: Server, host: str) -> None:
     endpoint = server.network.http.websocket("/ws")
     client = server.client()

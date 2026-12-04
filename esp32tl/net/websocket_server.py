@@ -10,6 +10,7 @@ routed, at its time on the board's clock.
 
 import base64
 import binascii
+import ipaddress
 import re
 from collections.abc import Callable, Sequence
 
@@ -26,9 +27,31 @@ from esp32tl.net.websocket import (
     accept_value,
 )
 
-# A Host field's value (RFC 9112 3.2, RFC 3986 3.2.2): an IP literal in brackets or a reg-name,
-# which covers an IPv4 address too, then an optional port; never empty for an origin-form target.
-_HOST = re.compile(r"(?:\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9\-._~!$&'()*+,;=%]+)(?::[0-9]*)?")
+# A Host field's value (RFC 9112 3.2): RFC 3986's `host [ ":" port ]` (3.2.2, 3.2.3), an IP literal
+# in brackets or a reg-name, which covers an IPv4 address too; never empty for an origin-form
+# target. A reg-name is unreserved and sub-delims characters and well-formed percent escapes; an IP
+# literal is an IPv6 address, checked by `ipaddress`, or an IPvFuture.
+_REG_NAME = r"(?:[A-Za-z0-9\-._~!$&'()*+,;=]|%[0-9A-Fa-f]{2})+"
+_HOST = re.compile(rf"(?:\[(?P<literal>[^\]]*)\]|{_REG_NAME})(?::[0-9]*)?")
+_IPVFUTURE = re.compile(r"v[0-9A-Fa-f]+\.[A-Za-z0-9\-._~!$&'()*+,;=:]+")
+
+
+def _is_host(value: str) -> bool:
+    """Whether `value` is RFC 3986's `host [ ":" port ]`, as a Host field holds it."""
+    matched = _HOST.fullmatch(value)
+    if matched is None:
+        return False
+    literal = matched["literal"]
+    if literal is None or _IPVFUTURE.fullmatch(literal):
+        return True
+    # RFC 3986 has no zone identifier, which `ipaddress` would take after a `%`.
+    if "%" in literal:
+        return False
+    try:
+        ipaddress.IPv6Address(literal)
+    except ValueError:
+        return False
+    return True
 
 
 def _fields(request: HttpRequest, name: str) -> list[str]:
@@ -73,7 +96,7 @@ def _invalid(request: HttpRequest) -> str | None:
     if len(hosts) != 1:
         # RFC 9112 3.2: a request with no Host, more than one, or an invalid one gets 400.
         return "no Host" if not hosts else f"{len(hosts)} Host fields, not one"
-    if not _HOST.fullmatch(hosts[0]):
+    if not _is_host(hosts[0]):
         return f"Host {hosts[0]!r} is not a host and an optional port"
     if "websocket" not in {token.lower() for token in _tokens(request, "upgrade")}:
         return "no Upgrade: websocket"
