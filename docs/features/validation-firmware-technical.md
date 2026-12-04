@@ -567,7 +567,7 @@ whose LCD_CAM esp32sim hands the board the frames of. Its panel is set by the op
 | `CONFIG_RGB_PANEL_PCLK_HZ` | 2000000 | `pclk_hz` |
 | `CONFIG_RGB_PANEL_VSYNC_PULSE` | 2 | `vsync_pulse_width`, in lines |
 | `CONFIG_RGB_PANEL_VSYNC_PORCH` | 4 | `vsync_back_porch` and `vsync_front_porch`, each |
-| `CONFIG_RGB_PANEL_BOUNCE_LINES` | 0 | `bounce_buffer_size_px`, this many lines of `WIDTH` pixels; 0 for none. The height must be a multiple of it, or the build stops at an `#error` |
+| `CONFIG_RGB_PANEL_BOUNCE_LINES` | 0 | `bounce_buffer_size_px`, this many lines of `WIDTH` pixels; 0 for none. The height must be an even multiple of it, or the build stops at an `#error`: ESP-IDF v5.3.6's driver refuses a frame buffer of an odd number of bounce buffers (`fb size must be even multiple of bounce buffer size`, `ESP_ERR_INVALID_ARG`), v5.5.5's only one that is not a whole number of them |
 
 `CHIP_IMAGES` holds `rgb_panel` after the `i2c_devices` entries, then two images of the same
 project, each with its own `sdkconfig.defaults` as its only defaults file:
@@ -616,11 +616,11 @@ so the next `fill` writes a buffer no DMA reads.
 
 `vsync N` takes the semaphore without waiting, so a VSYNC given before the command does not count,
 waits for the next VSYNC and reads the count and the time the interrupt kept, then waits until the
-count has gone N past it. The mean is the difference of the two times over the difference of the two
-counts, rounded to the microsecond, so a VSYNC the task sleeps through is still counted; each wait
-has the same limit as `fill`'s. The expected period is `LINE_CLOCKS * FRAME_LINES * 1000000 /
-PCLK_HZ`, rounded, the clocks being those the LCD_CAM counts: the HSYNC pulse, the porches and the
-active pixels of a line, the VSYNC pulse, the porches and the active lines of a frame.
+count has gone at least N past it. The mean is the difference of the two times over the difference
+of the two counts, rounded to the microsecond, so a VSYNC the task sleeps through is still counted;
+each wait has the same limit as `fill`'s. The expected period is `LINE_CLOCKS * FRAME_LINES *
+1000000 / PCLK_HZ`, rounded, the clocks being those the LCD_CAM counts: the HSYNC pulse, the porches
+and the active pixels of a line, the VSYNC pulse, the porches and the active lines of a frame.
 
 ### Frame timing
 

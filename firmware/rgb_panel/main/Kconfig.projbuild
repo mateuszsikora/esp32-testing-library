@@ -34,6 +34,6 @@ config RGB_PANEL_BOUNCE_LINES
     default 0
     help
         Each of the driver's two bounce buffers in internal RAM holds this many lines; the
-        frame's height must be a multiple of it.
+        frame's height must be an even multiple of it, as ESP-IDF v5.3.6's driver wants.
 
 endmenu

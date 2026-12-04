@@ -430,7 +430,9 @@ four hex digits`.
 
 `vsync N`, N from 1 to 1000, times N frames by the firmware's own clock: from the next VSYNC to the
 Nth after it, each taken with `esp_timer_get_time` in the driver's `on_vsync` callback, and prints
-the mean period, rounded to the microsecond, beside the one the panel's timings give:
+how many frames it timed, the mean period, rounded to the microsecond, and the one the panel's
+timings give. A task that wakes late can find more than N VSYNCs gone; it times all of them, so the
+count can exceed N and the mean holds:
 
 ```text
 rgb_panel: vsync 20 frames, 11714 us a frame, expected 11700 us

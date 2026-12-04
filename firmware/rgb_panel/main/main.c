@@ -61,8 +61,9 @@
 #define EXPECTED_US \
     ((uint32_t)(((uint64_t)LINE_CLOCKS * FRAME_LINES * 1000000 + PCLK_HZ / 2) / PCLK_HZ))
 
-#if BOUNCE_LINES > 0 && HEIGHT % BOUNCE_LINES != 0
-#error "CONFIG_RGB_PANEL_HEIGHT must be a multiple of CONFIG_RGB_PANEL_BOUNCE_LINES"
+// ESP-IDF v5.3.6 wants the frame buffer to be an even number of bounce buffers, v5.5.5 any number.
+#if BOUNCE_LINES > 0 && HEIGHT % (2 * BOUNCE_LINES) != 0
+#error "CONFIG_RGB_PANEL_HEIGHT must be an even multiple of CONFIG_RGB_PANEL_BOUNCE_LINES"
 #endif
 
 static esp_lcd_panel_handle_t panel;
