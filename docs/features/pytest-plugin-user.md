@@ -1539,8 +1539,9 @@ from esp32tl import Board, I2cDevice
 from esp32tl.units import ms, seconds
 
 STATUS = 0x814E  # bit 7: a report is ready; bits 0-3: how many points, 0 to 5
-POINT = 0x814F   # the byte after STATUS, so one set writes both: 8 bytes a point, as
-                 # track id, x, y, size (little-endian), reserved
+# The points from the byte after STATUS on, so that one set writes both; 8 bytes a point:
+# track id, x, y, size (little-endian), reserved.
+POINT = 0x814F
 
 
 def report(board: Board, touch: I2cDevice, status: int, points: bytes = b"") -> None:
