@@ -1552,7 +1552,7 @@ def report(board: Board, touch: I2cDevice, status: int, points: bytes = b"") -> 
         cleared = touch.next_write(register=STATUS)  # armed before the set
         touch.set(STATUS, bytes([status]) + points)  # the status and its points in one set
         board.wait_until(cleared, within=seconds(1))
-        if any(r.register == STATUS and r.data[0] & 0x80 for r in touch.reads[start:]):
+        if any(r.register == STATUS and r.data[0] == status for r in touch.reads[start:]):
             return
         board.wait(ms(1))
     raise AssertionError(f"{touch.name}: the driver cleared the report 5 times unread")
@@ -1583,10 +1583,14 @@ def test_a_tap_on_the_button_opens_the_menu(board: Board):
   call, so a write the driver made before the report was in cannot satisfy it. The driver's clear
   after it is a sign that the driver has looked, not that it took the report: this driver writes
   `0x00` to `0x814E` at every poll, ready or not. So `report` also checks the driver's reads since
-  the `set` for a status with bit 7 set; the read comes before its clear, so by the time the clear
-  is in `writes` the read is in `reads`. The status and the point after it go in one `set`, which
-  the device takes whole between two transfers of the firmware's, so the driver never reads a ready
-  status without its point.
+  the `set` for the status it set, `0x81` for the press and `0x80` for the release, not for bit 7
+  alone, so that a ready status left from another report cannot stand for this one; the read comes
+  before its clear, so by the time the clear is in `writes` the read is in `reads`. A read of the
+  same byte from a report put in earlier and not yet read would satisfy it too: each `report`
+  returns only once the driver has read its report and cleared it, so there is none, but a test that
+  also sets the status itself keeps to that. The status and the point after it go in one `set`,
+  which the device takes whole between two transfers of the firmware's, so the driver never reads a
+  ready status without its point.
 - **A `set` that lands between the driver's read of the status and its clear is wiped by the
   clear**, as a report the part raised there would be. In the image below the driver's read of the
   status and its clear are 122 µs apart, once a poll, and a wait ends on the link's turns, so a

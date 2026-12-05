@@ -6166,7 +6166,8 @@ The issue's map held, with three corrections: the driver reads no resolution at 
 configuration version at `0x8047`; it writes the clear at every poll, ready or not, so
 `next_write(register=0x814E)`, which the issue suggested as the sign that the report was read, is
 satisfied by a poll that did not read it: the example arms it before the `set` and then also checks
-the driver's reads for a status with bit 7 set; and bit 4 of the status means touch keys to a
+the driver's reads for the status byte it set (`0x81`, `0x80`), not bit 7 alone, so that a ready
+status left from another report cannot stand for it; and bit 4 of the status means touch keys to a
 driver built with buttons. A `set` that lands between the driver's read of the status and its clear
 (122 µs apart in the check's image) is wiped by the clear; a sweep of 800 reports at shifted
 instants lost 2, at the same point of the poll each time, so the example's `report` lets the board
