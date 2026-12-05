@@ -338,3 +338,15 @@ def test_every_condition_has_the_shape_of_its_kind() -> None:
 def test_received_packet_kind_is_a_public_type() -> None:
     assert typing.get_type_hints(esp32tl.ReceivedPacket)["kind"] is esp32tl.PacketKind
     assert {"ReceivedPacket", "PacketKind"} <= set(esp32tl.__all__)
+
+
+def test_unexpected_reset_is_a_public_assertion_error() -> None:
+    """`board.watch_resets()`'s error is exported, an `AssertionError` as `NeverHappened` is, and
+    what it carries is public: the `Boot` and the `ConsoleLine`s (issue #392)."""
+    assert "UnexpectedReset" in esp32tl.__all__
+    assert issubclass(esp32tl.UnexpectedReset, AssertionError)
+    hints = dict(assigned_attributes(esp32tl.UnexpectedReset))
+    assert set(hints) == {"boot", "console", "waiting"}
+    assert {esp32tl.Boot, esp32tl.ConsoleLine} <= {
+        cls for annotation in hints.values() for cls in esp32tl_classes(annotation)
+    }

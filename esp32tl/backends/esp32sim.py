@@ -68,7 +68,7 @@ import socket
 import tempfile
 import threading
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from datetime import UTC, datetime, timedelta
 from multiprocessing import get_context
 from multiprocessing.context import SpawnProcess
@@ -90,13 +90,17 @@ from esp32tl.flash import FlashSnapshot, Namespaces, Partition
 from esp32tl.interfaces import BoardOff, NeverHappened, RunEnded, SourceError
 from esp32tl.interfaces.bluetooth import TAP_SOURCE, Bluetooth
 from esp32tl.interfaces.board import (
+    CONSOLE_BEFORE_RESET,
     DEEPSLEEP_RESET,
     POWERON_RESET,
     Board,
     Boot,
     ResetKind,
     Sleep,
+    UnexpectedReset,
     UptimeZero,
+    allowed_resets,
+    allows,
     idf_reset_reason,
     warm_reset,
 )
@@ -703,6 +707,14 @@ class Esp32Sim(Board):
         # `board.power_on()` after `power_off()`, and the call: the panel takes no frame of the old
         # boot from then on, though the link brings the `reset` only at the run's next turn.
         self._asked_reset: tuple[int, str] | None = None
+        # The times of the resets the test asked for whose `reset` the link has not yet brought:
+        # each `board.reset()`, and each `board.power_on()` after `power_off()`, which the runner
+        # resets the chip at, at the input's time (protocol 5.5).
+        self._asked_resets: list[int] = []
+        # What `board.watch_resets()` allows, by name, while the test watches; `None` while not.
+        self._watching: tuple[str, ...] | None = None
+        # The index in `console_lines.lines` of the first line of each boot, by the link's order.
+        self._boot_lines: list[int] = [0]
         # Every route of the profile, listening and silent until the test gives it a source.
         # One mapping of the files they and the SD card read and write: no tap writes over another
         # route's file or the card's image.
@@ -1303,6 +1315,58 @@ class Esp32Sim(Board):
         # The chip's TCP and address go with it: the test's connections to it are lost.
         for _, network in self._networks():
             network.device_reset(message.t, "the device reset")
+        # The lines of the boot that ended, by index: the link brings the console in order, so
+        # they are all in, and no cursor of the test's moves.
+        lines = self.console_lines.lines
+        first, last = self._boot_lines[-1], len(lines)
+        self._boot_lines.append(last)
+        asked = self._asked_by_test(message.t)
+        allow = self._watching
+        if allow is None or asked or self._woke(boot) or allows(allow, boot):
+            return
+        console = lines[max(first, last - CONSOLE_BEFORE_RESET) : last]
+
+        def error(waiting: str | None) -> UnexpectedReset:
+            ends = "the test ends" if waiting is None else f"{waiting} ends"
+            self.log.test(
+                self._hold.now,
+                f"boot {boot.number}: not allowed by board.watch_resets(); {ends}",
+            )
+            return UnexpectedReset(boot, console, waiting)
+
+        self._hold.interrupt(error)
+
+    def _asked_by_test(self, t: int) -> bool:
+        """Whether the reset at `t` is one the test asked for, which it then is no more: the
+        runner resets the chip at the time of the test's input, so an asked reset of an earlier
+        time that brought none is dropped."""
+        while self._asked_resets and self._asked_resets[0] <= t:
+            if self._asked_resets.pop(0) == t:
+                return True
+        return False
+
+    def _woke(self, boot: Boot) -> bool:
+        """Whether `boot` is the wake from a deep sleep of the boot before it, in `sleeps`."""
+        wake = boot.cause == DEEPSLEEP_RESET or boot.idf_reason == "ESP_RST_DEEPSLEEP"
+        return wake and boot.number - 1 in self.link.sleeps
+
+    def watch_resets(self, *, allow: Iterable[str] = ()) -> None:
+        """From now on, a reset the firmware caused that `allow` does not name interrupts the
+        test's wait (`_reset`); called again, `allow` replaces the one before."""
+        names = allowed_resets(allow)
+        self._watching = names
+        call = f"board.watch_resets(allow={list(names)!r})" if names else "board.watch_resets()"
+        self.log.test(self._hold.now, call)
+
+    def stop_watching_resets(self) -> None:
+        """No reset interrupts the test's wait any more, nor one that has not yet."""
+        self._watching = None
+        self._hold.drop_interrupt()
+        self.log.test(self._hold.now, "board.stop_watching_resets()")
+
+    def _unexpected_reset_at_teardown(self) -> BaseException | None:
+        error = self._hold.interrupted()
+        return None if error is None else error(None)
 
     def power_on(self, utc: datetime | None = None) -> None:
         """The board's supply on. The first time, starts the runner, which boots the guest: the
@@ -1410,11 +1474,14 @@ class Esp32Sim(Board):
         # The Bluetooth controller resets with the chip, now: what it made for the old host must
         # not reach the new one, after the reboot that empties the runner's queue.
         self._bluetooth.chip_reset(now)
+        # Recorded before the input goes out, so that the link's thread knows the reset as the
+        # test's whenever it comes.
+        self._asked_reset = (now, step)
+        self._asked_resets.append(now)
         if warm is None:
             self.link.board_input(ChipReset(now))
         else:
             self.link.board_input(ChipReset(now, warm.cause, warm.hint))
-        self._asked_reset = (now, step)
         self.log.test(now, step)
 
     def _switch(self, on: bool) -> None:
@@ -1423,10 +1490,12 @@ class Esp32Sim(Board):
         step = "board.power_on()" if on else "board.power_off()"
         self._hold.check(step)
         now = self._hold.now
+        if on:
+            # Before the input goes out, as in `reset`.
+            self._asked_reset = (now, step)
+            self._asked_resets.append(now)
         self.link.board_input(Power(now, on))
         self._supply = on
-        if on:
-            self._asked_reset = (now, step)
         if not on:
             # Before the models lose their power, the modem's network with them: the device's
             # loss is the cause.
@@ -1489,7 +1558,8 @@ class Esp32Sim(Board):
         condition every 100 ms: the run goes to the end of `within` at once, and the link takes a
         turn at most `WAKE_LATENCY_NS` after each event, the reset among them, so a deep sleep
         costs no turns. Raises `NeverHappened` when `within` runs out, `RunEnded` when the run
-        ends first, and `AssertionError` for a boot through another reset."""
+        ends first, and `AssertionError` for a boot through another reset: `UnexpectedReset` while
+        `watch_resets()` watches and does not allow it."""
         refuse_wait("board.wait_for_wake")
         clock = self._on()
         if not self._supply:

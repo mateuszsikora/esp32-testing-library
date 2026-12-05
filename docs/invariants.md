@@ -2096,6 +2096,34 @@ that references to its number keep their meaning.
      `tests/test_boardlink.py::test_each_sleep_is_kept_under_the_boot_that_went_into_it`,
      `tests/test_boardlink.py::test_a_runner_that_breaks_the_protocol_is_stopped_at_its_next_turn`,
      `tests/test_condition.py::test_next_sleep_is_the_first_sleep_after_it_and_reads_only_the_new_ones`
+- **333.** While the test watches resets, a reset the firmware caused that `allow` does not name
+     ends the test's wait with `UnexpectedReset` at the first turn after it, before the wait asks
+     its condition again: a condition the reboot made true does not hide it. The error names the
+     boot, its `reason` and `idf_reason`, the wait, and at most 30 console lines, all of the boot
+     that reset, and comes before a handler's error of the same turn and before the run's end. One
+     that no wait raised fails the test at teardown, unless the test failed already.
+     `tests/test_watch_resets.py::test_a_reset_ends_the_wait_at_its_turn_before_the_condition_is_asked`,
+     `tests/test_watch_resets.py::test_the_reset_comes_before_a_handler_s_error_of_the_same_turn`,
+     `tests/test_watch_resets.py::test_a_run_that_ends_after_the_reset_gives_unexpected_reset`,
+     `tests/test_watch_resets.py::test_the_console_is_the_last_lines_of_the_boot_that_reset`,
+     `tests/test_watch_resets.py::test_a_reset_no_wait_raised_is_for_the_teardown`,
+     `tests/test_watch_resets.py::test_the_ini_option_watches_for_every_test_that_uses_board`,
+     `tests/test_reset_reasons.py::test_watching_fails_the_wait_at_the_firmware_s_restart`,
+     `tests/test_reset_reasons.py::test_watching_with_the_restart_allowed_fails_at_the_panic`
+- **334.** Watching resets consumes nothing: no console cursor moves, and a `board.next_boot()` or
+     `board.next_sleep()` made before the reset still returns what came after it.
+     `tests/test_watch_resets.py::test_a_console_wait_is_interrupted_and_its_cursor_does_not_move`,
+     `tests/test_reset_reasons.py::test_watching_fails_the_wait_at_the_firmware_s_restart`
+- **335.** A reset the test caused, `board.reset()` of every kind or the power-on after its
+     `board.power_on()`, and a wake from a deep sleep the runner reported for the boot before it,
+     are never unexpected; a `DEEPSLEEP_RESET` without such a sleep is. Without `watch_resets()`
+     and without `esp32tl_watch_resets`, no wait raises `UnexpectedReset`.
+     `tests/test_watch_resets.py::test_a_reset_the_test_asks_for_is_expected`,
+     `tests/test_watch_resets.py::test_a_power_cycle_is_expected`,
+     `tests/test_watch_resets.py::test_a_wake_after_a_recorded_deep_sleep_is_expected`,
+     `tests/test_watch_resets.py::test_a_wake_without_a_recorded_sleep_is_unexpected`,
+     `tests/test_watch_resets.py::test_without_watching_nothing_changes`,
+     `tests/test_reset_reasons.py::test_watching_with_every_reset_allowed_reaches_the_end_through_the_wake`
 
 ## Reading the flash
 

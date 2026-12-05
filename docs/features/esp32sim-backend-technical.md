@@ -94,7 +94,8 @@ without starting anything:
    `Bluetooth.chip_reset(t)`, then `Internet.device_reset(t, "the device reset")` on every
    simulated network the test gave (`_networks()`: the modem's, `wifi`'s), also in the link's
    thread: the connections the test opened to the device are lost, and the device has no address
-   until it takes one again ([network](network-technical.md#connections-the-test-opens)).
+   until it takes one again ([network](network-technical.md#connections-the-test-opens)). Last,
+   it judges the reset for `watch_resets()` ([unexpected resets](#unexpected-resets)).
 
 **`Esp32Sim.nvs(namespaces, partition="nvs", *, merge=False)`** raises `BoardOff` while the board
 is on, and `RunEnded` once the run has ended. It reads the build's partition table with
@@ -556,6 +557,57 @@ network's `network events:`. With a slot, the `sd_card: a card holding <path>` o
 `  fault <id>: <call> at <t>[, cleared at <t>]; <n> operation(s)`, then per operation
 `    <t>  <op> of block <n> failed, not written` or `<op> of blocks <first> to <last> delayed <delay>, written`.
 
+### Unexpected resets
+
+`watch_resets(*, allow=())` checks `allow` with `allowed_resets` (`esp32tl/interfaces/board.py`),
+which takes an iterable of `esp_reset_reason_t` names (`IDF_RESET_REASONS`) and ROM names (the
+values of `RESET_REASONS`), and raises `TypeError` for a string, bytes, a non-iterable or an item
+that is not a string, `ValueError` for a name of neither list; then it keeps the names, in their
+order, in `_watching`, and logs `board.watch_resets()` or `board.watch_resets(allow=[...])` with
+`RunLog.test` at the clock's time, 0 before power-on. `stop_watching_resets()` sets `_watching` to
+`None`, calls `HeldClock.drop_interrupt()` and logs `board.stop_watching_resets()`.
+
+Three lists, kept whether the test watches or not, let `_reset` judge each `reset` in the link's
+thread, after the link has appended it to `link.resets`:
+
+- `_asked_resets`, the board's times of the resets the test asked for whose `reset` has not come:
+  `reset()` and `_switch(True)` (the `power_on()` after `power_off()`) append the clock's `now`,
+  beside `_asked_reset`, before they send the input. The runner resets the chip at the time of the input (protocol 5.5), so
+  `_asked_by_test(t)` pops the times up to `t` and says whether one of them is `t`: a reset at that
+  time is the test's, used once; an asked time before `t` that brought no reset is dropped.
+- `link.sleeps`, by boot: `_woke(boot)` holds for a boot of cause `DEEPSLEEP_RESET`, or whose
+  `idf_reason` is `ESP_RST_DEEPSLEEP`, when the boot before it slept.
+- `_boot_lines`, the index in `console_lines.lines` of the first line of each boot, `[0]` at
+  construction: `_reset` appends the length of the list as it comes. The link delivers the console
+  and the resets in `t` order, in its own thread, so the lines between the last two indexes are
+  those of the boot that ended.
+
+A reset is unexpected when `_watching` is not `None`, it is not the test's, not a wake, and
+`allows(_watching, boot)` does not hold: neither `boot.reason` nor `boot.idf_reason` is in
+`allow`. `_reset` then hands `HeldClock.interrupt` a function of `waiting` that logs
+`boot N: not allowed by board.watch_resets(); {waiting} ends` (`the test ends` for `None`) at the
+clock's time and returns `UnexpectedReset(boot, console, waiting)`, `console` the last
+`CONSOLE_BEFORE_RESET` (30) lines of the boot that ended, a slice of the list taken in the link's
+thread. It reads `link.resets`, `link.sleeps` and `console_lines.lines` by index only: no
+`Console` cursor and no `FirstFrom` boundary moves. `_unexpected_reset_at_teardown()` takes the
+interruption with `HeldClock.interrupted()` and calls it with `None`, for the `board` fixture's
+teardown ([pytest plugin](pytest-plugin-technical.md#data-flow)). It is a safety net: the link
+takes in a `reset` in its thread before the turn after it, and runs nothing between two waits, so
+the wait under way takes every interruption, and only a `reset` taken in after `_advance` left on
+the run's end could reach the teardown. A line the boot had not ended at the reset is in
+`ConsoleLines`' partial line, not in the list: it goes with the next boot's first line, the ROM's
+banner, and is not in the error's `console`.
+
+`HeldClock` keeps the first interruption in `_interrupt` until a wait takes it: `_advance`, under
+which every wait goes, raises `interrupt(waiting)` once the next turn has come, before a `fail`'s
+error and before it looks at the run's end, so a wait whose condition the reboot made true raises
+it all the same, and a run that ended after the reset gives `UnexpectedReset`, not `RunEnded`.
+`waiting` is `board.wait({duration})` for `wait`, and `the wait up to {within} for
+{description}` for `wait_until`, `wait_for_event` and with them every wait on a condition. The
+function runs in the test's thread, holding the clock's lock, which is reentrant (the default lock
+of `threading.Condition`), so it reads `now`. A second interruption before a wait takes the first is
+dropped, as a second `fail` is: the first reset is the one the test is told of.
+
 ### Console taps
 
 `Esp32Sim._console` is the `ConsoleInput` below, a `Uart` registered in `BoardLink` for the
@@ -645,7 +697,7 @@ repository makes.
 | `Esp32Sim.close()` | Ends the run and writes the taps; raises `BackendError` for a tap that cannot be written, a failing exit code, a killed runner or a link error |
 | `Esp32Sim.report(run=False)`, `Esp32Sim.properties()` | The `esp32sim link` report section, with the run on the board's clock when `run`; the `esp32sim_link` user property's data |
 | `BackendError` | What keeps the backend from starting, or a failing end |
-| `HeldClock(step=STEP_NS)` | `esp32tl/backends/clock.py`: the link's `Hold`, `turn(now)`, `answered(ack)`; `stop()`, `end(reason, at=None)`, `fail(error)`, which the test's next wait raises at the next turn; the test's `now`, `wait(ns)`, `wait_until(condition, within_ns, description)`, `wait_for_event(condition, within_ns, description, latency_ns)`, `dump_flash()`, which returns the runner's `FlashDumpAck`, or `None` once the run has ended, `write_flash(offset, path)`, which returns its `FlashWriteAck`, or `None` once the run has ended, and `check(step)`, which raises `RunEnded` (`the run ended {when} before {step}: {reason}`) once the run has ended. `_settle` and `_ask` refuse a call from a handler with `refuse_wait("the board's clock")` |
+| `HeldClock(step=STEP_NS)` | `esp32tl/backends/clock.py`: the link's `Hold`, `turn(now)`, `answered(ack)`; `stop()`, `end(reason, at=None)`, `fail(error)`, which the test's next wait raises at the next turn; `interrupt(error)`, `interrupted()` and `drop_interrupt()` ([unexpected resets](#unexpected-resets)); the test's `now`, `wait(ns)`, `wait_until(condition, within_ns, description)`, `wait_for_event(condition, within_ns, description, latency_ns)`, `dump_flash()`, which returns the runner's `FlashDumpAck`, or `None` once the run has ended, `write_flash(offset, path)`, which returns its `FlashWriteAck`, or `None` once the run has ended, and `check(step)`, which raises `RunEnded` (`the run ended {when} before {step}: {reason}`) once the run has ended. `_settle` and `_ask` refuse a call from a handler with `refuse_wait("the board's clock")` |
 | `nanoseconds(value, what)`, `seconds(ns)` | `esp32tl/backends/clock.py`: a `Duration` of the board's time to nanoseconds, checked; nanoseconds shown as `12.5 s`, as `str(Duration(ns))` |
 | `listen()` | The listening socket and its path, or `BackendError` |
 | `runner_path()`, `rom_path(chip="esp32", app=None)` | The runner and the ROM ELF of `rom_key(chip, app)`, or `BackendError`; `esp32tl has no ROM for {chip}; the chips are esp32, esp32s3, esp32c3, esp32c6, esp32p4, esp32p4-rev0, esp32s31` for a key `runtime.ROMS` does not have |
@@ -949,6 +1001,15 @@ its own waits carry the latency. `tests/test_hello_world.py`, `tests/test_nmea_r
 with `board.now` after the tenth fix, `gpio_echo` with the LilyGO profile's pulled RI.
 `tests/test_gnss_fixture.py` runs `nmea_reader` with a replay, and the ordering errors above
 ([replay-technical.md](replay-technical.md#tests)).
+`tests/test_watch_resets.py` runs `Esp32Sim`'s `_reset`, `reset`, `_switch` and waits on the
+runner thread of `test_clock.Run`, answering each `chip_reset` and `power` with a `reset` at its
+time and reporting a `sleep` before a wake: an unexpected reset raises at the first turn after it
+without the condition asked there, the test's resets of every kind, a power cycle and a wake after
+a reported sleep do not, `allow` by either name, the console's 30 lines of the boot that ended, the
+untouched cursor and `next_*` conditions, and the teardown's error; with a stand-in backend under
+pytester, `esp32tl_watch_resets` and the teardown. `tests/test_reset_reasons.py` watches
+`firmware/reset_reasons` on the emulator: its `esp_restart()`, then its `abort()` with the restart
+allowed, and the whole run through the deep-sleep wake with every reset of its own allowed.
 
 `tests/test_power.py` runs `firmware/persistence` through `esp_restart` and `board.reset()`
 without a card, through `board.reset()` with one, and through a power cycle with one: the reset

@@ -13,8 +13,10 @@ has it write a file into the flash, with the board's supply off, and `read_displ
 the pixels of the RGB panel's last frame to a file; the turn goes on: the board's time does not
 move. `fail` takes an exception of the test's code that the link's thread ran while
 the run went, as a broker's or the HTTP server's handler: the waiting test raises it once the run
-reaches its next turn, and the run goes on. Times here are nanoseconds on the board's clock, from
-power-on.
+reaches its next turn, and the run goes on. `interrupt` takes what ends the test's wait for
+something the run did, a reset `board.watch_resets()` does not allow: the wait raises it at the
+turn after it, before it asks its condition again. Times here are nanoseconds on the board's
+clock, from power-on.
 """
 
 import threading
@@ -49,7 +51,9 @@ class HeldClock:
     `stop` is the link's alone: from then on the link stops the run at the turn it is held at, or
     at its next one, as at the end of the test. `end` is for the backend once the run is over: a
     test that waits gets `RunEnded` with the reason. `fail` is for what the link's thread ran of
-    the test's: the test's wait raises the first such error at the next turn.
+    the test's: the test's wait raises the first such error at the next turn. `interrupt` is for
+    what the run did that ends the test's wait: the first one, raised at the next turn too, before
+    the wait asks its condition again, and before a `fail`'s error.
     """
 
     def __init__(self, step: int = STEP_NS) -> None:
@@ -74,6 +78,9 @@ class HeldClock:
         self._ended_at: int | None = None
         # The first exception of the test's code that the link's thread ran, for the test's wait.
         self._failure: BaseException | None = None
+        # The first thing the run did that ends the test's wait, made into the error with the
+        # wait it interrupted, or `None` for none.
+        self._interrupt: Callable[[str | None], BaseException] | None = None
 
     # The link's side.
 
@@ -148,6 +155,28 @@ class HeldClock:
                 self._failure = error
             self._cv.notify_all()
 
+    def interrupt(self, error: Callable[[str | None], BaseException]) -> None:
+        """What the run did ends the test's wait: the wait under way raises `error(waiting)` at the
+        next turn, before it asks its condition again; `waiting` names the wait, as "the wait up
+        to 5 s for the next boot". Only the first one before a wait raises it. One that came after
+        the test's last wait, which only a run that ends can bring, `interrupted` hands to the
+        test's teardown; `drop_interrupt` drops it."""
+        with self._cv:
+            if self._interrupt is None:
+                self._interrupt = error
+            self._cv.notify_all()
+
+    def interrupted(self) -> Callable[[str | None], BaseException] | None:
+        """The interruption no wait has raised, taken: for the test's teardown, with no wait."""
+        with self._cv:
+            error, self._interrupt = self._interrupt, None
+            return error
+
+    def drop_interrupt(self) -> None:
+        """Drops the interruption no wait has raised yet."""
+        with self._cv:
+            self._interrupt = None
+
     # The test's side.
 
     def check(self, step: str) -> None:
@@ -217,7 +246,8 @@ class HeldClock:
             self._settle(f"until {seconds(self._now + duration)}")
             deadline = self._now + duration
             while self._now < deadline:
-                self._advance(deadline, f"until {seconds(deadline)}")
+                waiting = f"board.wait({seconds(duration)})"
+                self._advance(deadline, f"until {seconds(deadline)}", waiting=waiting)
 
     def wait_until(self, condition: Callable[[], T | None], within: int, description: str) -> T:
         """Lets the run go until `condition` returns something true, asked now and at every
@@ -278,7 +308,12 @@ class HeldClock:
                 )
             with self._cv:
                 try:
-                    self._advance(until, what, latency)
+                    self._advance(
+                        until,
+                        what,
+                        latency,
+                        waiting=f"the wait up to {seconds(within)} for {description}",
+                    )
                 except RunEnded as ended:
                     error = ended
                 else:
@@ -299,9 +334,12 @@ class HeldClock:
         if not self._held:
             raise self._run_ended(what)
 
-    def _advance(self, until: int, what: str, latency: int | None = None) -> None:
+    def _advance(
+        self, until: int, what: str, latency: int | None = None, *, waiting: str | None = None
+    ) -> None:
         """Lets the run go to `until` at most, with a turn no later than `latency` after each
-        event when it is given, holding the lock, and returns at the next turn."""
+        event when it is given, holding the lock, and returns at the next turn. Raises what the
+        run interrupted the wait `waiting` with first, then a handler's error, then `RunEnded`."""
         self._settle(what)
         turns = self._turns
         self._until = until
@@ -309,6 +347,11 @@ class HeldClock:
         self._cv.notify_all()
         while self._turns == turns and self._ended is None:
             self._cv.wait()
+        if self._interrupt is not None:
+            # Before the wait asks its condition again: a condition the reboot made true must not
+            # hide what the run did. The lock is reentrant: what makes the error may read the clock.
+            interrupt, self._interrupt = self._interrupt, None
+            raise interrupt(waiting)
         if self._failure is not None:
             # In the test's thread, with the traceback of where the link's thread raised it.
             failure, self._failure = self._failure, None

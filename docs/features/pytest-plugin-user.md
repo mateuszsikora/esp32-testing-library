@@ -130,6 +130,7 @@ esp32tl_board_profile_path = "tests/boards/my-board.toml"
 | `esp32tl_build_dir` | That app's build directory | The app, as `build_dir=` is; or absolute | `build` |
 | `esp32tl_board_profile` | The bundled profile of a test without a `board_profile` marker | (a name) | `esp32-devkitc` |
 | `esp32tl_board_profile_path` | A local profile file for a test without a `board_profile` marker | The configuration file's directory | `esp32-devkitc` |
+| `esp32tl_watch_resets` | `true`: [`board.watch_resets()`](#failing-a-wait-at-an-unexpected-reset) for every test that uses `board`, before its body | (`true` or `false`, in any case) | `false` |
 
 The options go wherever pytest reads its configuration: `[tool.pytest.ini_options]` in
 `pyproject.toml`, `pytest.ini`, `tox.ini` or `setup.cfg`, or `-o NAME=VALUE` on the command line.
@@ -166,6 +167,8 @@ Errors:
   a value still in quotes after TOML took its own off, as `esp32tl_app_path = "'firmware'"`, and
   one given in quotes with `-o`, with or without a configuration file, get the same error
   without it.
+- `esp32tl_watch_resets` that is not `true` or `false`, as `yes`:
+  `ERROR: esp32tl_watch_resets must be true or false, not 'yes'`, exit code 4, before collection.
 - Both profile options set:
   `ERROR: esp32tl_board_profile and esp32tl_board_profile_path are both set: set the bundled name or the file`,
   exit code 4, before collection.
@@ -417,7 +420,7 @@ A test imports from three modules, and from no other:
 
 | Module | What it holds |
 |---|---|
-| `esp32tl` | Every class, exception and constant a test names: the board (`Board`, `Boot`, `UptimeZero`, `Sleep`, `POWERON_RESET`, `DEEPSLEEP_RESET`, `RESET_REASONS`, `Condition`, `condition`), its profile (`BoardProfile`, `UartRoute`, `LineRoute`, `SdCardRoute`, `I2cRoute`), the interfaces and what they return (`Console`, `ConsoleLine`, `Uart`, `Gnss`, `Modem`, `Lines`, `OutputLine`, `LineEvent`, `SdCard`, `CardImage`, `CardLayout`, `I2cBus`, `I2cDevice`, `I2cWrite`, `I2cRead`, `Display`, `DisplayFrame`, `DisplayImage`, `Wifi`, `EmulatedMacs` and `emulated_macs`, `Bluetooth`, `Tap`, ...), the sources and models (`Replay`, `Real`, `Model`, `ReactiveModel`, `IdleFramedModel`, `Timed`, `TimedAtRate`, `GnssReceiver`, `CasicFrame`, `ModemModel`, `ModemCommand`, `ModemRestart`, `ModemPower`, `ModeChange`, `Protocol`, `AT`, `PMTK`, `UBX`, `GNSS`), the build and the flash (`Build`, `FlashSnapshot`, `Namespaces`, `Typed`, `u8` to `i64`), the network and its services (`Internet`, `LinkChange`, `Broker`, `Message`, `MqttClient`, `ConnectionEnd`, `TEST_CLIENT`, `Publication`, `Registration`, `HttpServer`, `HttpRequest`, `HttpResponse`, `HttpHangUp`, `NtpExchange`, `DnsQuestion`, `TcpConnection`, `WebSocketConnection`, `WebSocketOpen`, `WebSocketMessage`, `WebSocketPong`, `WebSocketClose`, `WebSocketEndpoint`, `WebSocketPeer`, `StreamService`, `StreamClose`, `CertificateAuthority`, ...), Bluetooth (`Air`, `SppPeer`, `BluetoothDevice`, `ChannelEvent`, `WrittenLine`, `Refusal`, `Pairing`, `BlePeripheral`, `BleCentral`, `BleDevice`, `GattService`, `GattCharacteristic`, `Advertisement`, `LeConnection`, `Disconnection`, `GattRead`, `GattWrite`, `Notification`, `Subscription`, `LePairing`, `Discovery`, `DiscoveredService`, `DiscoveredCharacteristic`, `LeEvent`, ...) and the exceptions (`NeverHappened`, `RunEnded`, `BoardOff`, `SourceError`, `BackendError`, `PeerError`, `AirError`, `BleError`, `ConnectionEnded`, `NotReachable`, ...). `esp32tl.__all__` lists them all |
+| `esp32tl` | Every class, exception and constant a test names: the board (`Board`, `Boot`, `UptimeZero`, `Sleep`, `POWERON_RESET`, `DEEPSLEEP_RESET`, `RESET_REASONS`, `Condition`, `condition`), its profile (`BoardProfile`, `UartRoute`, `LineRoute`, `SdCardRoute`, `I2cRoute`), the interfaces and what they return (`Console`, `ConsoleLine`, `Uart`, `Gnss`, `Modem`, `Lines`, `OutputLine`, `LineEvent`, `SdCard`, `CardImage`, `CardLayout`, `I2cBus`, `I2cDevice`, `I2cWrite`, `I2cRead`, `Display`, `DisplayFrame`, `DisplayImage`, `Wifi`, `EmulatedMacs` and `emulated_macs`, `Bluetooth`, `Tap`, ...), the sources and models (`Replay`, `Real`, `Model`, `ReactiveModel`, `IdleFramedModel`, `Timed`, `TimedAtRate`, `GnssReceiver`, `CasicFrame`, `ModemModel`, `ModemCommand`, `ModemRestart`, `ModemPower`, `ModeChange`, `Protocol`, `AT`, `PMTK`, `UBX`, `GNSS`), the build and the flash (`Build`, `FlashSnapshot`, `Namespaces`, `Typed`, `u8` to `i64`), the network and its services (`Internet`, `LinkChange`, `Broker`, `Message`, `MqttClient`, `ConnectionEnd`, `TEST_CLIENT`, `Publication`, `Registration`, `HttpServer`, `HttpRequest`, `HttpResponse`, `HttpHangUp`, `NtpExchange`, `DnsQuestion`, `TcpConnection`, `WebSocketConnection`, `WebSocketOpen`, `WebSocketMessage`, `WebSocketPong`, `WebSocketClose`, `WebSocketEndpoint`, `WebSocketPeer`, `StreamService`, `StreamClose`, `CertificateAuthority`, ...), Bluetooth (`Air`, `SppPeer`, `BluetoothDevice`, `ChannelEvent`, `WrittenLine`, `Refusal`, `Pairing`, `BlePeripheral`, `BleCentral`, `BleDevice`, `GattService`, `GattCharacteristic`, `Advertisement`, `LeConnection`, `Disconnection`, `GattRead`, `GattWrite`, `Notification`, `Subscription`, `LePairing`, `Discovery`, `DiscoveredService`, `DiscoveredCharacteristic`, `LeEvent`, ...) and the exceptions (`NeverHappened`, `UnexpectedReset`, `RunEnded`, `BoardOff`, `SourceError`, `BackendError`, `PeerError`, `AirError`, `BleError`, `ConnectionEnded`, `NotReachable`, ...). `esp32tl.__all__` lists them all |
 | `esp32tl.units` | The units: `Duration`, `Speed`, `Distance`, `Rate`, `Heading`, `Position`, their constructors (`ms`, `seconds`, `km_h`, `m`, ...), the compass points and `about` ([units](models-user.md#units)) |
 | `esp32tl.recording` | The recording format: reading and writing a recording, and its `Recording`, `Header`, `Event` and `ClockSwitch` ([the recording format](../recording-format.md)) |
 
@@ -898,6 +901,105 @@ On [serial](serial-backend-user.md#power-on-time-and-console), `board.reset()` p
 the adapter, and `board.reset(kind=...)` with any kind but `"en"`, `board.power_off()`,
 `board.boots`, `board.next_boot()`, `board.wait_for_wake()`, `board.sleeps` and
 `board.next_sleep()` skip the test.
+
+### Failing a wait at an unexpected reset
+
+When the firmware panics, overflows a task's stack, trips a watchdog or calls `esp_restart()` in
+the middle of a test, a wait for what the firmware would have done next only runs to its deadline,
+and fails with `NeverHappened` for something that was never going to come; a condition that the
+reboot makes true, a line going off and on, may even pass. `board.watch_resets()` has the wait
+fail where it happened instead:
+
+```python
+from esp32tl import Board
+
+
+def test_the_edit_mode_expires(board: Board):
+    board.watch_resets()
+    board.power_on()
+    board.console.expect_exact("edit mode expired", timeout=65)
+```
+
+```text
+esp32tl.interfaces.board.UnexpectedReset: boot 2 at 10.812 s is SW_CPU_RESET, ESP_RST_PANIC: a reset the firmware caused, which board.watch_resets() does not allow; it interrupted the wait up to 65 s for 'edit mode expired' on the console. The console before it:
+  10.803114000 s  ***ERROR*** A stack overflow in task ui has been detected.
+  …
+  10.811960000 s  Rebooting...
+```
+
+- `board.watch_resets(*, allow=())` may be called before or after `board.power_on()`. From the
+  call on, every boot the firmware causes that `allow` does not name makes the test's wait raise
+  `UnexpectedReset` (from `esp32tl`): the firmware runs only while the test waits, so a reset
+  always comes during a wait, and that wait raises it.
+  Called again, it replaces `allow`. `board.stop_watching_resets()` ends it, and drops an error no
+  wait has raised yet.
+- Never unexpected, without `allow`: a boot from the test's own `board.reset()`, of any `kind`;
+  the power-on reset after the test's `board.power_on()` that follows a `power_off()`; and a wake
+  from deep sleep (`DEEPSLEEP_RESET`) after a sleep `board.sleeps` holds for the boot before it.
+- `allow` names the resets the test expects of its firmware, by what `esp_reset_reason()` reports,
+  matched against [`boot.idf_reason`](#resets-and-power-cycles): `"ESP_RST_SW"` for
+  `esp_restart()`, `"ESP_RST_PANIC"`, `"ESP_RST_TASK_WDT"`, `"ESP_RST_INT_WDT"`, `"ESP_RST_WDT"`,
+  `"ESP_RST_BROWNOUT"` and the rest of `esp_reset_reason_t`; or by the ROM's name, matched
+  against `boot.reason`, as `"SW_CPU_RESET"` (any name of `RESET_REASONS`), which allows every
+  boot of that cause: `esp_restart()` and a panic alike. A name that is neither raises
+  `ValueError: board.watch_resets: 'ESP_RST_FOO' is not a reset reason; allow takes esp_reset_reason() names, as ESP_RST_SW, or the ROM's, as SW_CPU_RESET`,
+  and a string instead of a list of them raises `TypeError`. Either leaves watching as it was.
+- The error comes at the first turn of the link after the reset, before the wait asks its
+  condition again: a condition the reboot made true does not hide it. For a wait on a condition,
+  `board.wait_until`, `board.wait_on_clock`, the console's `expect` and `expect_exact`, and the
+  waits of the network, the broker and the Bluetooth peers, that is within 100 ms of the board's
+  time after the reset; for `board.wait_for_wake()` within 1 ms; a `board.wait(duration)` raises
+  it at its end, or at an earlier turn something else gave. Only the first such reset before a
+  wait raises: the wait that raised it took it, and the next wait goes on.
+- `UnexpectedReset` is an `AssertionError`, as `NeverHappened` is. `error.boot` is the new boot, a
+  [`Boot`](#resets-and-power-cycles); `error.console` the lines the boot before it printed, the
+  last 30 at most, as `ConsoleLine`s: what carries `Guru Meditation Error`, `***ERROR*** A stack
+  overflow in task …`, `abort() was called at PC 0x…` and the backtrace, which come from ESP-IDF,
+  not from esp32tl; and `error.waiting` the wait it interrupted, as `the wait up to 65 s for 'edit
+  mode expired' on the console`, `board.wait(5 s)` or `the wait up to 5 s for a wake from deep
+  sleep`. The message, above, names all three, each line with its board's time as the run on the
+  board's clock shows it, or ends `Boot 1 printed no line on the console before it.` The run's log
+  says `board.watch_resets()`, or `board.watch_resets(allow=['ESP_RST_SW'])`, as a test step, and
+  `boot 2: not allowed by board.watch_resets(); the wait up to 65 s for 'edit mode expired' on the console ends`
+  where the wait ended.
+- The check consumes nothing: no console cursor moves, `console.expect` still finds what the boot
+  before printed, and a `board.next_boot()` or `board.next_sleep()` made before the reset still
+  returns what came after it.
+- `board.wait_for_wake()` while watching: a wake stays expected; a boot through another reset that
+  `allow` does not name raises `UnexpectedReset` instead of its `AssertionError: board.wait_for_wake:
+  boot 2 at … is SW_CPU_RESET (reset cause 12), not a wake from deep sleep (DEEPSLEEP_RESET)`, which
+  it still raises for one `allow` names.
+- A safety net at the `board` fixture's teardown: a reset the harness takes in after the test's
+  last wait returned, which the link does not do while it holds the run, fails the test there with
+  the same `UnexpectedReset`, `waiting` `None`, its message ending `no wait of the test's raised it
+  before the test ended.` Only the end of the run can bring one, and a test that waited then got
+  its own error already: a test that has failed gets no second error.
+
+A test about its firmware's restart allows it, and still fails on a panic:
+
+```python
+from esp32tl import Board
+
+
+def test_the_settings_apply_after_the_restart(board: Board):
+    board.watch_resets(allow=["ESP_RST_SW"])
+    board.power_on()
+    board.console.write("set mode=2\n")
+    board.console.expect_exact("restarting to apply")
+    board.console.expect_exact("mode=2")
+```
+
+For a whole suite, `esp32tl_watch_resets = true` in the [project defaults](#project-defaults) calls
+`board.watch_resets()` for every test that uses `board`, before its body runs; a test that expects a
+reset of its firmware calls `board.watch_resets(allow=[...])` itself, or
+`board.stop_watching_resets()`.
+
+On [serial](serial-backend-user.md#power-on-time-and-console), which does not see the chip's resets,
+`board.watch_resets()` checks `allow` and watches nothing: it does not skip the test, so that a
+suite that watches runs on hardware too, and the backend's report says so once:
+`serial: the backend does not see the chip's resets; board.watch_resets() watches nothing`.
+
+### The console
 
 `console` is the firmware's console, read and written on the board's clock: its UART0, or the
 chip's USB-Serial/JTAG controller on a board profile with `console = "usb-serial-jtag"`
@@ -2300,6 +2402,10 @@ A test that parametrises pytest-embedded's `count` itself above 1, as in
   `the model of uart.gnss` for a receiver, `the level of modem.ri` for a line, or
   `a card in sd_card` for a card.
 - A wait or an expect whose condition does not hold in its time: `NeverHappened`.
+- A reset the firmware caused while the test watches resets, which `allow` does not name:
+  `UnexpectedReset` at the first turn after it, from the wait it interrupted, naming the boot, its
+  reasons, the wait and the console lines before it; at teardown when no wait raised it
+  ([failing a wait at an unexpected reset](#failing-a-wait-at-an-unexpected-reset)).
 - The run ends while the test waits: `RunEnded`, which names the board's time it ended at (from
   the runner's statistics; without them, `after the turn at` the last turn the test saw, or
   `before its first turn`), what
