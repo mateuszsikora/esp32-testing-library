@@ -432,6 +432,40 @@ def test_serial_modem_fixture_can_accompany_console_test(pytester: pytest.Pytest
     run_serial(pytester).assert_outcomes(passed=1)
 
 
+def test_watch_resets_watches_nothing_on_serial_and_says_so_once(pytester: pytest.Pytester) -> None:
+    """A suite that watches runs on hardware too: the ini option and the call neither skip nor
+    fail the test, and the report says, once, that nothing is watched (issue #392)."""
+    fake_build(pytester.path)
+    pytester.makeconftest(FAKE_SERIAL)
+    pytester.makeini("[pytest]\nesp32tl_watch_resets = true\n")
+    pytester.makepyfile("""
+        import pytest
+        def test_console(board, console):
+            board.power_on()
+            board.watch_resets(allow=["ESP_RST_SW", "SW_CPU_RESET"])
+            with pytest.raises(ValueError, match="'ESP_RST_FOO' is not a reset reason"):
+                board.watch_resets(allow=["ESP_RST_FOO"])
+            with pytest.raises(TypeError):
+                board.watch_resets(allow="ESP_RST_SW")
+            console.expect("Hello world!")
+            board.stop_watching_resets()
+        def test_unwatched(board):
+            board.stop_watching_resets()
+    """)
+    result = run_serial(pytester, "-rA", "--esp32tl-show-run")
+    result.assert_outcomes(passed=2)
+    line = serial_backend.WATCHES_NOTHING
+    assert line == (
+        "serial: the backend does not see the chip's resets; board.watch_resets() watches nothing"
+    )
+    # the ini option's call and the test's: one line in each test's report
+    assert result.stdout.str().count(line) == 2
+    assert (
+        "board.watch_resets(allow=['ESP_RST_SW', 'SW_CPU_RESET']): watches nothing on serial"
+        in result.stdout.str()
+    )
+
+
 def test_artifact_hash_is_app_binary_and_refuses_missing_or_different_hash(tmp_path: Path) -> None:
     build = fake_build(tmp_path)
     (build / "app.bin").write_bytes(b"an application")

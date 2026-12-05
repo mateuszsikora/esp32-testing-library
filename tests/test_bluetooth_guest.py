@@ -32,6 +32,7 @@ from esp32tl.boards import profile
 from esp32tl.boards.capabilities import Request
 from esp32tl.interfaces import NeverHappened, SourceError
 from esp32tl.interfaces.bluetooth import LATENCY_NS, Bluetooth, BluetoothError
+from esp32tl.interfaces.console import ConsoleLines
 from esp32tl.interfaces.wifi import Wifi
 from esp32tl.link.boardlink import BoardLink
 from esp32tl.link.protocol import (
@@ -957,6 +958,11 @@ def backend_with(bt: Bluetooth) -> Esp32Sim:
     backend.log = RunLog()
     backend.link = BoardLink("esp32-devkitc", [bt])
     backend.link.receive(HELLO)
+    # What its reset reads of the resets the test asked for and of the console.
+    backend._asked_resets = []
+    backend._watching = None
+    backend._boot_lines = [0]
+    backend.console_lines = ConsoleLines()
     return backend
 
 

@@ -2,11 +2,13 @@
 and a wake from deep sleep: each boot's `Boot.idf_reason` is what the firmware's
 `esp_reset_reason()` printed, also for the three software resets the ROM cannot tell apart; then
 through each warm `board.reset(kind=...)`; and, without firmware, how `idf_reset_reason` names
-each chip's causes and each kind's. Needs `make firmware` (reset_reasons) for the first two
-tests."""
+each chip's causes and each kind's; and `board.watch_resets()` failing a console wait at each
+of the firmware's own resets that `allow` does not name. Needs `make firmware` (reset_reasons)
+for the tests that take `board`."""
 
 import pytest
 
+from esp32tl import UnexpectedReset
 from esp32tl.backends.esp32sim import Esp32Sim
 from esp32tl.interfaces.board import (
     DEEPSLEEP_RESET,
@@ -109,6 +111,52 @@ def test_each_warm_reset_boots_with_the_reason_its_event_leaves(
     board.power_on()
     console.expect_exact("reset_reasons: done", timeout=2)
     check_warm_resets(board, console, rb"reset_reasons: done")
+
+
+def test_watching_fails_the_wait_at_the_firmware_s_restart(
+    board: Esp32Sim, console: Console
+) -> None:
+    board.watch_resets()
+    board.power_on()
+    with pytest.raises(UnexpectedReset) as raised:
+        console.expect_exact("reset_reasons: done", timeout=5)
+    error = raised.value
+    assert (error.boot.number, error.boot.cause, error.boot.idf_reason) == (
+        2,
+        SW_CPU_RESET,
+        "ESP_RST_SW",
+    )
+    assert error.waiting == "the wait up to 5 s for 'reset_reasons: done' on the console"
+    assert "reset_reasons: restarting" in [line.text for line in error.console]
+    assert "boot 2 at " in str(error) and "is SW_CPU_RESET, ESP_RST_SW:" in str(error)
+    # the console's cursor did not move: boot 1's line is still ahead of it
+    console.expect_exact("reset_reasons: reason=ESP_RST_POWERON", timeout=0)
+
+
+def test_watching_with_the_restart_allowed_fails_at_the_panic(
+    board: Esp32Sim, console: Console
+) -> None:
+    board.power_on()
+    board.watch_resets(allow=["ESP_RST_SW"])
+    with pytest.raises(UnexpectedReset) as raised:
+        console.expect_exact("reset_reasons: done", timeout=5)
+    error = raised.value
+    assert (error.boot.number, error.boot.idf_reason) == (3, "ESP_RST_PANIC")
+    texts = [line.text for line in error.console]
+    assert any(text.startswith("abort() was called at PC 0x") for text in texts), texts
+    assert "reset_reasons: panicking" in texts
+    # nothing of boot 1's: the lines are those of the boot that reset
+    assert "reset_reasons: restarting" not in texts
+
+
+def test_watching_with_every_reset_allowed_reaches_the_end_through_the_wake(
+    board: Esp32Sim, console: Console
+) -> None:
+    board.watch_resets(allow=["ESP_RST_SW", "ESP_RST_PANIC", "ESP_RST_TASK_WDT"])
+    board.power_on()
+    console.expect_exact("reset_reasons: done", timeout=5)
+    # the wake from the deep sleep the firmware recorded needs no allow
+    assert board.boots[-1].cause == DEEPSLEEP_RESET and len(board.sleeps) == 1
 
 
 @pytest.mark.parametrize("chip", CHIPS)

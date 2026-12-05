@@ -152,6 +152,15 @@ sleeps` ([waking from deep sleep](pytest-plugin-user.md#waking-from-deep-sleep))
 argument of the wrong type to `board.next_boot()` or `board.uptime_zero()` raises its `TypeError`
 first, as on esp32sim.
 
+`board.watch_resets()` and `board.stop_watching_resets()` do not skip the test, so that a suite
+that watches resets, with `esp32tl_watch_resets = true` or in its tests, runs on hardware too:
+`watch_resets` checks its `allow` as on esp32sim, raising the same `ValueError` and `TypeError`,
+and watches nothing, so no wait ever raises `UnexpectedReset` here
+([failing a wait at an unexpected reset](pytest-plugin-user.md#failing-a-wait-at-an-unexpected-reset)).
+The run's log gets `board.watch_resets(): watches nothing on serial`, `allow` as given, and the
+report of a test that called it says once
+`serial: the backend does not see the chip's resets; board.watch_resets() watches nothing`.
+
 `board.clock` is `wall`. `board.now` uses monotonic elapsed time from the reset request, including
 reset latency, and advances while the test body runs. `board.utc` is the host's UTC at reset plus
 elapsed time, and `board.utc_at(at)` the host's UTC at reset plus `at`. Supplying `utc` to

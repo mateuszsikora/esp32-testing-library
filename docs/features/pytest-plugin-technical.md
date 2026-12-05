@@ -132,6 +132,10 @@ are in [models-technical.md](models-technical.md).
    the definition's nodeid, without resolving a symlink or reading the marker again at setup.
    `backend_failed(error, name)` raises a short pytest failure prefixed with the chosen
    backend. [Serial lifecycle](serial-backend-technical.md#data-flow) gives the timing details.
+   With `esp32tl_watch_resets = true`, read once at configure into the config's `WATCHING` stash
+   key, the fixture calls `backend.watch_resets()` right after making the backend, inside the
+   `try` whose `finally` closes it, so the test's body starts watching
+   ([failing a wait at an unexpected reset](pytest-plugin-user.md#failing-a-wait-at-an-unexpected-reset)).
 6. **A source or a tap the backend cannot give**, asked for in the body (`gnss.replay`,
    `gnss.fix`, `gnss.tap`), reaches
    `skip_at_the_test(reason)`, which raises
@@ -155,7 +159,14 @@ are in [models-technical.md](models-technical.md).
    (` and ` between several; `{kind}` is `replay` or `tap`, and a line reads `the level of
    {line}`). `DID_NOT_PASS` is `not report.passed`:
    failed, skipped, or xfailed, which pytest reports as skipped, so a test with an outcome of its
-   own already is not reported on top of it. Then, whatever `close` did, it adds the report section
+   own already is not reported on top of it. Next, when the test's setup and call passed
+   (`DID_NOT_PASS` unset, so neither a test that failed nor one that saw the run end gets a second
+   error), it raises the `UnexpectedReset` `backend._unexpected_reset_at_teardown()` returns: the
+   error of a reset the firmware caused while the test watched resets that no wait raised, with
+   `waiting` `None`. `Board`'s own method returns `None`, and so does serial, which does not see
+   resets; esp32sim's takes the error waiting in its clock (`HeldClock.interrupted`), once, and
+   makes it ([esp32sim backend](esp32sim-backend-technical.md#unexpected-resets)). Pytest reports
+   it as an error at teardown. Then, whatever `close` did, it adds the report section
    `("teardown", "esp32sim link", backend.report(run=run))` with
    `request.node.add_report_section`, `run` holding when the teardown itself fails,
    `request.node.stash.get(FAILED, False)` holds or `--esp32tl-show-run` is set, and appends
@@ -396,6 +407,7 @@ second entry in `SERVICES` without a change to `board` fails that assertion.
 | `board_profile` marker | `esp32tl_board_profile` or `esp32tl_board_profile_path`, else `esp32-devkitc` (`DEFAULT_PROFILE`) | `pytest_generate_tests`, `board` |
 | `esp32tl_app_path`, `esp32tl_build_dir`, `esp32tl_board_profile`, `esp32tl_board_profile_path` ini options | `""`: unset | `pytest_configure` (`project_defaults`), then `pytest_generate_tests` |
 | `esp32tl_card_cache_mib` ini option | 4096 (`CARD_CACHE_MIB`), the tool's choice | `pytest_configure`, which checks it, and `card_cache` |
+| `esp32tl_watch_resets` ini option (`WATCH_RESETS`) | `false` | `pytest_configure` (`watch_resets`), which checks it and keeps it in the config's stash under `WATCHING`; then `board`, which calls `backend.watch_resets()` after making the backend, before the test's body |
 | pytest-timeout's `--timeout`, `PYTEST_TIMEOUT`, `timeout` ini option, `timeout` marker | unset: `DEFAULT_TIMEOUT`, 600 s, for a test that uses `board` | `pytest_collection_modifyitems`, then pytest-timeout |
 | pytest-embedded's `embedded_services`, `app_path`, `build_dir` | set per test by the parametrisation | pytest-embedded's fixtures |
 | pytest-embedded's `--embedded-services`, `--app-path`, `--build-dir`, `--count` | must be unset (`--count` 1) when a selected test uses `board` | `pytest_collection_modifyitems` |
@@ -452,6 +464,9 @@ The backend's own environment variables are in
 | `card_cache: no board is running: use it in a test that uses board`, `card_cache: the build names no app image to keep a card for` | `SourceError` from `CardCache.get` or `put` | Fails the test |
 | `card_cache: a card's name is a non-empty string, not {name!r}` | `ValueError` from `CardCache.get` or `put` | Fails the test |
 | `esp32tl_card_cache_mib must be a whole number of MiB, not {value!r}` | `pytest.UsageError` from `pytest_configure` | Exit code 4, before any test |
+| `esp32tl_watch_resets must be true or false, not {value!r}` | `pytest.UsageError` from `pytest_configure`, for a value other than `true` or `false` in any case, stripped | Exit code 4, before any test |
+| `boot {n} at {at} is {reason}, {idf_reason}: a reset the firmware caused, which board.watch_resets() does not allow; it interrupted {waiting}.`, then ` The console before it:` and the lines, or ` Boot {n - 1} printed no line on the console before it.` | `UnexpectedReset` from a wait or an expect while the test watches resets ([failing a wait at an unexpected reset](pytest-plugin-user.md#failing-a-wait-at-an-unexpected-reset)) | Fails the test |
+| The same with `no wait of the test's raised it before the test ended.` in place of `it interrupted {waiting}.` | `board`'s teardown: `backend._unexpected_reset_at_teardown()` returned the error no wait raised, after `close()` and the check for a test that never powered on, and the test's setup and call passed (`DID_NOT_PASS` unset) | Error at teardown; the report shows the run, as for a failed call |
 | `sd_card: the runner refused the card at {t} ns: {error}`, `sd_card: the runner says the slot holds {image} at {t} ns, where the test asked for {wanted}`, `sd_card: the runner acknowledged a change nobody asked for` | `LinkError` from `SdCard.card_changed`, the link's `error` | Ends the run; a waiting test gets `RunEnded`, and the test fails at teardown |
 | `sd_card: the runner says rule {id} met a {op} as {action}; the test gave it as {call}`, `sd_card: the runner says rule {id} met a {op} as {action}; the test gave no rule {id}` | `LinkError` from `SdCard.sd_op`, the link's `error` | Ends the run; a waiting test gets `RunEnded`, and the test fails at teardown |
 | `{description} did not happen within {within}: waited from {start} to {end} of the board's time`, with `{why}; ` before `waited` when the condition's `waiting` says why | `NeverHappened` from `wait_until` or an expect | Fails the test |

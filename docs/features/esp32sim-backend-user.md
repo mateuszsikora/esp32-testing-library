@@ -77,6 +77,16 @@ handler must not call the board`, and `console.write`, `console.sendline`,
 input would be stamped with a turn the run is past. The HTTP server's handler
 ([the HTTP server](network-user.md#a-handler-computes-the-response)) follows the same rules.
 
+While the test watches resets ([failing a wait at an unexpected
+reset](pytest-plugin-user.md#failing-a-wait-at-an-unexpected-reset)), each `reset` the runner
+sends is judged as it comes, in the link's thread: a reset at the board's time of the test's own
+`board.reset()`, or of its `board.power_on()` after `power_off()`, which the runner resets the chip
+at ([protocol 5.5](../protocol.md#55-reset)), is the test's, and a `DEEPSLEEP_RESET` after a sleep
+the runner reported for the boot before is a wake; any other reset that `allow` does not name ends
+the test's wait at the next turn of the link, before the wait asks its condition again. The check
+reads the boots, the sleeps and the console's lines by their place in the link's lists: it moves
+no console cursor, and no `next_*` condition's boundary.
+
 One runner serves the whole test, from the first `power_on()` to teardown. `board.reset()`,
 `board.reset(kind=...)`, `board.power_off()` and a `power_on()` after it go to it over the link,
 at the board's time the test calls them, and the run goes on through them on the same clock

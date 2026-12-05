@@ -1,7 +1,7 @@
 """The public board API shared by simulator and hardware backends."""
 
 from abc import ABC, abstractmethod
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from functools import cached_property
@@ -12,7 +12,7 @@ from esp32tl.boards import BoardProfile
 from esp32tl.flash import FlashSnapshot, Namespaces
 from esp32tl.interfaces.bluetooth import Bluetooth
 from esp32tl.interfaces.condition import Condition, FirstFrom
-from esp32tl.interfaces.console import Clocked, Console
+from esp32tl.interfaces.console import Clocked, Console, ConsoleLine
 from esp32tl.interfaces.display import Display
 from esp32tl.interfaces.gnss import Gnss
 from esp32tl.interfaces.i2c import I2cBus
@@ -113,6 +113,58 @@ _IDF_RESET_REASONS: dict[str, dict[int, str]] = {
 }
 # The hints a software reset takes as its reason; any other is ESP_RST_SW (get_reset_reason).
 _HINTED = {4: "ESP_RST_PANIC", 5: "ESP_RST_INT_WDT", 6: "ESP_RST_TASK_WDT", 9: "ESP_RST_BROWNOUT"}
+
+
+# Every value of ESP-IDF's `esp_reset_reason_t` (components/esp_system/include/esp_system.h,
+# v5.3.6 to v6.1): what `Boot.idf_reason` can be, and what `board.watch_resets(allow=...)` takes.
+IDF_RESET_REASONS = (
+    "ESP_RST_UNKNOWN",
+    "ESP_RST_POWERON",
+    "ESP_RST_EXT",
+    "ESP_RST_SW",
+    "ESP_RST_PANIC",
+    "ESP_RST_INT_WDT",
+    "ESP_RST_TASK_WDT",
+    "ESP_RST_WDT",
+    "ESP_RST_DEEPSLEEP",
+    "ESP_RST_BROWNOUT",
+    "ESP_RST_SDIO",
+    "ESP_RST_USB",
+    "ESP_RST_JTAG",
+    "ESP_RST_EFUSE",
+    "ESP_RST_PWR_GLITCH",
+    "ESP_RST_CPU_LOCKUP",
+)
+
+
+def allowed_resets(allow: Iterable[str]) -> tuple[str, ...]:
+    """The reset reasons `board.watch_resets(allow=...)` was given, checked: each an
+    `esp_reset_reason()` name of `IDF_RESET_REASONS` or a ROM name of `RESET_REASONS`."""
+    if isinstance(allow, str | bytes) or not isinstance(allow, Iterable):
+        raise TypeError(
+            f"board.watch_resets: allow is {allow!r}, not a list of reset reasons, as"
+            ' ["ESP_RST_SW"]'
+        )
+    names = list(allow)
+    for name in names:
+        if not isinstance(name, str):
+            raise TypeError(
+                f"board.watch_resets: {name!r} in allow is not a reset reason's name, as"
+                ' "ESP_RST_SW"'
+            )
+        if name not in IDF_RESET_REASONS and name not in RESET_REASONS.values():
+            raise ValueError(
+                f"board.watch_resets: {name!r} is not a reset reason; allow takes"
+                " esp_reset_reason() names, as ESP_RST_SW, or the ROM's, as SW_CPU_RESET"
+            )
+    return tuple(names)
+
+
+def allows(allow: Iterable[str], boot: "Boot") -> bool:
+    """Whether `allow`, from `allowed_resets`, names `boot`'s reset: its `idf_reason` or its ROM
+    `reason`."""
+    names = set(allow)
+    return boot.reason in names or (boot.idf_reason is not None and boot.idf_reason in names)
 
 
 # The kinds of reset `board.reset(kind=...)` gives. "en" pulses the chip's EN pin, a power-on
@@ -234,6 +286,46 @@ class Sleep:
     earliest: Duration
     latest: Duration
     wakes: frozenset[str]
+
+
+class UnexpectedReset(AssertionError):
+    """The chip booted again through a reset the firmware caused, which `board.watch_resets()`
+    does not allow: the test's wait ends at the turn that saw it, before its condition is asked
+    again. `boot` is the new boot, `console` the lines the boot before it printed, the last
+    `CONSOLE_BEFORE_RESET` of them at most, and `waiting` the wait it interrupted, as "the wait
+    up to 65 s for 'ready' on the console", or `None` when no wait raised it and the test's
+    teardown does."""
+
+    def __init__(
+        self, boot: Boot, console: Sequence[ConsoleLine], waiting: str | None = None
+    ) -> None:
+        self.boot: Boot = boot
+        self.console: tuple[ConsoleLine, ...] = tuple(console)
+        self.waiting: str | None = waiting
+        reason = boot.reason if boot.idf_reason is None else f"{boot.reason}, {boot.idf_reason}"
+        ended = (
+            f"it interrupted {waiting}"
+            if waiting is not None
+            else "no wait of the test's raised it before the test ended"
+        )
+        message = (
+            f"boot {boot.number} at {boot.at} is {reason}: a reset the firmware caused, which"
+            f" board.watch_resets() does not allow; {ended}."
+        )
+        if self.console:
+            # Each with its time, as the run report shows the board's times.
+            message += " The console before it:\n" + "\n".join(
+                f"  {line.at.ns // 10**9}.{line.at.ns % 10**9:09d} s  {line.text}"
+                for line in self.console
+            )
+        else:
+            message += f" Boot {boot.number - 1} printed no line on the console before it."
+        super().__init__(message)
+
+
+# How many of the lines the boot before printed an `UnexpectedReset` keeps: a panic's report, its
+# register dump and its backtrace, with the lines before it.
+CONSOLE_BEFORE_RESET = 30
 
 
 def reset_reason(cause: int) -> str:
@@ -414,6 +506,25 @@ class Board(ABC):
         return Condition(
             FirstFrom(lambda: self.sleeps, len(self.sleeps), lambda _: True), "the next deep sleep"
         )
+
+    @abstractmethod
+    def watch_resets(self, *, allow: Iterable[str] = ()) -> None:
+        """From this call on, a boot through a reset the firmware caused makes the wait under way
+        raise `UnexpectedReset` at the first turn after it, before its condition is asked again;
+        unless `allow` names its reason, an `esp_reset_reason()`
+        name as `"ESP_RST_SW"` matched against `Boot.idf_reason`, or a ROM name as
+        `"SW_CPU_RESET"` matched against `Boot.reason`. The test's own `reset()`, the power-on
+        reset after its `power_on()`, and a wake from a deep sleep in `sleeps` are never
+        unexpected. Called again, it replaces `allow`. Before or after `power_on()`."""
+
+    @abstractmethod
+    def stop_watching_resets(self) -> None:
+        """Ends `watch_resets()`, and drops an `UnexpectedReset` no wait has raised yet."""
+
+    def _unexpected_reset_at_teardown(self) -> BaseException | None:
+        """The `UnexpectedReset` no wait raised, for the `board` fixture's teardown to fail the
+        test with, once; `None` when there is none, or the backend sees no resets."""
+        return None
 
     @property
     @abstractmethod

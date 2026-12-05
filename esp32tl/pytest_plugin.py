@@ -83,6 +83,8 @@ APP_PATH = "esp32tl_app_path"
 BUILD_DIR = "esp32tl_build_dir"
 PROFILE_NAME = "esp32tl_board_profile"
 PROFILE_PATH = "esp32tl_board_profile_path"
+# Has every test that uses `board` call `board.watch_resets()` before its body runs.
+WATCH_RESETS = "esp32tl_watch_resets"
 # Shows the run on the board's clock in the report of a test that passed too.
 SHOW_RUN_OPTION = "--esp32tl-show-run"
 # The board of the test that is running, for the session's `card_cache`.
@@ -131,6 +133,21 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         f" the configuration file's directory; not with {PROFILE_NAME}",
         default="",
     )
+    parser.addini(
+        WATCH_RESETS,
+        "true: every test that uses board calls board.watch_resets() before its body, so that a"
+        " reset the firmware causes fails the wait it interrupts (default: false)",
+        default="false",
+    )
+
+
+def watch_resets(config: pytest.Config) -> bool:
+    """`esp32tl_watch_resets`: `true` or `false`, in any case."""
+    raw = config.getini(WATCH_RESETS)
+    value = str(raw).strip().lower()
+    if value not in ("true", "false"):
+        raise pytest.UsageError(f"{WATCH_RESETS} must be true or false, not {str(raw).strip()!r}")
+    return value == "true"
 
 
 def card_cache_limit(config: pytest.Config) -> int:
@@ -154,6 +171,8 @@ class ProjectDefaults:
 
 
 DEFAULTS = pytest.StashKey[ProjectDefaults]()
+# `esp32tl_watch_resets`, read once, at configure.
+WATCHING = pytest.StashKey[bool]()
 
 
 def project_defaults(config: pytest.Config) -> ProjectDefaults:
@@ -207,6 +226,7 @@ def project_defaults(config: pytest.Config) -> ProjectDefaults:
 def pytest_configure(config: pytest.Config) -> None:
     card_cache_limit(config)
     config.stash[DEFAULTS] = project_defaults(config)
+    config.stash[WATCHING] = watch_resets(config)
     # pytest applies later filters first: keep the consumer's ini and -W choices authoritative.
     config.getini("filterwarnings").insert(
         0,
@@ -680,6 +700,8 @@ def board(
     failing = True
     request.config.stash[RUNNING_BOARD] = backend
     try:
+        if request.config.stash.get(WATCHING, False):
+            backend.watch_resets()
         yield backend
     finally:
         del request.config.stash[RUNNING_BOARD]
@@ -701,6 +723,11 @@ def board(
                     " board.power_on(): it ran no firmware",
                     pytrace=False,
                 )
+            # A reset no wait raised, as one after the test's last wait returned; a test that
+            # failed already, or saw the run end, has its error.
+            unexpected = backend._unexpected_reset_at_teardown()
+            if unexpected is not None and not request.node.stash.get(DID_NOT_PASS, False):
+                raise unexpected
             failing = False
         finally:
             # The link's warnings, the run's stats and the bytes on each route, in the report of

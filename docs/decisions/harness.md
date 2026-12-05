@@ -6360,3 +6360,81 @@ and wherever the test listens with it.
 
 **Rejected:** a `next_connection` that consumes, or a `connection` property for the latest.
 `connections` is a history and `next_connection` starts at its call, as every `next_*` does.
+
+## A test opts in to having its waits fail at a reset the firmware caused
+
+Status: decided (#392)
+
+A firmware that panics, overflows a stack, trips a watchdog or calls `esp_restart()` in the middle
+of a test left the test's wait to run to its deadline and fail with `NeverHappened` for something
+that was never going to come, or let a condition that the reboot made true pass. The boot record
+says what happened; `board.watch_resets(*, allow=())` makes it the test's error:
+`UnexpectedReset`, an `AssertionError` as `NeverHappened` is, exported from `esp32tl`, with the
+`boot`, the `console` lines before it and the wait it interrupted, `waiting`.
+
+It is opt-in, per test or for a suite with the `esp32tl_watch_resets` ini option, because every
+reset failing would break the tests whose subject is a restart, a watchdog or a deep sleep, and
+today's tests of them. Without `allow`, three kinds of boot are never unexpected, since the test
+caused or arranged them: a boot from the test's own `board.reset()`, of any kind; the power-on
+reset after its `board.power_on()` that follows a `power_off()`; and a `DEEPSLEEP_RESET` after a
+sleep the runner reported for the boot before it. The backend knows the first two by the board's
+time of the test's input, which the runner resets the chip at (protocol 5.5), each used once, so a
+firmware reset right after the test's is still the firmware's.
+
+`allow` takes `esp_reset_reason()` names, matched against `Boot.idf_reason`, because that is how
+the firmware's author names a reset and it is the only name that tells `esp_restart()` from a
+panic. It also takes the ROM's names, matched against `Boot.reason` for every boot, not only for
+one whose `idf_reason` is `None` as the issue suggested: a ROM name that silently matched nothing
+on a chip with an `idf_reason` table would be a trap, and `SW_CPU_RESET` meaning "every software
+CPU reset, restart and panic alike" is what the name says. A name of neither list is a
+`ValueError` that names both kinds; a string in place of a list is a `TypeError`, since iterating
+it would allow letters. Calling `watch_resets` again replaces `allow`, and keeps an error no wait
+has raised; `stop_watching_resets()` ends watching and drops that error, since a test that stops
+watching has said the resets no longer concern it.
+
+The backend judges each `reset` in the link's thread and hands the error to `HeldClock` through
+`interrupt`, a channel beside `fail` rather than `fail` itself: the error needs the wait it
+interrupted, which only the test's thread knows, so the channel takes a function of `waiting`; and
+a handler's error and a reset are independent things the test may meet in one turn. `_advance`
+raises the interruption first, before a handler's error and before the run's end, once the next
+turn has come and before the wait asks its condition again, so that a condition the reboot made
+true (a line going off and on, a boot-time console line) cannot hide the reset. Only the first
+reset before a wait raises, as with `fail`: the first is the cause, and what follows it is its
+consequence.
+
+The console part of the error is the last 30 lines of the boot that reset, picked by index in the
+console's line list at the reset, so that no cursor moves and the lines of an earlier boot do not
+pass for this one's. 30, not the 20 the issue suggested: an Xtensa panic's report, its register
+dump and its backtrace are about 20 lines on their own, and the lines before them say what the
+firmware was doing.
+
+The ini option, not a recipe for an autouse fixture in the documentation, because a suite-wide
+default is what the other `esp32tl_*` options are, it needs no code in each project, and the
+`board` fixture calls `watch_resets()` before the test's body, where a project's own fixture could
+come after another fixture that waits. A value other than `true` or `false`, in any case, is a
+usage error before collection, as the other options' bad values are.
+
+Every reset comes during a wait: the link takes the `reset` in its thread before the turn after it,
+and the run stands still between waits, so that wait raises it. The `board` fixture's teardown is
+a safety net beside that: an error no wait raised, which only a `reset` taken in as the run ends
+could leave, fails the test there, with `waiting` `None`, unless the test's setup or call did not
+pass: it has its own error, and a test that saw the run end has said so.
+
+On serial, which does not see the chip's resets, `watch_resets()` checks `allow` and watches
+nothing, and the report says so once: skipping the test, as `board.boots` does, would skip every
+test of a suite that opted in with the ini option on hardware.
+
+**Rejected:** failing every unexpected reset by default. Tests of restarts, watchdogs and deep
+sleep, and every test that resets from its own firmware on purpose, would each need an opt-out.
+
+**Rejected:** matching panic text on the console (`Guru Meditation`, `stack overflow`) as the
+trigger. It depends on the firmware's panic and log configuration and on the ESP-IDF version, and
+it misses `esp_restart()` and the watchdogs that print nothing; the boot record misses none.
+
+**Rejected:** a check only at teardown. It cannot stop the wait, which still runs to its deadline
+and fails on the wrong cause first.
+
+**Rejected:** a turn right after each reset while watching, a `latency` on every wait as
+`wait_for_wake` has. The latency applies to every event the link sends, so each wait would take a
+turn within it of every `uart_tx`, `gpio_out` and `eth_tx`; a wait on a condition already takes a
+turn every 100 ms, which bounds how late the error comes, and a `board.wait` raises it at its end.

@@ -16,7 +16,7 @@ import tempfile
 import threading
 import time
 import weakref
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -36,7 +36,7 @@ from esp32tl.boards.capabilities import CapabilityError, Request
 from esp32tl.flash import FlashSnapshot, Namespaces
 from esp32tl.interfaces import BoardOff, NeverHappened, RunEnded, SourceError
 from esp32tl.interfaces.bluetooth import Bluetooth
-from esp32tl.interfaces.board import Board, Boot, ResetKind, Sleep, warm_reset
+from esp32tl.interfaces.board import Board, Boot, ResetKind, Sleep, allowed_resets, warm_reset
 from esp32tl.interfaces.condition import waiting
 from esp32tl.interfaces.console import ConsoleLines
 from esp32tl.interfaces.display import Display
@@ -238,6 +238,12 @@ class PlatformioApp(IdfApp):
         return self._table
 
 
+# The report's line for a test that called `board.watch_resets()`.
+WATCHES_NOTHING = (
+    "serial: the backend does not see the chip's resets; board.watch_resets() watches nothing"
+)
+
+
 class Serial(Board):
     """The real board. power_on is a reset, and so is reset; the test cannot switch the board's
     power, nor see the chip's resets. Hardware also runs outside the test's waits."""
@@ -275,6 +281,8 @@ class Serial(Board):
         self._error: str | None = None
         self._closed = False
         self._ended_at = 0
+        # Whether the test called `watch_resets()`, which watches nothing here: the report says so.
+        self._watched = False
         self._files: dict[Path, tuple[str, str]] = {
             Path(f.file_path).resolve(): ("artifact", "app") for f in dut.app.flash_files
         }
@@ -324,6 +332,18 @@ class Serial(Board):
 
     def power_off(self) -> None:
         self._skip("serial: the backend cannot switch the board's power")
+
+    def watch_resets(self, *, allow: Iterable[str] = ()) -> None:
+        """Checks `allow` and watches nothing: the backend does not see the chip's resets. Unlike
+        `boots`, it does not skip the test, so that a suite that watches runs on hardware too; the
+        report says so, once."""
+        names = allowed_resets(allow)
+        self._watched = True
+        call = f"board.watch_resets(allow={list(names)!r})" if names else "board.watch_resets()"
+        self.log.test(self.now.ns if self.powered else 0, f"{call}: watches nothing on serial")
+
+    def stop_watching_resets(self) -> None:
+        self.log.test(self.now.ns if self.powered else 0, "board.stop_watching_resets()")
 
     def reset(self, kind: ResetKind = "en") -> None:
         """Pulses EN through the adapter's RTS, as power_on does. Any other `kind` skips the
@@ -659,6 +679,8 @@ class Serial(Board):
         ]
         if self._console.tapped is not None:
             lines.append(f"console: tapped into {self._console.tapped.path}")
+        if self._watched:
+            lines.append(WATCHES_NOTHING)
         if self._error:
             lines.append(self._error)
         if run:
