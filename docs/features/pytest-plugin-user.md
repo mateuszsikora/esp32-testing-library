@@ -1437,8 +1437,9 @@ device there: before `board.power_on()`, `bus.device(address, pointer=1, content
 register device at the 7-bit `address`, and the firmware's transactions to that address reach it
 from power-on. Every other address gets a NACK, as on a board where nothing answers it, and
 ESP-IDF's `i2c_master` returns `ESP_ERR_INVALID_STATE`. A device is a register file, not a
-particular part: what an expander, a touch controller or a sensor does on top of its registers is
-the test's to write, from what the firmware wrote and with `set`, as a model of a UART is.
+particular part: what an expander, [a touch controller](#a-touch-controller) or a sensor does on
+top of its registers is the test's to write, from what the firmware wrote and with `set`, as a
+model of a UART is.
 
 - `pointer` is how many bytes of each write the device takes as its register pointer, big-endian:
   `1`, a part with 8-bit registers, 256 bytes; `2`, one with 16-bit addresses, as an EEPROM, 65,536
@@ -1512,6 +1513,111 @@ What it refuses:
 The report of a test that has devices lists each with its writes and reads, under
 `i2c.<bus>: SDA GPIO N, SCL GPIO N`, and `user_properties` has them under `i2c`
 ([esp32sim backend](esp32sim-backend-user.md)).
+
+#### A touch controller
+
+A capacitive touch controller is a register device whose touch report the test writes. This is a
+recipe for one family, the GT911 as Espressif's `esp_lcd_touch_gt911` 1.2.2 reads it, and not a
+model of the part: esp32tl has none
+([decision](../decisions/harness.md#a-test-puts-register-devices-on-a-profiles-i2c-bus-and-writes-a-parts-behaviour-on-top)).
+Other controllers, the FT6x36, the CST816 and the rest, follow the same pattern with their own
+registers, read from their drivers.
+
+The driver reads the status at `0x814E`. When its bit 7, "a report is ready", is clear, the driver
+writes `0x00` back and keeps the points it read last; when it is set, it drops its points, takes
+the number of points from bits 0 to 3, reads that many 8-byte points from `0x814F` on, and writes
+`0x00` to `0x814E` to clear the report. A count of 0, or more than 5, leaves it with no points.
+So a press is a ready status with one point, and a release a ready status with none, `0x80`:
+`0x00` says that nothing new has happened, and the driver goes on reporting the press. The 7-bit
+address is `0x5D` (`ESP_LCD_TOUCH_IO_I2C_GT911_ADDRESS`), or `0x14` on a board that strapped the
+part to its backup address; the registers have 16-bit addresses, so `pointer=2`. Press, action,
+release, against a firmware that prints `touch ready` once it has made the driver, waits 20 ms
+between polls, prints `menu opened` for a press on its button and `released` when the points go:
+
+```python
+from esp32tl import Board, I2cDevice
+from esp32tl.units import ms, seconds
+
+STATUS = 0x814E  # bit 7: a report is ready; bits 0-3: how many points, 0 to 5
+POINT = 0x814F   # the byte after STATUS, so one set writes both: 8 bytes a point, as
+                 # track id, x, y, size (little-endian), reserved
+
+
+def report(board: Board, touch: I2cDevice, status: int, points: bytes = b"") -> None:
+    """Puts a touch report in and returns once the driver has read it; puts it in again, a
+    millisecond on, when the driver's clear wiped it before the driver read it."""
+    for _ in range(5):
+        start = len(touch.reads)
+        cleared = touch.next_write(register=STATUS)  # armed before the set
+        touch.set(STATUS, bytes([status]) + points)  # the status and its points in one set
+        board.wait_until(cleared, within=seconds(1))
+        if any(r.register == STATUS and r.data[0] & 0x80 for r in touch.reads[start:]):
+            return
+        board.wait(ms(1))
+    raise AssertionError(f"{touch.name}: the driver cleared the report 5 times unread")
+
+
+def press(board: Board, touch: I2cDevice, x: int, y: int) -> None:
+    point = bytes([0]) + x.to_bytes(2, "little") + y.to_bytes(2, "little") + b"\x10\x00\x00"
+    report(board, touch, 0x81, point)  # ready, one point
+
+
+def release(board: Board, touch: I2cDevice) -> None:
+    report(board, touch, 0x80)  # ready, no points: not 0x00, which says nothing new
+
+
+def test_a_tap_on_the_button_opens_the_menu(board: Board):
+    touch = board.i2c("main").device(0x5D, pointer=2, contents={0x8140: b"911"})
+    board.power_on()
+    board.console.expect_exact("touch ready", timeout=5)
+
+    press(board, touch, 120, 40)
+    board.console.expect_exact("menu opened", timeout=1)
+
+    release(board, touch)
+    board.console.expect_exact("released", timeout=1)
+```
+
+- **`report` arms `next_write(register=STATUS)` before the `set`.** A condition's boundary is its
+  call, so a write the driver made before the report was in cannot satisfy it. The driver's clear
+  after it is a sign that the driver has looked, not that it took the report: this driver writes
+  `0x00` to `0x814E` at every poll, ready or not. So `report` also checks the driver's reads since
+  the `set` for a status with bit 7 set; the read comes before its clear, so by the time the clear
+  is in `writes` the read is in `reads`. The status and the point after it go in one `set`, which
+  the device takes whole between two transfers of the firmware's, so the driver never reads a ready
+  status without its point.
+- **A `set` that lands between the driver's read of the status and its clear is wiped by the
+  clear**, as a report the part raised there would be. In the image below the driver's read of the
+  status and its clear are 122 µs apart, once a poll, and a wait ends on the link's turns, so a
+  test's instant falls in that gap now and then, and at the same point of the poll for as long as
+  the turns and the polls keep their periods: 2 of 800 reports in a sweep of the image below. Hence
+  the check, and the millisecond `report` lets the board run before it puts the report in again: a
+  real GT911 raises its report again at its next scan while a finger stays down. Without the check,
+  a test that waits for the clear alone passes without the driver having read the report, and the
+  action it expects does not come.
+- **The registers the driver reads at init go into `contents`.** `esp_lcd_touch_new_i2c_gt911`
+  reads the product ID, 3 bytes at `0x8140`, and the configuration version, 1 byte at `0x8047`,
+  and logs them (`TouchPad_ID:0x39,0x31,0x31`, `TouchPad_Config_Version:0`); it reads no
+  resolution and checks neither, so without `contents` it logs zeros and goes on. A driver that
+  checks the ID, or reads a resolution, needs those bytes declared.
+- **Bit 4 of the status stays clear.** Built with `CONFIG_ESP_LCD_TOUCH_MAX_BUTTONS` above 0, the
+  driver reads a ready status with bit 4 set as the touch keys at `0x8093`, not as points.
+- **A polling driver needs nothing more. A driver that waits on the controller's interrupt pin**
+  (`int_gpio_num` with an `interrupt_callback`) needs the test to pulse that pin in `report`, after
+  the `set` and before the wait, with `board.lines.drive(line, level)` on a line the project's
+  profile names: to the active level, then `board.wait(...)` for as long as the part holds it, then
+  back. Two `drive`s with no wait between them are at one instant of the board's, a pulse of no
+  width. The driver takes the edge that `levels.interrupt` names, rising when it is 1, falling when
+  0. With both `rst_gpio_num` and `int_gpio_num` and an `esp_lcd_touch_io_gt911_config_t`, the
+  driver drives the interrupt pin itself during the reset to choose the address, so the test drives
+  it only after the driver has made it an input. `TODO(owner): the interrupt case has not been run
+  against firmware, only the polling one has; whether esp32sim raises the GPIO interrupt for a
+  pulse, and from which width, is not checked.`
+
+The example ran against an ESP32-S3 image built for the check only, not kept in `firmware/`: ESP-IDF
+v5.3.6, `esp_lcd_touch_gt911` 1.2.2 (with `esp_lcd_touch` 1.2.1) on `esp_lcd_new_panel_io_i2c` with
+`ESP_LCD_TOUCH_IO_I2C_GT911_CONFIG()`, the bus on SDA GPIO 8 and SCL GPIO 9, no reset or interrupt
+pin, on the `esp32-s3-devkitc` profile's `i2c.main`.
 
 ### The display
 

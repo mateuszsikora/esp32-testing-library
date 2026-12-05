@@ -6136,6 +6136,50 @@ every part that answers from registers; a part model can be written on top of it
 change to the wire. **Rejected:** a device declared after power-on, hot-plugged: no consumer has
 needed it, and the runner would have to attach a device esp32sim asks for only at a reset.
 
+**Touch controllers are documented as a recipe on the register device (#393), and the rejection
+of part models stands.** A consumer on 0.6.0 released a touch by writing `0x00` to the status and
+found the press stuck; [a touch controller](../features/pytest-plugin-user.md#a-touch-controller)
+shows press, action and release for a GT911, with no new API. The register map and the behaviour
+it relies on were read from Espressif's `esp_lcd_touch_gt911` 1.2.2, the component registry's
+latest release (`esp_lcd_touch_gt911.c`, as in `espressif/esp-bsp` master at `658b037c`):
+
+- the registers: `#define ESP_LCD_TOUCH_GT911_READ_KEY_REG (0x8093)`, `#define ESP_LCD_TOUCH_GT911_READ_XY_REG
+  (0x814E)`, `#define ESP_LCD_TOUCH_GT911_CONFIG_REG (0x8047)` and `#define
+  ESP_LCD_TOUCH_GT911_PRODUCT_ID_REG (0x8140)`;
+- the status: `err = touch_gt911_i2c_read(tp, ESP_LCD_TOUCH_GT911_READ_XY_REG, buf, 1);`;
+- bit 7 clear, a clear written and the points kept: `if ((buf[0] & 0x80) == 0x00) {
+  touch_gt911_i2c_write(tp, ESP_LCD_TOUCH_GT911_READ_XY_REG, clear);`, with nothing else in the
+  branch;
+- bit 7 set: `tp->data.points = 0;`, then `touch_cnt = buf[0] & 0x0f; if (touch_cnt > 5 ||
+  touch_cnt == 0) { touch_gt911_i2c_write(tp, ESP_LCD_TOUCH_GT911_READ_XY_REG, clear); return
+  ESP_OK; }`, else `touch_gt911_i2c_read(tp, ESP_LCD_TOUCH_GT911_READ_XY_REG + 1, &buf[1],
+  touch_cnt * 8);` and `err = touch_gt911_i2c_write(tp, ESP_LCD_TOUCH_GT911_READ_XY_REG, clear);`;
+  a point is `track_id = buf[(i * 8) + 1]`, `x = ((uint16_t)buf[(i * 8) + 3] << 8) + buf[(i * 8) +
+  2]`, `y` and `strength` likewise from the next four bytes;
+- bit 4, with `CONFIG_ESP_LCD_TOUCH_MAX_BUTTONS > 0`, checked before the points: `} else if
+  ((buf[0] & 0x10) == 0x10) {`, the keys read from `ESP_LCD_TOUCH_GT911_READ_KEY_REG`;
+- at init, `touch_gt911_read_cfg`: `touch_gt911_i2c_read(tp, ESP_LCD_TOUCH_GT911_PRODUCT_ID_REG,
+  (uint8_t *)&buf[0], 3)` and `touch_gt911_i2c_read(tp, ESP_LCD_TOUCH_GT911_CONFIG_REG, (uint8_t
+  *)&buf[3], 1)`, logged and not checked.
+
+The issue's map held, with three corrections: the driver reads no resolution at init but the
+configuration version at `0x8047`; it writes the clear at every poll, ready or not, so
+`next_write(register=0x814E)`, which the issue suggested as the sign that the report was read, is
+satisfied by a poll that did not read it: the example arms it before the `set` and then also checks
+the driver's reads for a status with bit 7 set; and bit 4 of the status means touch keys to a
+driver built with buttons. A `set` that lands between the driver's read of the status and its clear
+(122 µs apart in the check's image) is wiped by the clear; a sweep of 800 reports at shifted
+instants lost 2, at the same point of the poll each time, so the example's `report` lets the board
+run 1 ms and puts the report in again, up to 5 times, and 400 presses and releases through it all
+reached the firmware. **Rejected:** waiting for a poll's clear before the `set`, so that the `set`
+falls after it: a wait ends on the link's turns, not at the clear, so the test's instant after it
+is anywhere in the poll. The example ran against an ESP32-S3 image
+built for the check only (ESP-IDF v5.3.6, `esp_lcd_touch_gt911` 1.2.2 in polling mode), which
+also showed `0x00` keeping the press and `0x80` ending it. **Rejected:** a validation image for it
+in `firmware/`: it would test the recipe's text, not esp32tl, and the I2C transfers it makes are
+those `firmware/i2c_devices` already runs. The interrupt-pin case is described from the driver's
+source and not run.
+
 ## The test talks WebSocket to the device's server with network.websocket, on the network's TCP
 
 Status: decided (#380)

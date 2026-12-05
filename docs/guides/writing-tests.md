@@ -616,6 +616,14 @@ Where a test can put a model of its own today:
   clock, and replays only in a run on the wall clock
   ([real source](../features/real-source-user.md#recording-what-crosses-the-route)).
 
+- **A part on an I2C bus.** `board.i2c(bus).device(address, pointer=..., contents=...)`, before
+  power-on, puts a register file at an address of the profile's `i2c.<bus>`; what the part does on
+  top of its registers is the test's, from `writes` and `reads` and with `set`
+  ([I2C devices](../features/pytest-plugin-user.md#i2c-devices)). A touch controller, with a press,
+  the action it causes and a release, is written out for a GT911 in
+  [a touch controller](../features/pytest-plugin-user.md#a-touch-controller); an expander's ports
+  are the example before it.
+
 A model belongs in your tests when it speaks your product's vocabulary, as a service that answers
 your backend's API does; one that speaks only a protocol or a part's datasheet belongs in esp32tl.
 
