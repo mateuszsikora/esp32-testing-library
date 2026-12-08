@@ -100,11 +100,11 @@ profile:
 | `rgb_panel_bounce` | `esp32s3` | `rgb_panel` with `firmware/rgb_panel_bounce/sdkconfig.defaults`: an 800 x 480 panel at a 16 MHz pixel clock, its frame buffers in octal PSRAM behind ESP-IDF's bounce buffers ([below](#rgb_panel)) |
 | `i2c_devices` | the three | Its default bus, the `[i2c.main]` of the chip's devkit profile: SDA GPIO 8 and SCL GPIO 9 on the S3, 1 and 3 on the C3, 2 and 3 on the C6. Not for the P4 and the S31, which match no I2C device by its pins in esp32sim ([below](#i2c_devices)) |
 | `sdspi` | the three | ESP-IDF's `examples/storage/sd_card/sdspi`, unmodified, on its default pins for the chip: SCLK GPIO 2, MOSI 4, MISO 5 and CS 8 on the S3, SCLK 5, MOSI 4, MISO 6 and CS 1 on the C3 and the C6, which the devkit profiles give UART1 and I2C, so its tests take the `[sd_card]` of `tests/boards/esp32-s3-sd.toml`, `esp32-c3-sd.toml` and `esp32-c6-sd.toml`. Its driver reads through GP-SPI RX DMA. Not for the P4 and the S31, whose GP-SPI esp32sim gives the board no pins (G6, G7) |
-| `persistence` | `esp32s31` | Nothing; the `esp32-s31-module` profile has no SD card slot, so `sd` is -1. `tests/test_flash_snapshot.py` reads its `boots` from the flash while it runs ([below](#persistence)) |
+| `persistence` | `esp32s31` | Its RTC and RAM counts start again at 1 after `esp_restart()`, because esp32sim's S31 reset makes the chip's SRAM and LP memory anew; the `esp32-s31-module` profile has no SD card slot, so `sd` is -1. `tests/test_flash_snapshot.py` reads its `boots` from the flash while it runs ([below](#persistence)) |
 | `hello_world_rev1` | `esp32p4` | ESP-IDF's `hello_world` with `firmware/hello_world_rev1/sdkconfig.defaults`: `CONFIG_ESP32P4_SELECTS_REV_LESS_V3=y` and `CONFIG_ESP32P4_REV_MIN_100=y`, for P4 revisions below v3.0 (v0.x, v1.x), which the runner runs on esp32sim's rev < 3 model |
 
 The images that need what esp32sim does not model on these chips, a wake from deep sleep
-(`timer_wake`, `deep_sleep`, `persistence`) or Bluetooth Classic
+(`timer_wake`, `deep_sleep`) or Bluetooth Classic
 (`bt_spp_initiator`), are not built for them, nor `sd_remount`, whose SD card `sdspi` covers on
 these chips, nor, for the P4 and the S31, an SD card (`sdspi`), I2C devices
 (`i2c_devices`) and those that need a UART
@@ -112,8 +112,9 @@ route (`nmea_reader`), Wi-Fi (`http_request`) or Bluetooth (`gatt_server`, `gatt
 `gatt_security_server`)
 ([issue #229](https://github.com/mateuszsikora/esp32-testing-library/issues/229)). `reset_reasons`
 is built for all five although its last boot sleeps: what it checks comes before the sleep, and
-`persistence` for the S31 alone, which keeps the firmware's flash writes in esp32sim's cache until a
-reset. `tests/test_chips.py` runs most of these images; `tests/test_flash_snapshot.py` runs
+`persistence` for the S31 alone, whose esp32sim model keeps the firmware's flash writes in its cache
+until a reset: on the other chips the flash is one array, which the classic image's tests already
+read. `tests/test_chips.py` runs most of these images; `tests/test_flash_snapshot.py` runs
 `persistence@esp32s31`, `tests/test_sdspi.py` runs `sdspi`,
 `tests/test_i2c_firmware.py` `i2c_devices`, `tests/test_rgb_panel.py` the RGB panel images,
 `tests/test_flash_size.py` `hello_world_8mb`, and `tests/test_ble.py` the BLE ones against the
