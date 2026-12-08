@@ -28,8 +28,11 @@ reports no UART pins on these chips, so a route would only skip its tests
 ESP32-S31 devkit yet, so its profile is a module's. Their `flash_mb` is the module's, 8 MB on the S3's and the C6's, and the esp32sim
 backend gives the chip that flash ([the flash a run gets](#the-flash-a-run-gets)). On these chips esp32sim does not
 model everything it does on the classic ESP32: a test that asks for a display on the C3 or the
-C6, or for an SD card or I2C devices on the P4 or the S31, is skipped with the reason
-([esp32sim backend](esp32sim-backend-user.md#chips-other-than-the-classic-esp32)).
+C6 is skipped with the reason
+([esp32sim backend](esp32sim-backend-user.md#chips-other-than-the-classic-esp32)). The bundled P4
+and S31 profiles have no SD card slot and no I2C bus, so the `sd_card` fixture or `board.i2c(...)`
+fails there at once (`the board profile esp32-p4-function-ev-board has no sd_card; its interfaces
+are …`); a profile of the test's own that declares them reaches the skip when the test uses them.
 
 Every profile also has `wifi`, the chip's Wi-Fi station, and `bluetooth`, its Bluetooth
 controller: every chip a profile may name but the ESP32-P4 has both radios, so a profile does not
