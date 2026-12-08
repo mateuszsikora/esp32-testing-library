@@ -402,7 +402,7 @@ workers at a load average of 11 to 24, and pass alone and in the next full run. 
 `--runs`, `--load` and pytest's `-n` are there to look for that: run them on the same tests
 before taking a difference for the firmware's, and again for the next report.
 
-What can follow wall time was read in the code, at esp32sim 357b0e5, and again at `cecd69c`:
+What can follow wall time was read in the code, at esp32sim 357b0e5, again at `cecd69c`, and at `2601f2a`, whose new reads are in tests and the web page alone:
 
 - The runner reads the socket only in the peer's turn, while the guest stands still
   (`SocketLink::recv` in `runner/src/transport.rs`). `POLL` (20 ms) bounds a blocked read or

@@ -1,0 +1,11 @@
+# An ESP32-S3 devkit with an SD card slot on the pins ESP-IDF's storage/sd_card/sdspi example takes
+# on this chip by default (its Kconfig, ESP-IDF v5.3.6), so the example runs unmodified. The
+# devkit profile has its UART and I2C routes on some of these pins.
+name = "esp32-s3-sd"
+chip = "esp32s3"
+
+[sd_card]
+sclk = 2
+mosi = 4
+miso = 5
+cs = 8

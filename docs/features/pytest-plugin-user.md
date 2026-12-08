@@ -332,7 +332,7 @@ installed beside esp32tl ([parallel execution](#parallel-execution)). On the ser
 to; the chips that backend runs, and the profiles it refuses, are in
 [builds and flashing](serial-backend-user.md#builds-and-flashing).
 
-A test that asks for what esp32sim does not model on a chip, an SD card on the S3 for example, is
+A test that asks for what esp32sim does not model on a chip, a display on the C3 for example, is
 skipped in that chip's job with the reason
 ([chips other than the classic ESP32](esp32sim-backend-user.md#chips-other-than-the-classic-esp32)),
 and runs in the others. `-ra`, in `addopts` above, lists each job's skips with their reasons, so

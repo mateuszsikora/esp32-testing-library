@@ -1,8 +1,10 @@
 """ESP-IDF's storage/sd_card/sdspi example, unmodified, with the runner's SD card model in the
 board profile's slot (plan M7): the test prepares a FAT image with mtools, the example mounts it
 over SPI, writes, renames and reads its files, and the test reads them back from the image with
-mtools. Also what the card's fault rules do to the example, and what a test that uses the
-`sd_card` fixture out of order sees. Needs `make firmware` (sdspi) and mtools.
+mtools. The same on the ESP32-S3, the ESP32-C3 and the ESP32-C6, whose SD SPI driver reads through
+GP-SPI RX DMA. Also what the card's fault rules do to the example, and what a test that uses the
+`sd_card` fixture out of order sees. Needs `make firmware` (sdspi, and its builds for the three
+chips) and mtools.
 """
 
 import itertools
@@ -409,3 +411,36 @@ def test_the_slot_used_out_of_order_fails_the_test(
             " console, uart.gnss, lines.alarm, wifi, bluetooth, display",
         ]
     )
+
+
+def on_chip(chip: str) -> type:
+    """The example on another chip, with a profile of tests/boards/ whose slot is on the pins the
+    example takes there by default. ESP-IDF's SD SPI driver reads every block through GP-SPI RX
+    DMA (`SDSPI_DEFAULT_DMA`), so the files reach the image only through it."""
+
+    @pytest.mark.board_profile(path=f"boards/esp32-{chip.removeprefix('esp32')}-sd.toml")
+    @pytest.mark.app_path("../firmware/sdspi", build_dir=f"build-{chip}")
+    class Tests:
+        def test_the_example_writes_its_files_into_the_image(
+            self, tmp_path: Path, board: Esp32Sim, sd_card: SdCard, console: Console
+        ) -> None:
+            image = fat_image(tmp_path / "card.img", {"foo.txt": b"from the test\n"})
+            sd_card.insert(image)
+            board.power_on()
+            console.expect_exact("example: Filesystem mounted", timeout=TIMEOUT)
+            for line in ("Name: SIMSD", "Type: SDHC/SDXC", "Size: 32MB"):
+                console.expect_exact(line, timeout=TIMEOUT)
+            console.expect_exact("example: Read from file: 'Hello SIMSD!'", timeout=TIMEOUT)
+            console.expect_exact("example: Read from file: 'Nihao SIMSD!'", timeout=TIMEOUT)
+            console.expect_exact("example: Card unmounted", timeout=TIMEOUT)
+            assert names(image) == ["::/FOO.TXT", "::/NIHAO.TXT"]
+            assert read(image, "foo.txt") == b"Hello SIMSD!\n"
+            assert read(image, "nihao.txt") == b"Nihao SIMSD!\n"
+
+    Tests.__name__ = Tests.__qualname__ = f"TestOn{chip.upper()}"
+    return Tests
+
+
+TestOnESP32S3, TestOnESP32C3, TestOnESP32C6 = (
+    on_chip(chip) for chip in ("esp32s3", "esp32c3", "esp32c6")
+)

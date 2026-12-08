@@ -439,7 +439,7 @@ failure, or for every test with `-rA`:
 ----------------------- Captured esp32sim link teardown ------------------------
 build: /home/me/esp32-testing-library/firmware/hello_world/build (ESP-IDF for esp32); app_sha256 9a1f…
 board esp32-devkitc, watching GPIO 4, GPIO 5
-runner: protocol version 2, esp32sim cecd69c2bd4b2f44c156a601c7aabf74cfd72609, clock emulated-fifo-write; 2 turns taken by the harness
+runner: protocol version 2, esp32sim 2601f2a6fa116a9986314118fb04863fad9a1409, clock emulated-fifo-write; 2 turns taken by the harness
 stats: the run ended at 0.100000000 s (stop); 2 turns, 0 resets
   unrouted_rx_bytes 0, inputs_on_output 0, inputs_not_applied 0, rx_bytes_not_paced 0
 routes:
@@ -495,14 +495,15 @@ the console, the UART routes, the lines, the I2C devices, `board.nvs(...)` and `
 `board.reset()` and the power cycle, the Wi-Fi access point with its network, the virtual station that joins the
 firmware's SoftAP (`wifi.station(...)`), PSRAM on the S3, and on the S3 and the C3
 the forwarding of the firmware's HCI to `bt.air` work as on the classic ESP32
-([tests](../../tests/test_chips.py)). On the S3 alone, `board.display` gives the frames the
+([tests](../../tests/test_chips.py)), and so does an SD card (`sd_card`) in a slot of the board
+profile: ESP-IDF's SD SPI driver reads it through GP-SPI RX DMA, which esp32sim models on these
+chips from the pin `2601f2a` on ([tests](../../tests/test_sdspi.py)). On the S3 alone, `board.display` gives the frames the
 firmware streams to an RGB panel through the LCD_CAM ([the display](#the-display)).
 What esp32sim does not model on these chips, issue
 [#229](https://github.com/mateuszsikora/esp32-testing-library/issues/229) tracks:
 
 | What | On the S3, C3 and C6 |
 |---|---|
-| An SD card (`sd_card`) | Skipped, at the call that asks for it: `esp32sim: sd_card on esp32s3: esp32sim does not model GP-SPI RX DMA on the ESP32-S3, which ESP-IDF's SD SPI driver needs (#229, G2)` |
 | Deep sleep | The firmware goes to sleep and never wakes: `board.wait_for_wake` raises when its time is up, and the console says nothing more; `board.sleeps` stays empty |
 | The display (`board.display`) | On the C3 and the C6, skipped: `esp32sim: display on esp32c3: esp32sim gives the board the frames of the ESP32-S3's LCD_CAM RGB interface only`; the classic ESP32, the P4 and the S31 skip with the same reason |
 | Bluetooth on the C6 | `bt` on an image built with ESP-IDF v5.3.6 fails at `board.power_on()`: esp32sim's C6 hooks want v5.5.x (`--bt …: C6 BLE requires esp_app_desc.idf_ver v5.5.x, got "v5.3.6"`) |

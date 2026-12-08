@@ -14,7 +14,7 @@ pub const PROFILE: Profile = Profile {
     cpu_hz: esp32::periph::CPU_HZ,
     // 0 to 39 but 24 and 28 to 31, as the board profiles have them (`esp32tl/boards`, `GPIOS`).
     // esp32sim's `gpio_state` also leaves out GPIO 20, which only some packages bond
-    // (`esp32/src/soc.rs:213`), but its `set_input` takes a level there; it ignores one on 40
+    // (`esp32/src/soc.rs:226`), but its `set_input` takes a level there; it ignores one on 40
     // and above (`esp32/src/periph.rs:390-393`).
     gpios: ((1 << 40) - 1) & !(1 << 24 | 0xf << 28),
     // GPIO 34 to 39
@@ -198,7 +198,7 @@ fn in_deep_sleep(machine: &esp32::Machine) -> bool {
         && machine.cores.iter().all(|c| c.waiting && c.intenable == 0)
 }
 
-/// Work around esp32sim cecd69c's zeroed IO_MUX reset state on U0RXD.
+/// Work around esp32sim 2601f2a's zeroed IO_MUX reset state on U0RXD.
 /// ESP32 TRM table 6.10-1 specifies reset configuration 3: input and pull-up enabled.
 /// Set it only at reset; subsequent firmware routing and input-disable writes remain effective.
 pub(crate) fn reset_console_rx(machine: &mut esp32::Machine) {
@@ -269,9 +269,9 @@ impl Guest for esp32::Machine {
     }
     fn uart_receive(&mut self, port: usize, byte: u8) {
         // the shared `Uart` that `ClassicUart` wraps, which drops what does not fit and raises
-        // RXFIFO_OVF (`esp-periph/src/uart.rs:50-58`), and queues nothing; `ClassicUart::host_input`
+        // RXFIFO_OVF (`esp-periph/src/uart.rs:54-62`), and queues nothing; `ClassicUart::host_input`
         // would queue it and release it at the baud rate, and count it as an autobaud edge
-        // (`esp32/src/periph.rs:600-605`)
+        // (`esp32/src/periph.rs:607-612`)
         self.bus.periph.uart[port].0.host_input(&[byte]);
         self.bus.irq_dirty = true;
     }

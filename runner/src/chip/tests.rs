@@ -760,3 +760,24 @@ fn the_s31_flash_has_what_the_guest_wrote_once_synced() {
         (&b"NVS!"[..], &b"FW!!"[..])
     );
 }
+
+#[test]
+fn usb_takes_what_the_controller_queues_without_dropping_and_no_more() {
+    use esp_periph::usb_serial_jtag::{RX_PACKET_COST, RX_QUEUE_MAX, UsbSerialJtag};
+    let mut usb = UsbSerialJtag::new(80_000_000);
+    assert_eq!(super::usb_takes(&usb, 10), 10);
+    // whole packets until the queue is full, each costing RX_PACKET_COST more; a transfer is cut
+    // into packets from its start, so the rest waits rather than going as a shorter one
+    let take = super::usb_takes(&usb, 1 << 20);
+    assert_eq!(take, RX_QUEUE_MAX / (64 + RX_PACKET_COST) * 64);
+    usb.host_input(&vec![b'x'; take]);
+    assert_eq!(usb.rx_dropped, 0);
+    // the first packet went into the FIFO at once, which gave its room back
+    assert_eq!(super::usb_takes(&usb, 1 << 20), 64);
+    usb.host_input(&[b'x'; 64]);
+    assert_eq!(usb.rx_dropped, 0);
+    assert_eq!(super::usb_takes(&usb, 1 << 20), 0);
+    // a packet more is dropped
+    usb.host_input(&[b'y'; 64]);
+    assert_eq!(usb.rx_dropped, 64);
+}

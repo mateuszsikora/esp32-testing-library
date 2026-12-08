@@ -149,6 +149,12 @@ pub trait Guest {
     /// Bytes from the host into the USB-Serial/JTAG controller, as USB packets of at most 64
     /// bytes, each taken into the RX FIFO once the guest has read the one before.
     fn usb_console_input(&mut self, _data: &[u8]) {}
+    /// How many of the first `len` bytes of the console's input `usb_console_input` takes now
+    /// without dropping any: esp32sim's controller bounds the packets it holds for the guest
+    /// (`chip::usb_takes`). All of them where it does not.
+    fn usb_console_takes(&self, len: usize) -> usize {
+        len
+    }
     // The console on a UART0 without pins (`Profile::uart_pins`), asked only on such a chip.
 
     /// What the guest wrote to UART0 since the last call: the bytes esp32sim drained from its TX
@@ -159,6 +165,11 @@ pub trait Guest {
     /// Bytes for UART0's RX, none of them dropped: each chip's module says when they reach the
     /// RX FIFO (`chip::Profile::uart_pins`).
     fn uart0_console_input(&mut self, _data: &[u8]) {}
+    /// How many of `len` bytes `uart0_console_input` takes now without dropping any. All of them
+    /// where the chip's module paces them itself.
+    fn uart0_console_takes(&self, len: usize) -> usize {
+        len
+    }
     // Wi-Fi, asked with `--wifi` or `--wifi-sta`: the defaults are a chip without it.
 
     /// Data readiness and completed joins; absent outside virtual station mode.
@@ -604,6 +615,9 @@ pub struct Session<'a, G: Guest, L: Link> {
     /// Frames for the station that came due and that its link has not taken yet: its queue
     /// holds 64.
     eth: VecDeque<Vec<u8>>,
+    /// The console's input that the guest's controller has no room for yet: it goes in at the
+    /// start of each slice, as far as the room allows (`feed_console`).
+    console_rx: VecDeque<u8>,
     station_state: Option<(bool, u64)>,
     /// The board's supply is off, as the peer last switched it (`power`).
     off: bool,
@@ -649,6 +663,7 @@ impl<'a, G: Guest, L: Link> Session<'a, G, L> {
             ap_on: opts.wifi.is_some(),
             leaving: false,
             eth: VecDeque::new(),
+            console_rx: VecDeque::new(),
             station_state: None,
             off: false,
             uptime: UptimeWatch::new(0),
@@ -718,6 +733,7 @@ impl<'a, G: Guest, L: Link> Session<'a, G, L> {
                 continue;
             }
             self.start_pacing(now);
+            self.feed_console();
             let end = self.slice_end(now);
             if self.skips_sleep() {
                 self.guest.sleep_until(end);
@@ -997,11 +1013,38 @@ impl<'a, G: Guest, L: Link> Session<'a, G, L> {
         }
     }
 
+    /// The console's input that waits in `console_rx`, into the guest's controller as far as it
+    /// has room: esp32sim drops what does not fit its queue (the USB-Serial/JTAG controller's
+    /// packets, the P4's UART0), and the peer's `console_rx` loses no byte.
+    fn feed_console(&mut self) {
+        if self.console_rx.is_empty() {
+            return;
+        }
+        let len = self.console_rx.len();
+        let take = if self.opts.usb_console {
+            self.guest.usb_console_takes(len)
+        } else {
+            self.guest.uart0_console_takes(len)
+        }
+        .min(len);
+        if take == 0 {
+            return;
+        }
+        let data: Vec<u8> = self.console_rx.drain(..take).collect();
+        if self.opts.usb_console {
+            self.guest.usb_console_input(&data);
+        } else {
+            self.guest.uart0_console_input(&data);
+        }
+    }
+
     /// What follows every reset of the chip, at the bus's cycle: the `reset` with its `cause` and
     /// the reset-reason `hint` the guest left, and the routes and pins the reset changed without
     /// the hooks that would report them.
     fn reset(&mut self, cause: u32, hint: u32) {
         let cycle = self.guest.cycles();
+        // gone with the controller's queue, which esp32sim's reset makes anew
+        self.console_rx.clear();
         eprintln!(
             "esp32tl-runner: chip reset at {:.6} s, cause {cause:#x}",
             ns(cycle) as f64 / 1e9
@@ -1067,6 +1110,7 @@ impl<'a, G: Guest, L: Link> Session<'a, G, L> {
         self.collect();
         self.count_wifi_drops();
         self.off = true;
+        self.console_rx.clear();
         let cycle = self.guest.cycles();
         eprintln!(
             "esp32tl-runner: power off at {:.6} s",
@@ -1870,16 +1914,15 @@ impl<'a, G: Guest, L: Link> Session<'a, G, L> {
                     }
                     self.deliver_eth();
                 }
-                // into the controller's packet queue at once: USB carries it at no line rate the
-                // runner paces; into UART0's queue, which esp32sim releases at its baud rate; with
-                // the supply off there is no chip to take it
+                // into the controller's packet queue, or UART0's, which esp32sim releases at its
+                // baud rate, as far as it has room, and the rest at the start of a later slice;
+                // with the supply off there is no chip to take it
                 Input::Console(data) => {
                     if self.off {
                         *self.stats.console_rx_lost.get_or_insert(0) += data.len() as u64;
-                    } else if self.opts.usb_console {
-                        self.guest.usb_console_input(&data);
                     } else {
-                        self.guest.uart0_console_input(&data);
+                        self.console_rx.extend(data);
+                        self.feed_console();
                     }
                 }
                 // for the guest's host, at its next VHCI poll; a reset before it loses the packet

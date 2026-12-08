@@ -710,7 +710,7 @@ None. `bumble` is a dependency of esp32tl, pinned exactly in `pyproject.toml`
 | `the runner sent hci_tx, and the test gave the board no Bluetooth: the run has no --bt` | `BluetoothError`, as above, from `receive` | An `hci_tx` before `use()` |
 
 One failure is esp32sim's and raises nothing in the harness. Its `Send` hook
-(`esp-soc/src/ble/vhci.rs:309-316`) copies a packet out of the guest only when
+(`esp-soc/src/ble/vhci.rs:312-319`) copies a packet out of the guest only when
 `VhciBus::valid_packet_range` holds for it. The classic ESP32's (`esp32/src/ble.rs:45-48`) takes
 internal DRAM, `0x3FFA_E000` to `0x4000_0000`, and, since
 [mikroverk/esp32sim#353](https://github.com/mikroverk/esp32sim/pull/353), PSRAM that reads as a load

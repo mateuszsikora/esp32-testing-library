@@ -65,7 +65,7 @@ const DEFAULT_BAUD: u64 = 115_200;
 
 /// LP_SYSTEM_REG_LP_STORE6, `RTC_RESET_CAUSE_REG` of ESP-IDF's
 /// `esp_rom/esp32s31/include/esp32s31/rom/rtc.h`: `DR_REG_LP_SYS_BASE + 0x44` (v6.1
-/// `soc/esp32s31/register/soc/lp_system_reg.h`). esp32sim cecd69c's reset makes the S31's bus
+/// `soc/esp32s31/register/soc/lp_system_reg.h`). esp32sim 2601f2a's reset makes the S31's bus
 /// anew, the LP_STORE registers zero (`esp32s31/src/soc.rs`, `reboot`), where the chip keeps
 /// them: `chip_reset` puts this one back.
 pub(crate) const RESET_HINT: u32 = 0x2070_0044;

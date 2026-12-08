@@ -82,6 +82,11 @@ done
 for chip in esp32s3 esp32c3 esp32c6; do
 	CHIP_IMAGES="$CHIP_IMAGES i2c_devices@$chip"
 done
+# ESP-IDF's sdspi example, unmodified, whose reads go through GP-SPI RX DMA, on the chips whose
+# GP-SPI esp32sim gives the board's pins.
+for chip in esp32s3 esp32c3 esp32c6; do
+	CHIP_IMAGES="$CHIP_IMAGES sdspi@$chip"
+done
 # An RGB panel on the LCD_CAM, whose frames esp32sim gives the board on the ESP32-S3 only, with its
 # frame buffers in internal RAM, in PSRAM, and, at 800 x 480, in PSRAM behind bounce buffers.
 CHIP_IMAGES="$CHIP_IMAGES rgb_panel@esp32s3 rgb_panel_psram@esp32s3 rgb_panel_bounce@esp32s3"

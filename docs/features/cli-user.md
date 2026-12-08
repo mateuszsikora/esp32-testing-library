@@ -132,7 +132,7 @@ lines (`esp32tl-runner: ...`, [the runner](runner-user.md)) and, once the run ha
 
 ```
 esp32tl: board esp32-devkitc, watching GPIO 4, GPIO 5
-esp32tl: runner: protocol version 1, esp32sim cecd69c2bd4b2f44c156a601c7aabf74cfd72609, clock emulated-fifo-write; 4 turns taken by the harness
+esp32tl: runner: protocol version 1, esp32sim 2601f2a6fa116a9986314118fb04863fad9a1409, clock emulated-fifo-write; 4 turns taken by the harness
 esp32tl: stats: the run ended at 3.500000000 s (max_seconds); 4 turns, 0 resets
 esp32tl:   UART1: 0 bytes sent, 208 received, 0 rxfifo_ovf, 0 frm_err
 esp32tl:   unrouted_rx_bytes 0, inputs_on_output 0, inputs_not_applied 0, rx_bytes_not_paced 0

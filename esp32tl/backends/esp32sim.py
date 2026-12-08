@@ -174,13 +174,10 @@ SUN_PATH_MAX = 104
 # Every chip of `boards.CHIPS` is named here, with its gaps or with none: a chip added there needs
 # its own decision here (tests/test_pytest_plugin.py checks it).
 _GAPS: dict[str, dict[str, str]] = {
-    chip: {
-        "sd_card": f"esp32sim does not model GP-SPI RX DMA on the {boards.CHIPS[chip].title},"
-        " which ESP-IDF's SD SPI driver needs (#229, G2)",
-    }
-    for chip in ("esp32s3", "esp32c3", "esp32c6")
-} | {
     "esp32": {},
+    "esp32s3": {},
+    "esp32c3": {},
+    "esp32c6": {},
     "esp32p4": {
         "uart": "esp32sim's ESP32-P4 tells the board nothing its UARTs send or receive on their"
         " pins (#229, G6)",
