@@ -224,10 +224,6 @@ board.console.expect_exact("ota_state: booted running=ota_0", timeout=30)  # pri
 assert board.flash().ota().entries[0].state == "pending_verify"
 ```
 
-On the ESP32-S31 a read while the board is on sees the flash as of the chip's last reset, as the
-list above says, so it shows the bootloader's write only after the next reset, or from
-`board.power_off()` on.
-
 The partition table comes from the build, and a firmware that rewrites its own table is not followed.
 `board.flash()` is supported on esp32sim only. On serial it skips with
 `serial: flash contents cannot be read on this backend`: esptool would put the chip in download mode

@@ -738,7 +738,8 @@ fn the_s31_flash_has_what_the_guest_wrote_before_its_next_reset() {
     let mut s = <esp32s31::S31 as Target>::new(4 << 20);
     // as a `--flash-at` file does at the start
     Guest::write_flash(&mut s, 0x10000, &[0xa5; 0x2000]).unwrap();
-    // the guest's SPI1 (MSPI block 1): a write enable, then a sector erase at 0x11000
+    // the guest's SPI1 (MSPI block 1): a write enable, then a sector erase at 0x11000 in the
+    // mask ROM's form, FLASH_SE (bit 24) with FLASH_PE (bit 17)
     let spi1 = ::esp32s31::mspi::BASE + 0x1000;
     s.m.bus.write32(spi1 + 4, 0x11000).unwrap();
     s.m.bus.write32(spi1, 1 << 30).unwrap();

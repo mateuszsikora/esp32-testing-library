@@ -169,7 +169,7 @@ dump in `runner/src/session/tests.rs` cover the code the others run.
 | The reset-reason hint (`RESET_HINT`, [below](#the-reset-reason-hint)) | `0x3ff4_80b8`, kept by `reboot` | `0x6000_80c8`, kept | `0x6000_80c0`, zeroed by `reboot`: `chip_reset` writes it back | `0x600b_1018`, kept |
 | Deep sleep stepped through | yes | no: not modelled | no | no |
 | `deep_sleep()` | `WAKEUP_ENA`'s deep-sleep bits (`chip::esp32::rtc::WAKES`) while `in_deep_sleep`, or while the wake's reset is pending | `None`, the trait's default | the same | the same |
-| `flash()` without the trampoline | yes | yes | yes | no: `ble.original_flash` is private to esp32sim's C6 crate |
+| `flash()` without the trampoline | yes | yes | yes | no: the runner does not read esp32sim's `flash_patch`, which gives the C6's `ble.original_flash` from the pin `f788546` on |
 | `uptime()` | TIMG0's LACTCONFIG and LACTLOAD through `Device::read` on `periph.timg[0]` (`chip::esp32::lact`): `Counting`, LACTLOAD's 64 bits and a tick of LACT_DIVIDER times `lact::apb_tick`, 3 or 6 bus cycles | `chip::systimer_uptime` on `periph.systimer`, 15 bus cycles a tick | the same, 10 a tick | the same, 10 a tick |
 
 The ESP32-P4 and the ESP32-S31 (`chip::esp32p4`, `chip::esp32s31`) have no radio in esp32sim's
@@ -1254,7 +1254,9 @@ JSON crate.
 `esp32`, `esp32s3`, `esp32c3`, `esp32c6`, `esp32p4` and `esp32s31`, `esp-soc` (and `emu-core`, for the `Bus` trait whose `tick` runs a deep sleep in long steps and for
 `Stop::CostModelLifecycle` in a test) from
 `https://github.com/mikroverk/esp32sim`, with `esp-periph` for the SD card's image store, each at
-`rev = "f788546f9e2a301c03c9cfb1d58c08893f4aa45b"`: the merge of mikroverk/esp32sim#462, which
+`rev = "f788546f9e2a301c03c9cfb1d58c08893f4aa45b"`: the merge of mikroverk/esp32sim#471, whose
+S31 `read_flash` reads the flash the guest wrote since its last reset
+([the session](#the-session)). It retains mikroverk/esp32sim#462, which
 puts GP-SPI MISO received by DMA into GDMA on the ESP32-S3, C3 and C6, so that ESP-IDF's SD SPI
 driver reads the card of `--sd-spi` there. It bounds the host input its USB-Serial/JTAG controller
 and its queued UARTs hold (mikroverk/esp32sim#406, #417), which the run loop paces

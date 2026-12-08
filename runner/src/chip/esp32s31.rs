@@ -346,8 +346,9 @@ impl Guest for S31 {
     fn flash(&self) -> Cow<'_, [u8]> {
         // esp32sim's S31 programs and erases in its cache's NOR array and copies it into
         // `bus.flash` only at a chip reset; `read_flash` reads the array the guest has now
+        // (the array is `flash_len()` long: `set_flash_size` drops one of another size)
         let all = self.m.read_flash(0, self.m.flash_len());
-        Cow::Borrowed(all.unwrap_or(&self.m.bus.flash))
+        Cow::Borrowed(all.expect("esp32sim's flash is flash_len() long"))
     }
     fn write_flash(&mut self, offset: usize, data: &[u8]) -> Result<(), String> {
         super::fits(self.m.flash_len(), offset, data.len())?;

@@ -18,7 +18,7 @@ read_flash](#the-s31s-flash-is-read-through-esp32sims-read_flash-with-no-reset))
 changed only its git `source` lines; upstream is still edition 2021 with no `rust-version`.
 `SocBus` gained `read_flash` and `flash_len`, which every chip implements, `flash_patch` and
 `touch_contact_input` with defaults, and `BoardModel` gained `touch_contact` with a default
-(`esp-soc/src/soc.rs:193-201`, `esp-soc/src/board.rs:115`): the runner implements `BoardModel`
+(`esp-soc/src/soc.rs:193-201`, `:239-240`, `esp-soc/src/board.rs:115`): the runner implements `BoardModel`
 alone, so nothing of it changes. `SpiPins`, `HciController` and emu-core are as they were.
 
 `2601f2a..f788546` has 24 non-merge commits, in six pull requests. These reach the runner:
@@ -27,8 +27,10 @@ alone, so nothing of it changes. `SpiPins`, `HciController` and emu-core are as 
   classic ESP32, the S3, C3 and C6, `flash_patch`, which gives `Ble::original_flash` for an image
   saved without the VHCI trampoline (`esp-soc/src/flash.rs`, `guest_image`). On every chip but the
   S31, `read_flash` reads `bus.flash`, which `Guest::flash` already reads; the runner keeps its own
-  `chip::flash_without_trampoline`, which `flash_patch` would duplicate on the chips where both
-  read `Ble::original_flash`. The rest of #470 is the command line's `--flash-file` and
+  `chip::flash_without_trampoline` on the classic ESP32, the S3 and the C3, which read
+  `Ble::original_flash` directly. On the C6, whose `original_flash` is private to its crate,
+  `flash_patch` is the first way to it; the runner does not use it yet, so the C6's `flash()` still
+  holds the trampoline. The rest of #470 is the command line's `--flash-file` and
   signal handling, in the crate the runner does not depend on.
 - **The S31's flash, mikroverk/esp32sim#471:** `read_flash` and `write_flash` above, and
   `set_flash_size` drops the cache's array (`esp32s31/src/soc.rs:909-912`); the runner sets the
@@ -50,6 +52,9 @@ the full pytest suite is CI's.
 ## esp32sim is pinned past GP-SPI RX DMA on the S3, C3 and C6
 
 Status: superseded (#299)
+
+Replaced by [the pin past the S31's flash read](#esp32sim-is-pinned-past-the-s31s-flash-read-while-the-guest-runs).
+The following records the earlier pin.
 
 `runner/Cargo.toml` takes every esp32sim crate from `2601f2a6fa116a9986314118fb04863fad9a1409`,
 the merge of mikroverk/esp32sim#462 on 2026-12-08, upstream's newest merge when the pin moved. It
