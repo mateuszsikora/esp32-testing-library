@@ -15,10 +15,11 @@ rust-version = "1.95"
 # write_flash keeps it (#470 added read_flash to every chip). It retains #462:
 # GP-SPI MISO by DMA on the S3, C3 and C6, which ESP-IDF's SD SPI driver reads
 # the card through. Its USB-Serial/JTAG controller and queued UARTs bound the
-# host input they hold (#406, #417), so the run loop paces the console's input. It retains #379: the
-# virtual station that joins the guest's SoftAP (--wifi-sta) on the S3, C3 and C6
-# as on the classic chip, and #371: the station sends a keep-alive after 8 s
-# without sending, so the guest's access point does not drop it as inactive.
+# host input they hold (#406, #417), so the run loop paces the console's input.
+# It retains #379: the virtual station that joins the guest's SoftAP
+# (--wifi-sta) on the S3, C3 and C6 as on the classic chip, and #371: the
+# station sends a keep-alive after 8 s without sending, so the guest's access
+# point does not drop it as inactive.
 # It also retains mikroverk/esp32sim#353: classic VHCI takes a packet from
 # mapped PSRAM, so Bluedroid allocating there gets its HCI through (stage 0,
 # gap 8).
