@@ -111,8 +111,10 @@ route (`nmea_reader`), Wi-Fi (`http_request`) or Bluetooth (`gatt_server`, `gatt
 `gatt_security_server`)
 ([issue #229](https://github.com/mateuszsikora/esp32-testing-library/issues/229)). `reset_reasons`
 is built for all five although its last boot sleeps: what it checks comes before the sleep.
-`tests/test_chips.py` runs every one of these images, and `tests/test_ble.py` the BLE ones against
-the test's LE peers.
+`tests/test_chips.py` runs most of these images; `tests/test_sdspi.py` runs `sdspi`,
+`tests/test_i2c_firmware.py` `i2c_devices`, `tests/test_rgb_panel.py` the RGB panel images,
+`tests/test_flash_size.py` `hello_world_8mb`, and `tests/test_ble.py` the BLE ones against the
+test's LE peers.
 
 ## `gatt_server`, `gatt_client` and `gatt_security_server`
 

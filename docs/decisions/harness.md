@@ -4418,8 +4418,10 @@ Amended at #374: the pin `cecd69c` gives the S3, C3 and C6 esp32sim's virtual st
 back.
 
 Amended with the pin `2601f2a`: esp32sim's S3, C3 and C6 put GP-SPI MISO received by DMA into the
-GDMA IN channel (mikroverk/esp32sim#462), so their `sd_card` gap went (#229, G2) and the three
-have no gap of their own; ESP-IDF's `sdspi` example runs on each in `tests/test_sdspi.py`. The P4
+GDMA IN channel (mikroverk/esp32sim#462), so their `sd_card` gap went (#229, G2): `_GAPS` names
+none for the three, and `CHIP_GAPS` keeps only the `display` it adds to the C3 and the C6, whose
+RGB frames esp32sim does not give the board; ESP-IDF's `sdspi` example runs on each in
+`tests/test_sdspi.py`. The P4
 and the S31 keep theirs: they tell the board no SPI pins (G6, G7).
 
 ## Boot reasons keep the classic ESP32's names on every chip
