@@ -484,6 +484,8 @@ def test_chip_images_build_their_projects_for_the_chip(
     entries += [("reset_reasons", chip, resets) for chip in chips]
     i2c = str(ROOT / "firmware" / "i2c_devices")
     entries += [("i2c_devices", chip, i2c) for chip in ("esp32s3", "esp32c3", "esp32c6")]
+    sdspi = f"{tmp_path}/idf/examples/storage/sd_card/sdspi"
+    entries += [("sdspi", chip, sdspi) for chip in ("esp32s3", "esp32c3", "esp32c6")]
     rgb = str(ROOT / "firmware" / "rgb_panel")
     entries += [
         (image, "esp32s3", rgb) for image in ("rgb_panel", "rgb_panel_psram", "rgb_panel_bounce")

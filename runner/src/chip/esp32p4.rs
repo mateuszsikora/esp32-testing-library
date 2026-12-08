@@ -223,6 +223,10 @@ impl<R: esp32p4::Revision> Guest for P4<R> {
         // rate by the bus (`Uart::host_input_queued`)
         SocBus::uart_input(&mut self.bus, 0, data);
     }
+    fn uart0_console_takes(&self, len: usize) -> usize {
+        // esp32sim's queue drops what does not fit (`Uart::input_room`)
+        len.min(SocBus::uart_input_room(&self.bus, 0))
+    }
     fn take_usb_console(&mut self) -> Vec<u8> {
         std::mem::take(&mut self.console.usb)
     }
@@ -231,6 +235,9 @@ impl<R: esp32p4::Revision> Guest for P4<R> {
     }
     fn usb_console_input(&mut self, data: &[u8]) {
         SocBus::serial_input(&mut self.bus, data);
+    }
+    fn usb_console_takes(&self, len: usize) -> usize {
+        super::usb_takes(&self.bus.periph.usb, len)
     }
     fn gpio_drive(&self) -> (u64, u64) {
         let gpio = &self.bus.periph.gpio.g;

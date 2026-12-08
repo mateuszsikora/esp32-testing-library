@@ -2817,22 +2817,22 @@ def test_nvs_without_power_on_fails_teardown(fake_runner: pytest.Pytester) -> No
     )
 
 
-def test_an_sd_card_on_a_chip_without_gp_spi_rx_dma_skips_the_test(
+def test_an_sd_card_on_a_chip_without_spi_pins_skips_the_test(
     fake_runner: pytest.Pytester, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    profile = fake_runner.path / "boards" / "s3-sd.toml"
+    profile = fake_runner.path / "boards" / "p4-sd.toml"
     profile.parent.mkdir()
     profile.write_text(
-        'name = "s3-sd"\nchip = "esp32s3"\n[sd_card]\nsclk = 2\nmosi = 4\nmiso = 5\ncs = 8\n'
+        'name = "p4-sd"\nchip = "esp32p4"\n[sd_card]\nsclk = 53\nmosi = 36\nmiso = 47\ncs = 33\n'
     )
-    fake_build(fake_runner.path / "chip", target="esp32s3")
+    fake_build(fake_runner.path / "chip", target="esp32p4")
     fake_runner.makepyfile(
         test_fake="""
         import pytest
 
         pytestmark = [
             pytest.mark.app_path("chip"),
-            pytest.mark.board_profile(path="boards/s3-sd.toml"),
+            pytest.mark.board_profile(path="boards/p4-sd.toml"),
         ]
 
         def test_card(board, sd_card):
@@ -2843,8 +2843,8 @@ def test_an_sd_card_on_a_chip_without_gp_spi_rx_dma_skips_the_test(
     result.assert_outcomes(skipped=1)
     result.stdout.fnmatch_lines(
         [
-            "SKIPPED [[]1[]] test_fake.py:8: esp32sim: sd_card on esp32s3: esp32sim does not model"
-            " GP-SPI RX DMA on the ESP32-S3, which ESP-IDF's SD SPI driver needs (#229, G2)"
+            "SKIPPED [[]1[]] test_fake.py:8: esp32sim: sd_card on esp32p4: esp32sim's ESP32-P4"
+            " tells the board no SPI pins (#229, G6)"
         ]
     )
 
@@ -2879,11 +2879,11 @@ def test_every_chip_has_its_esp32sim_gaps_decided() -> None:
     assert set(esp32sim.CHIP_GAPS) == set(boards.CHIPS)
     # the classic chip has every interface but the display
     assert esp32sim.CHIP_GAPS["esp32"] == {"display": esp32sim.NO_DISPLAY}
-    # the S3, C3 and C6 have esp32sim's virtual station and access point (#229, G4 closed), and
-    # the S3 alone the frames of an RGB panel
-    assert set(esp32sim.CHIP_GAPS["esp32s3"]) == {"sd_card"}
+    # the S3, C3 and C6 have esp32sim's virtual station and access point (#229, G4 closed) and
+    # GP-SPI RX DMA, so an SD card (#229, G2 closed), and the S3 alone the frames of an RGB panel
+    assert esp32sim.CHIP_GAPS["esp32s3"] == {}
     for chip in ("esp32c3", "esp32c6"):
-        assert set(esp32sim.CHIP_GAPS[chip]) == {"sd_card", "display"}, chip
+        assert set(esp32sim.CHIP_GAPS[chip]) == {"display"}, chip
     # esp32sim's P4 and S31 match no I2C device by its pins: a test that declares one skips
     for chip in ("esp32p4", "esp32s31"):
         assert "does not tell its I2C controller" in esp32sim.CHIP_GAPS[chip]["i2c"], chip

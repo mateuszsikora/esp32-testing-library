@@ -332,10 +332,10 @@ installed beside esp32tl ([parallel execution](#parallel-execution)). On the ser
 to; the chips that backend runs, and the profiles it refuses, are in
 [builds and flashing](serial-backend-user.md#builds-and-flashing).
 
-A test that asks for what esp32sim does not model on a chip, an SD card on the S3 for example, is
+A test that asks for what esp32sim does not model on a chip, a display on the C3 for example, is
 skipped in that chip's job with the reason
 ([chips other than the classic ESP32](esp32sim-backend-user.md#chips-other-than-the-classic-esp32)),
-and runs in the others. `-ra`, in `addopts` above, lists each job's skips with their reasons, so
+and runs in the jobs whose chip esp32sim models it on, the S3's alone for a display. `-ra`, in `addopts` above, lists each job's skips with their reasons, so
 a job's skip list is its chip's. Two gaps that table names fail instead of skipping, since nothing
 asks for them before the firmware reaches them: deep sleep on the S3, C3 and C6, where
 `board.wait_for_wake` raises when its time is up, and Bluetooth on the C6 with an image built with

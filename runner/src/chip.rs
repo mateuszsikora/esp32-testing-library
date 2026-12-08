@@ -213,20 +213,20 @@ pub(crate) fn ap_leave(link: &mut esp_soc::wifi::StationLink, now_us: u64) -> bo
 }
 
 /// How esp32sim's `[ble]` lines begin when it could not start the guest's Bluetooth controller,
-/// at the pin, `cecd69c`: a line that begins with one of these ends a run under `--bt`
+/// at the pin, `2601f2a`: a line that begins with one of these ends a run under `--bt`
 /// (`Guest::take_bt_line`, protocol §9). The guest's `esp_bt_controller_init` has had an error
 /// then, and goes on with no controller.
 ///
 /// The classic ESP32, the S3 and the C3, `esp-soc/src/ble/vhci.rs`: `install`'s three refusals
-/// (`:182`, `:186`, `:192`) and the errors of its three `load_bytes` (`:196-198`), the bus's
-/// `load: address {a:#010x} not mapped` (`esp32/src/bus.rs:599`, `esp32s3/src/bus.rs:715`,
-/// `esp32c3/src/bus.rs:495`) or on the classic chip's PSRAM `load: address {a:#010x}: {fault:?}`
-/// (`esp32/src/bus.rs:594`), all of which the `Init` hook notes (`:244-247`); and the `Created`
-/// hook's `controller task creation failed: {arg:#x}` (`:257`). The C6's native controller,
-/// `esp32c6/src/ble.rs`: `install`'s two refusals (`:197`, `:199`), which the `Init` hook notes
-/// (`:354-356`), and `init_next`'s `native initialization step {step} failed: {result:#x}`
-/// (`:210`) and `native initialization step {step} returned invalid result {result:#x}`
-/// (`:242`). Other `[ble]` lines, the LE-only note of mode 2 or a refused packet, do not end it.
+/// (`:184`, `:188`, `:194`) and the errors of its three `load_bytes` (`:198-200`), the bus's
+/// `load: address {a:#010x} not mapped` (`esp32/src/bus.rs:631`, `esp32s3/src/bus.rs:715`,
+/// `esp32c3/src/bus.rs:516`) or on the classic chip's PSRAM `load: address {a:#010x}: {fault:?}`
+/// (`esp32/src/bus.rs:626`), all of which the `Init` hook notes (`:246-249`); and the `Created`
+/// hook's `controller task creation failed: {arg:#x}` (`:259`). The C6's native controller,
+/// `esp32c6/src/ble.rs`: `install`'s two refusals (`:199`, `:201`), which the `Init` hook notes
+/// (`:356-358`), and `init_next`'s `native initialization step {step} failed: {result:#x}`
+/// (`:212`) and `native initialization step {step} returned invalid result {result:#x}`
+/// (`:244`). Other `[ble]` lines, the LE-only note of mode 2 or a refused packet, do not end it.
 pub const BT_CONTROLLER_FAILURES: &[&str] = &[
     "BLE controller init does not match the guest calling convention",
     "BLE controller init crosses a noncontiguous flash mapping",
@@ -249,7 +249,7 @@ pub fn bt_controller_failed(line: &str) -> bool {
 
 /// `Guest::flash` on a chip whose Bluetooth is esp32sim's VHCI: with `--bt`, from the guest's
 /// `esp_bt_controller_init` until the next `reboot()`, esp32sim's trampoline sits in the flash
-/// over the function's code (`install`, `esp-soc/src/ble/vhci.rs:177-200`), which the guest never
+/// over the function's code (`install`, `esp-soc/src/ble/vhci.rs:179-202`), which the guest never
 /// wrote: the copy has the code.
 pub(crate) fn flash_without_trampoline<'a>(
     flash: &'a [u8],
@@ -415,6 +415,25 @@ pub(crate) fn systimer_uptime(
 /// The route of a UART the chip does not have: no pins, no baud.
 pub(crate) fn no_uart(port: usize) -> esp_soc::uart::UartRoute {
     esp_soc::uart::UartRoute::new(port, 0, None, None)
+}
+
+/// How many of the first `len` bytes of the host's input esp32sim's USB-Serial/JTAG controller
+/// queues now without dropping any: it cuts them into packets of `USB_PACKET` (64) bytes, each
+/// costing `RX_PACKET_COST` more, and drops the rest of a transfer past `RX_QUEUE_MAX`
+/// (`UsbSerialJtag::host_input`).
+pub(crate) fn usb_takes(usb: &esp_periph::usb_serial_jtag::UsbSerialJtag, len: usize) -> usize {
+    use esp_periph::usb_serial_jtag::{RX_PACKET_COST, RX_QUEUE_MAX, USB_PACKET};
+    let mut room = RX_QUEUE_MAX.saturating_sub(usb.rx_queued);
+    let mut take = 0;
+    while take < len {
+        let packet = (len - take).min(USB_PACKET);
+        if packet + RX_PACKET_COST > room {
+            break;
+        }
+        room -= packet + RX_PACKET_COST;
+        take += packet;
+    }
+    take
 }
 
 // In a file of its own, so that `make docs-check` tells a test-only change by its path.

@@ -140,6 +140,10 @@ struct FakeGuest {
     /// runner has not taken yet, and what the host gave it, with the cycle.
     usb: Option<Vec<u8>>,
     usb_in: Vec<(u64, Vec<u8>)>,
+    /// With `with_console_room`: the console's input its controller takes in a slice, which it
+    /// reads out at the start of the next, and what is left of it in this one.
+    console_room: Option<usize>,
+    room_left: usize,
     /// The uptime counter, as `Act::Uptime` last set it.
     uptime: Uptime,
     /// With its console on a UART0 without pins: what UART0 sent, not taken yet.
@@ -197,6 +201,8 @@ impl FakeGuest {
             skips: Vec::new(),
             usb: None,
             usb_in: Vec::new(),
+            console_room: None,
+            room_left: 0,
             uptime: Uptime::Stopped,
             uart0: None,
             uart0_in: Vec::new(),
@@ -240,6 +246,28 @@ impl FakeGuest {
     fn with_usb_console(mut self) -> Self {
         self.usb = Some(Vec::new());
         self
+    }
+
+    /// Its console's controller takes `bytes` of input a slice, as esp32sim's bounded queues
+    /// take what the guest has made room for.
+    fn with_console_room(mut self, bytes: usize) -> Self {
+        self.console_room = Some(bytes);
+        self.room_left = bytes;
+        self
+    }
+
+    fn console_takes(&self, len: usize) -> usize {
+        self.console_room.map_or(len, |_| len.min(self.room_left))
+    }
+
+    fn console_took(&mut self, len: usize) {
+        if self.console_room.is_some() {
+            assert!(
+                len <= self.room_left,
+                "{len} bytes past the controller's room"
+            );
+            self.room_left -= len;
+        }
     }
 
     fn with_bt(mut self) -> Self {
@@ -306,6 +334,9 @@ impl Guest for FakeGuest {
     fn run_until(&mut self, cycle: u64) -> Stop {
         assert!(cycle > self.now, "a slice from {} to {cycle}", self.now);
         self.slices.push(cycle);
+        if let Some(room) = self.console_room {
+            self.room_left = room;
+        }
         let end = cycle + self.overshoot;
         while let Some(&(at, _)) = self.script.front() {
             if at >= end {
@@ -467,13 +498,21 @@ impl Guest for FakeGuest {
         self.usb.as_mut().map(std::mem::take).unwrap_or_default()
     }
     fn usb_console_input(&mut self, data: &[u8]) {
+        self.console_took(data.len());
         self.usb_in.push((self.now, data.to_vec()));
+    }
+    fn usb_console_takes(&self, len: usize) -> usize {
+        self.console_takes(len)
     }
     fn take_uart0_console(&mut self) -> Vec<u8> {
         self.uart0.as_mut().map(std::mem::take).unwrap_or_default()
     }
     fn uart0_console_input(&mut self, data: &[u8]) {
+        self.console_took(data.len());
         self.uart0_in.push((self.now, data.to_vec()));
+    }
+    fn uart0_console_takes(&self, len: usize) -> usize {
+        self.console_takes(len)
     }
     fn take_gpio_inputs(&mut self) {
         for edge in self.board.take_edges() {
@@ -4828,6 +4867,55 @@ fn console_rx_reaches_the_usb_console_when_it_comes_due_and_is_lost_with_the_sup
     assert_eq!(r.guest.usb_in, [(cycles(MS + 1), b"help\n".to_vec())]);
     assert_eq!(r.stats.console_rx_lost, Some(5));
     assert_eq!(num(r.peer.stats(), "console_rx_lost"), 5);
+}
+
+#[test]
+fn console_rx_past_the_controller_s_room_waits_for_later_slices_and_none_of_it_is_lost() {
+    let line = b"0123456789abcdefghij\n";
+    for usb in [true, false] {
+        let guest = FakeGuest::new(Vec::new()).with_console_room(4);
+        let guest = if usb {
+            guest.with_usb_console()
+        } else {
+            guest.with_uart0_stream()
+        };
+        let peer = FakePeer::new(&[], scripted(vec![(0, console_rx(MS + 1, line))]));
+        let r = run_for(0.01, guest, peer, true);
+        assert!(matches!(r.end, End::MaxSeconds), "{:?}", r.end);
+        let given = if usb {
+            &r.guest.usb_in
+        } else {
+            &r.guest.uart0_in
+        };
+        // four bytes at its time, then at most four at the start of a later slice, as far as the
+        // controller has read out room, in order
+        assert_eq!(given[0], (cycles(MS + 1), b"0123".to_vec()));
+        assert!(given.iter().all(|(_, data)| data.len() <= 4), "{given:?}");
+        assert!(given.windows(2).all(|w| w[0].0 < w[1].0), "{given:?}");
+        assert_eq!(
+            given
+                .iter()
+                .flat_map(|(_, data)| data.clone())
+                .collect::<Vec<_>>(),
+            line
+        );
+        assert_eq!(r.stats.console_rx_lost, Some(0));
+    }
+}
+
+#[test]
+fn console_rx_still_waiting_for_room_is_gone_with_a_reset() {
+    let guest = FakeGuest::new(vec![(cycles(MS + 2), Act::Reset(0xc))])
+        .with_usb_console()
+        .with_console_room(4);
+    let peer = FakePeer::new(
+        &[],
+        scripted(vec![(0, console_rx(MS + 1, b"0123456789abcdefghij\n"))]),
+    );
+    let r = run_for(0.01, guest, peer, true);
+    assert!(matches!(r.end, End::MaxSeconds), "{:?}", r.end);
+    // what the controller took before the reset, and nothing of the rest after it
+    assert_eq!(r.guest.usb_in, [(cycles(MS + 1), b"0123".to_vec())]);
 }
 
 #[test]

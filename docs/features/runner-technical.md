@@ -22,7 +22,7 @@ Each module's unit tests are in a `tests.rs` of its own: `runner/src/tests.rs` f
 `HciController` of `esp_soc::ble`, and the JSON parser
 `esp_soc::json` the protocol module reads with), and takes the
 SD card's image store from a third, `esp-periph` (`esp_periph::sdmmc::{SdStore, FileStore}`). esp32sim lines below are at
-its pin, `cecd69c`.
+its pin, `2601f2a`.
 
 ## Data flow
 
@@ -183,7 +183,7 @@ models that the runner can use, and their buses call none of the board's UART or
 | `set_psram_size` | `SocBus::set_psram_size` | `S31Bus::set_psram_size`, and the board inputs' `psram_bytes`, which esp32sim applies again after every reset |
 | UARTs | `periph.uart` × 2; every `uart_route` is `chip::no_uart` | `periph.uart0` alone; every `uart_route` is `chip::no_uart` |
 | The console's output (`take_uart0_console`) | `Console::uart0`, which `drain_console` fills inside `run` | the same |
-| The console's input (`uart0_console_input`) | `SocBus::uart_input(0, …)`: into the RX FIFO as far as it has room, the rest in esp32sim's queue, released at the baud rate | kept in `S31::rx`; `run_until` runs to where the next byte is due and `feed_console` puts it into the FIFO through `S31Bus::uart_input` if the FIFO has room (`RX_FIFO`, 128) and UART0 takes it (it refuses with its clock or receiver off, and the byte stays), then waits a character time, ten bits at `uart_baud()` (`DEFAULT_BAUD` 115200 without one); a reset empties it |
+| The console's input (`uart0_console_input`) | `SocBus::uart_input(0, …)`: into the RX FIFO as far as it has room, the rest in esp32sim's queue, released at the baud rate; `uart0_console_takes` is `SocBus::uart_input_room(0)`, so that the run loop keeps what that 64 KiB queue would drop | kept in `S31::rx`; `run_until` runs to where the next byte is due and `feed_console` puts it into the FIFO through `S31Bus::uart_input` if the FIFO has room (`RX_FIFO`, 128) and UART0 takes it (it refuses with its clock or receiver off, and the byte stays), then waits a character time, ten bits at `uart_baud()` (`DEFAULT_BAUD` 115200 without one); a reset empties it |
 | GPIO output to the board | the bus's `gpio_output_at` at each level change; after every `run`, `run_until` also hands it the pads' `enable` and `out` with no change, which the socket board reports only if they differ | after every `run`, `report_gpio` hands it each change of `take_gpio_events` (cycle, pin, level) of a pin the chip drove before or drives after, with `Pads::drive` at the run's end, then the enable and output if they changed |
 | `take_gpio_inputs` | `gpio_set_input`, and the GPIO's own `release_input` (the P4's `SocBus::gpio_release_input` is the trait's no-op) | `gpio_set_input`, `gpio_release_input`, then drops the pad events they caused |
 | What `power_on_reset` zeroes | `L2MEM_LOW..L2MEM_HIGH`, `TCM_LOW..TCM_HIGH`, `LP_RAM_LOW..LP_RAM_HIGH` (`esp32p4::bus`), after `reboot`, which keeps them; the ROM is loaded again | nothing more: esp32sim's `reboot` makes `S31Bus` again, SRAM and LP memory with it, and reloads the ROM it kept |
@@ -200,7 +200,8 @@ With `Profile::uart_pins` false, `main` sets `session::Options::uart0_stream` un
 `--console-port usb`: the run loop then takes the console from `Guest::take_uart0_console` at
 every slice boundary into an `Item::StreamConsole` stamped with the boundary's cycle, as it does
 the USB-Serial/JTAG console's, and accepts `console_rx`, which goes to
-`Guest::uart0_console_input` when it comes due, or to `stats.console_rx_lost` with the supply off.
+`Guest::uart0_console_input` when it comes due, as far as `Guest::uart0_console_takes` allows and
+the rest before later slices, or to `stats.console_rx_lost` with the supply off.
 
 The S3's bus defers device time (`tick_pending`, `flush_ticks`): its `Guest::run_until` calls
 `flush_ticks` after `run`, so that what the run loop reads at a slice boundary (routes, GPIO,
@@ -218,11 +219,11 @@ upstream fails the build instead of being reported under another name.
 
 esp32sim's classic SPI masters hand each transaction to the board: once its command, address and
 MOSI bytes are known, from the W registers or the DMA out-link, `run_gp_spi`
-(`esp32/src/bus.rs:515-579`) calls `spi_transfer_pins(host, pins, tx, rx_len)` on a board whose
+(`esp32/src/bus.rs:547-611`) calls `spi_transfer_pins(host, pins, tx, rx_len)` on a board whose
 `uses_spi_pins` is true, and puts the bytes it returns into the W registers or the DMA in-link.
 `SpiPins` carries the routes at that moment: the pads the master's SCLK and MOSI signals drive,
 the pad its MISO signal is read from, and as `cs` every low, enabled output among GPIO 0 to 33,
-which is how a software CS, a GPIO the driver sets low, shows (`esp32/src/periph.rs:431-444`).
+which is how a software CS, a GPIO the driver sets low, shows (`esp32/src/periph.rs:433-446`).
 `SocketBoard` and `CardBoard` answer `uses_spi_pins` with true when they hold a slot and pass the
 transaction to `Slot::transfer`, which hands it to `SdCard::transfer` when the slot holds a card
 and returns 0xff for every byte when it is empty. With `uses_spi_pins` false, esp32sim's default
@@ -345,8 +346,8 @@ before. Every command clears `access` along with `out`, as it ends a read under 
 
 `now` is the card's clock, in bus cycles: `SocketBoard::advance_to(cycle)`, which the bus calls at
 every tick through `advance_inputs_with_clock` in `deliver_board_inputs`
-(`esp32/src/bus.rs:360-362`, `:641-653`), passes it through `Slot::advance` to `SdCard::advance`. `bus.cycles` changes only
-in `tick`, so at the register write that starts a transaction (`run_gp_spi`, `:327-330`) `now` is
+(`esp32/src/bus.rs:392-394`, `:673-685`), passes it through `Slot::advance` to `SdCard::advance`. `bus.cycles` changes only
+in `tick`, so at the register write that starts a transaction (`run_gp_spi`, `:349-352`) `now` is
 `bus.cycles`. `CardBoard`, without `--board`, has no `advance_to`: no rule can reach its card.
 
 ESP-IDF's `sdspi` scans the bytes it clocked with a command, and the two after a block's CRC, for
@@ -389,7 +390,7 @@ so the device is the same whichever controller the guest routes to its pins, and
 reset. Before it returns them, `i2c_devices` ends the transfers under way, as a reset does.
 
 A proxy's `pins` is `Some((sda, scl))`. esp32sim's controller sets its own pins from the GPIO matrix
-when a command list starts (`esp32/src/periph.rs:1047`, `esp32s3/src/periph.rs:499`,
+when a command list starts (`esp32/src/periph.rs:1054`, `esp32s3/src/periph.rs:499`,
 `esp32c3/src/periph.rs:346`, `esp32c6/src/periph.rs:509`), and offers the address byte only to the
 devices whose pins are its own (`esp-periph/src/i2c.rs:225-240`): `start_address` of each of them,
 which the proxy overrides. A START addressed elsewhere ends the device's transfer under way, as a
@@ -431,7 +432,7 @@ waits. Each set ends in an `Item::I2cSetAck`, `applied` or not, at the boundary'
 
 `runner/src/display.rs` keeps the panel on the ESP32-S3's LCD_CAM RGB interface. esp32sim's S3
 calls `BoardModel::lcd_frame(w, h, rgb565)` from `dma_lcd_step` each time `w * h * bpp` bytes have
-come out of the FIFO the engine fills from GDMA (`esp32s3/src/bus/dma.rs:639-689`), with `bpp` 2
+come out of the FIFO the engine fills from GDMA (`esp32s3/src/bus/dma.rs:658-708`), with `bpp` 2
 for a 16-bit bus and 1 for an 8-bit one, and raises `LCD_VSYNC_INT`; the other chips never call it.
 `SocketBoard::lcd_frame` hands the frame to `Recorder::lcd_frame` with the cycle of the board's last
 tick, `SocketBoard::now`, which `advance_to` sets: the hook is given no cycle, and esp32sim calls
@@ -510,22 +511,27 @@ as `Item::StreamConsole { cycle, data }` at the bus's cycle, after the board's l
 `\n` and at `MAX_DATA`, all at that `t`; UART0's bytes then go out as `console` no more, only as
 `uart_tx` to a peer that watches the TX pin. `take_turn` queues `console_rx` as
 `Input::Console(data)` (a protocol error without the flag, unless `Options.uart0_stream`), and
-`apply_inputs` gives it to
-`Guest::usb_console_input` when it comes due, which calls esp-soc's `SocBus::serial_input` (with
-`flush_ticks` and `refresh_tick_budget` around it on the S3); with the supply off it adds the length
-to `Stats::console_rx_lost` instead, which is `Some(0)` from the start with the flag and `None`
+`apply_inputs` appends it, when it comes due, to `Session::console_rx`, which `feed_console` empties
+then and again before every slice into `Guest::usb_console_input` as far as
+`Guest::usb_console_takes` allows: on the S3, C3, C6, P4 and S31 `chip::usb_takes`, the whole 64-byte
+packets that fit esp32sim's `RX_QUEUE_MAX` with `RX_PACKET_COST` each, since esp32sim drops the
+rest of a transfer; elsewhere all of it. `usb_console_input` calls esp-soc's `SocBus::serial_input` (with
+`flush_ticks` and `refresh_tick_budget` around it on the S3). `reset` and `power_off` empty
+`console_rx`, as esp32sim's reset empties the controller's queue. With the supply off
+`apply_inputs` adds the length to `Stats::console_rx_lost` instead, which is `Some(0)` from the start with the flag and `None`
 without, so `stats` has the field only with it
 ([protocol 5.23](../protocol.md#523-console_rx-ext-usb-console)). With `Options.uart0_stream`, on
 a chip whose UARTs have no pins ([Chips](#chips)), the same goes for UART0: `collect` takes
-`Guest::take_uart0_console` (`Console::uart0`), and `Input::Console` goes to
-`Guest::uart0_console_input`; `stats` has `console_rx_lost` then too.
+`Guest::take_uart0_console` (`Console::uart0`), and `console_rx` goes to
+`Guest::uart0_console_input` as far as `Guest::uart0_console_takes` allows; `stats` has
+`console_rx_lost` then too.
 
 `Session` runs the protocol over two traits, `Guest` (the machine: cycles, `run_until`,
 `chip_reset`, `reset_hint`, whose default is a guest that writes no hint, `request_reset`,
 `power_on_reset`, `idle_until`, `uart_route`, `rx_pending`, `uart_receive`, `uart_frame_error`,
-`gpio_drive`, `take_gpio_inputs`, for `--console-port usb` `take_usb_console` and
-`usb_console_input`, whose defaults are a chip without the controller, for a UART0 without pins
-`take_uart0_console` and `uart0_console_input`, whose defaults are a chip whose UART0 has them, and for Wi-Fi `take_eth_frames`, `eth_input`,
+`gpio_drive`, `take_gpio_inputs`, for `--console-port usb` `take_usb_console`,
+`usb_console_input` and `usb_console_takes`, whose defaults are a chip without the controller, for a UART0 without pins
+`take_uart0_console`, `uart0_console_input` and `uart0_console_takes`, whose defaults are a chip whose UART0 has them, and for Wi-Fi `take_eth_frames`, `eth_input`,
 `wifi_access_point`, `wifi_leave`, `wifi_drops` and `wifi_forget`, whose defaults are a chip
 without Wi-Fi: no frames, nothing taken, nothing attached, left at once, no drops, nothing to
 forget, and `flash`, for `--flash-out`, whose default is an empty slice and which reads `bus.flash`
@@ -620,7 +626,7 @@ the chip's power-on, and the runner's, makes the RTC registers anew. Each chip's
 so that the classic chip's `ClassicRtc`, which keeps its registers at other offsets than the bus's
 (`esp32/src/periph.rs`, `ClassicRtc::off`), answers as the guest reads it.
 
-The chip keeps the register through every reset but a power-on. esp32sim cecd69c's `reboot`
+The chip keeps the register through every reset but a power-on. esp32sim 2601f2a's `reboot`
 keeps it on the classic chip, the S3 (RTC_CNTL's `ram`), the C6 (`lpsys`) and the P4 (`lp`), and
 makes it anew, zero, on the C3, whose `reboot` makes a new `RtcCntl` and keeps only its
 `reset_cause`, and on the S31, whose `reboot` makes a new `S31Bus`, its `lp_store` with it. Their
@@ -672,15 +678,15 @@ nothing.
 
 The run loop goes to each port itself, so that it counts a drop before it hands the byte over, and
 it does not go through `ClassicUart`. esp32sim's own call,
-`esp32::periph::Peripherals::uart_pin_input` (`esp32/src/periph.rs:960-970`), hands a byte to
-`ClassicUart::wire_input` (`:606-610`), which drops what does not fit as the chip does, but puts
-it behind any host bytes still queued; `ClassicUart::host_input` (`:600-605`) queues what does not
-fit and releases it at the baud rate as the guest reads (`Uart::host_input_queued` and
-`Uart::advance`, `esp-periph/src/uart.rs:59-104`), for esptool's download mode, whose host waits on
+`esp32::periph::Peripherals::uart_pin_input` (`esp32/src/periph.rs:967-977`), hands a byte to
+`ClassicUart::wire_input` (`:613-617`), which drops what does not fit as the chip does, but puts
+it behind any host bytes still queued; `ClassicUart::host_input` (`:607-612`) queues what does not
+fit, up to 64 KiB, and releases it at the baud rate as the guest reads (`Uart::host_input_queued` and
+`Uart::advance`, `esp-periph/src/uart.rs:63-120`), for esptool's download mode, whose host waits on
 the line. Both count each byte as nine autobaud edges while `UART_AUTOBAUD_EN` is set. A peer's
 line does not wait. So the runner calls the `host_input` of the shared `Uart` that `ClassicUart`
 wraps, its public field `.0`: it drops a byte that finds the FIFO full and raises
-`UART_RXFIFO_OVF_INT_RAW` (bit 4), as the chip does (`esp-periph/src/uart.rs:50-58`), queues
+`UART_RXFIFO_OVF_INT_RAW` (bit 4), as the chip does (`esp-periph/src/uart.rs:54-62`), queues
 nothing, and counts no autobaud edge on the classic chip, whose `UartLayout` has none
 (`autobaud_en: 0`); `irq_dirty` makes the core see the line. ESP-IDF's driver takes
 that interrupt as `UART_FIFO_OVF`: it resets the RX FIFO and posts the event
@@ -708,7 +714,7 @@ a chip reset, and the peer's GPIO levels. `Recorder::drive` and `Recorder::relea
 queue a level or a release for `take_edges` and `released_inputs` and keep the driven levels that
 `input_levels` returns; since the chip takes edges before releases, a level drops a release of the
 same pin queued before it. `uses_gpio_edges` is `true`; it changes nothing on the classic bus,
-where `uses_uart_pins` already turns the board's callbacks on (`esp32/src/bus.rs:429`).
+where `uses_uart_pins` already turns the board's callbacks on (`esp32/src/bus.rs:461`).
 
 The order of a run, as [the protocol, section 6.1](../protocol.md#61-how-the-runner-meets-the-block-point)
 specifies it:
@@ -783,25 +789,25 @@ Times on the socket are nanoseconds, from `protocol::ns` (cycles to ns, rounded 
 
 With `--wifi`, the chip's station joins esp32sim's `VirtualAp`, and the network behind it is the
 peer's ([protocol, 5.15 and 5.16](../protocol.md#515-eth_tx-and-eth_rx-ext-m7)). esp32sim's
-`StationLink` (`esp-soc/src/wifi.rs:531-582`) holds the access points, up to eight, of which the
+`StationLink` (`esp-soc/src/wifi.rs:593-647`) holds the access points, up to eight, of which the
 runner attaches one, the network behind them and the relay mode. It can also hold a virtual
 station for a guest SoftAP, which the runner attaches instead of the access point under
 `--wifi-sta` ([below](#virtual-station-relay)); what follows is the access point's path.
 `setup` attaches a fresh access point through `Guest::wifi_access_point`, which calls
-`StationLink::attach_new(cfg, None, debug)` (`:618-623`: the access point, and esp32sim's
+`StationLink::attach_new(cfg, None, debug)` (`:691-696`: the access point, and esp32sim's
 `VirtualNet` behind it without NAT) and then sets the networks around with `set_beacons`
-(`:775-786`), and turns the relay on (`SocBus::set_ethernet_relay(true)`,
-`esp32/src/soc.rs:107-110`). In relay mode `StationLink::net_step` does nothing (`:942-944`), so
+(`:850-861`), and turns the relay on (`SocBus::set_ethernet_relay(true)`,
+`esp32/src/soc.rs:109-112`). In relay mode `StationLink::net_step` does nothing (`:1018-1020`), so
 esp32sim's own network, with its DHCP server, DNS, NTP and NAT, never answers; the frames the
 access point passes on as data stay in the relay's queue, at most 64 of at most 1518 bytes
-(`RELAY_QUEUE`, `RELAY_FRAME_MAX`, `:588-589`; `station_tx`, `:790-814`, counts the rest in
-`tx_dropped`). `SocBus::attach_wifi` (`esp32/src/soc.rs:101-104`) does the same `attach_new` on the
+(`RELAY_QUEUE`, `RELAY_FRAME_MAX`, `:653-654`; `station_tx`, `:865-889`, counts the rest in
+`tx_dropped`). `SocBus::attach_wifi` (`esp32/src/soc.rs:103-106`) does the same `attach_new` on the
 classic chip; the runner calls `attach_new` on the link directly. `Wifi::access_point` refuses no
 spec at run time: `cli::parse` has checked it, and an unparsable one is a panic.
 
 **Frames from the station.** `collect`, at every slice boundary, right before a chip reset and in
-`finish`, calls `Guest::take_eth_frames` (`SocBus::take_ethernet_frames`, `esp32/src/soc.rs:111`,
-which is `StationLink::take_relay_frames`, `esp-soc/src/wifi.rs:987-989`). The relay keeps no
+`finish`, calls `Guest::take_eth_frames` (`SocBus::take_ethernet_frames`, `esp32/src/soc.rs:113`,
+which is `StationLink::take_relay_frames`, `esp-soc/src/wifi.rs:1069-1071`). The relay keeps no
 time, so every frame taken becomes an `Item::Eth` stamped with the cycle it was taken at, after the
 board's log of the same slice. `process_pending` turns each into an `eth_tx` event, counted in
 `stats.wifi.eth_tx`, and the event sets the block point as any other. The slice rules of the
@@ -812,14 +818,14 @@ own.
 **Frames for the station.** An `eth_rx` goes into the input queue as `Input::Eth`; when it comes
 due, `apply_inputs` appends it to `Session::eth`, the runner's own queue, and calls `deliver_eth`,
 which hands the frames at its front to `Guest::eth_input` (`SocBus::receive_ethernet_frame`,
-`esp32/src/soc.rs:112-114`, which is `StationLink::receive_relay_frame`,
-`esp-soc/src/wifi.rs:992-999`) in order, until one is refused because esp32sim's queue holds 64
+`esp32/src/soc.rs:114-116`, which is `StationLink::receive_relay_frame`,
+`esp-soc/src/wifi.rs:1074-1081`) in order, until one is refused because esp32sim's queue holds 64
 already. The rest wait in `Session::eth` and are offered again at every slice boundary (`boundary`
 calls `deliver_eth` after `deliver`). Each frame taken counts in `stats.wifi.eth_rx`. esp32sim then
 puts the frames on the air one at a time, at least `RX_GAP_US` (400 µs) apart, and only when the
 access point has nothing of its own due, management frames before beacons (`StationLink::next_rx`,
-`:876-927`); a frame that comes off the queue while the station is not associated is discarded by
-`VirtualAp::data_from_ds` (`:477-478`), uncounted. While the access point is off the air (`ap_on`
+`:950-1003`); a frame that comes off the queue while the station is not associated is discarded by
+`VirtualAp::data_from_ds` (`:539-540`), uncounted. While the access point is off the air (`ap_on`
 false), `deliver_eth` drops every frame in `Session::eth` and counts it in
 `stats.wifi.eth_rx_dropped`.
 
@@ -841,7 +847,7 @@ just before. On the machine, `wifi_leave`:
 - otherwise returns `false` while anything but beacons is in its queue: the deauthentication, or
   answers queued before (probe responses, with no station joined);
 - otherwise detaches the access point, and with it the networks around, which esp32sim keeps on
-  the access point (`StationLink::attach(None, None)`, `esp-soc/src/wifi.rs:602-604`, which also
+  the access point (`StationLink::attach(None, None)`, `esp-soc/src/wifi.rs:674-676`, which also
   empties the link's queues and starts its counts again), and returns `true`.
 
 While `leaving`, `boundary` calls `leave` at every slice boundary, before `apply_inputs`; on
@@ -869,7 +875,7 @@ switch and joins again once the access point is back (`tests/test_http_request.p
 **Counts.** `stats.wifi` is `Some` from the start with `--wifi` (`protocol::WifiStats`), and
 `protocol::stats` writes it after `rx_bytes_not_paced`, only then. esp32sim's `rx_dropped` and
 `tx_dropped` start again whenever the link is attached anew (`attach`) and at a chip reset
-(`surviving_reboot`, `esp-soc/src/wifi.rs:649-660`, from `reboot`, `esp32/src/soc.rs:162`), so
+(`surviving_reboot`, `esp-soc/src/wifi.rs:722-733`, from `reboot`, `esp32/src/soc.rs:174`), so
 `Guest::wifi_drops` is read and added up just before each: before `chip_reset`, before a fresh
 access point, in `leave` before the detach, and in `finish`. `eth_tx`, `eth_rx` and
 `eth_rx_dropped` are the runner's own counts.
@@ -886,8 +892,8 @@ radio model for Bluetooth: its `--ble` hooks the controller functions of ESP-IDF
 `components/bt` (`esp_bt_controller_init`, `esp_bt_controller_enable`, the VHCI functions and the
 others `Ble::enable` lists, `esp-soc/src/ble/vhci.rs:99-144`) and runs a controller task of its own
 in the guest, which hands H4 packets between the host and a boxed `HciController`
-(`esp-soc/src/ble.rs:16-22`) in `Ble::session`, an `esp_soc::ble::peer::Session`
-(`esp-soc/src/ble/peer.rs:556-592`). The runner uses the hooks and the task and replaces the
+(`esp-soc/src/ble.rs:18-24`) in `Ble::session`, an `esp_soc::ble::peer::Session`
+(`esp-soc/src/ble/peer.rs:792-838`). The runner uses the hooks and the task and replaces the
 controller.
 
 **Setup.** `main::bluetooth` reads the ELF, parses it with `esp_soc::elf::parse`, and calls
@@ -911,8 +917,8 @@ lines stay kept whatever app runs. The classic ESP32, the S3, the C3 and the C6 
 C6's `Ble` is its own native controller's (`esp32c6/src/ble.rs`) with the same `BleLog`.
 
 esp32sim checks the rest only when the guest calls `esp_bt_controller_init`, which installs the
-controller task's trampoline (`install`, `esp-soc/src/ble/vhci.rs:177-200`) and creates its task. A
-failure there gives the guest's call an error (`u32::MAX`, `:244-258`) and leaves it with no
+controller task's trampoline (`install`, `esp-soc/src/ble/vhci.rs:179-202`) and creates its task. A
+failure there gives the guest's call an error (`u32::MAX`, `:246-260`) and leaves it with no
 controller. At the end of every slice the run loop takes every kept line (`Guest::take_bt_line`,
 `SocBus::ble_log_take`) and prints it on stderr as `[ble] {line}`, as esp32sim would have, so the
 runner's output keeps every line it had before, a slice (at most one emulated millisecond) later. A
@@ -921,15 +927,15 @@ as `--no-bt` does: events not yet sent, then `stats` with `end: bt_controller_fa
 such line as `detail`, then the socket closes, exit code 6 (`End::BtControllerFailed`, protocol §9).
 The lines, at the pin, are `BLE controller init does not match the guest calling convention`, `BLE
 controller init crosses a noncontiguous flash mapping` and `BLE cannot read trampoline memory`
-(`install`'s refusals, `:182`, `:186`, `:192`), the errors of `install`'s three `load_bytes`
-(`:196-198`), `load: address {a:#010x} not mapped` (`esp32/src/bus.rs:599`,
-`esp32s3/src/bus.rs:715`, `esp32c3/src/bus.rs:495`) or, into the classic chip's PSRAM, `load:
-address {a:#010x}: {fault:?}` (`esp32/src/bus.rs:594`), which no other `[ble]` line begins as,
-`controller task creation failed: {arg:#x}` (the `Created` hook, `:257`, `arg` the result of
+(`install`'s refusals, `:184`, `:188`, `:194`), the errors of `install`'s three `load_bytes`
+(`:198-200`), `load: address {a:#010x} not mapped` (`esp32/src/bus.rs:631`,
+`esp32s3/src/bus.rs:715`, `esp32c3/src/bus.rs:516`) or, into the classic chip's PSRAM, `load:
+address {a:#010x}: {fault:?}` (`esp32/src/bus.rs:626`), which no other `[ble]` line begins as,
+`controller task creation failed: {arg:#x}` (the `Created` hook, `:259`, `arg` the result of
 `xTaskCreatePinnedToCore`, which an app running with the hooks of another build's ELF can get), and
 on the C6 `BLE init is not mapped to flash`, `BLE init crosses a noncontiguous flash mapping`
-(`esp32c6/src/ble.rs:197`, `:199`), `native initialization step {step} failed: {result:#x}` and
-`native initialization step {step} returned invalid result {result:#x}` (`:210`, `:242`). They are
+(`esp32c6/src/ble.rs:199`, `:201`), `native initialization step {step} failed: {result:#x}` and
+`native initialization step {step} returned invalid result {result:#x}` (`:212`, `:244`). They are
 known by their text: esp32sim leaves no other sign the run loop can read (`Ble::status` stays 0
 after a failed init, as before any init). A pin bump checks them again. Other lines end nothing: the
 LE-only note of a mode-2 enable, the `Send` and `Poll` hooks' refusals (protocol 5.22), the C6's
@@ -944,7 +950,7 @@ as for `MaxSeconds`. A chip without the hooks, and a run without `--bt`, keeps n
 
 **The flash.** `install` writes the trampoline over `esp_bt_controller_init`'s code. When that is in
 flash, the bus writes into `m.bus.flash` itself and esp32sim keeps the code it covered in
-`Ble::original_flash`, which `reboot()` puts back (`Ble::restore_flash`, `esp32/src/soc.rs:152`).
+`Ble::original_flash`, which `reboot()` puts back (`Ble::restore_flash`, `esp32/src/soc.rs:164`).
 `Guest::flash`, which `flash_dump` and the end of the run write (protocol 5.21), returns a copy
 with the code in place while `original_flash` holds it, and the flash itself otherwise; the guest
 goes on running the trampoline. `Guest::write_flash`, for `flash_write` (protocol 5.25), writes
@@ -957,7 +963,7 @@ calls the old ELF's `xTaskCreatePinnedToCore`, whose address is now another func
 the `Created` hook gets a pointer, `[ble] controller task creation failed: 0x3ffea240`; or the
 guest panics. The same image in another slot is the same ELF and runs as from `ota_0`: the hooks
 are virtual addresses, and `install` writes the trampoline where the MMU the bootloader set maps
-them (`flash_off`, `esp32/src/bus.rs:187-199`). `--bt` takes the ELFs of every image the guest may
+them (`flash_off`, `esp32/src/bus.rs:204-216`). `--bt` takes the ELFs of every image the guest may
 boot, the application's first. `hci::Images` keeps them with the SHA-256 of each file, and
 `Session::run` calls `Images::follow` at every slice boundary, before `run_until`. It reads
 `esp_app_desc_t` where the ELFs link `esp_app_desc`, at the start of the app's DROM
@@ -969,7 +975,7 @@ was. When the hash differs from the one read last, and is not all zeros, `Guest:
 the hooks of the ELF of that hash, or none (`Ble::default()`) when no ELF has it, keeping the
 session, the forwarder in it, and the `[ble]` lines, and flushes what the cores decoded, so that
 no cached block runs past a hook it did not have; esp32sim builds its hook filter from
-`Ble::hooks` at every `run_until_cycle` (`esp-soc/src/machine.rs:995`). The first hash that is not
+`Ble::hooks` at every `run_until_cycle` (`esp-soc/src/machine.rs:1066`). The first hash that is not
 all zeros is the application's image's: when no ELF has it, `follow` gives it to the application's
 ELF beside the ELF's own (`Images::started`, `Images::alias`), which keeps its hooks, and an app of
 the ELF's own SHA-256 still matches it, as when the bootloader only checked that first image, so that an ELF that is not byte for byte the file
@@ -992,15 +998,15 @@ says so on stderr, before they follow the one it starts; the trampoline is not i
 **The forwarder.** `hci::Hci`, shared as `hci::Shared` (`Rc<RefCell<Hci>>`) by the `Forwarder` in
 the machine and the session (`Options::hci`), holds `tx`, the host's packets with their bus cycle,
 and `rx`, the peer's packets that have come due. esp32sim's hooks move the controller to the bus's
-cycle before anything else (`intercept`, `esp-soc/src/ble/vhci.rs:226-227`, then
-`Session::send`, `esp-soc/src/ble/peer.rs:585-588`), so `advance_to` stores the cycle and
+cycle before anything else (`intercept`, `esp-soc/src/ble/vhci.rs:228-229`, then
+`Session::send`, `esp-soc/src/ble/peer.rs:831-834`), so `advance_to` stores the cycle and
 `send_h4` pushes each packet with it. `poll_h4` pops the front of `rx`. `next_deadline` is `None`:
-esp32sim does not schedule a wake from it anyway (`esp-soc/src/ble.rs:10-12`), and the peer's
+esp32sim does not schedule a wake from it anyway (`esp-soc/src/ble.rs:12-14`), and the peer's
 packets come due at slice boundaries. `reset` clears `rx` and keeps `tx`. esp32sim's `reboot()`
-calls `Ble::reset` (`esp32/src/soc.rs:149-153`), which resets the session and so the forwarder,
-and keeps the session itself (`esp-soc/src/ble/vhci.rs:146-153`); the runner's chip reset and its
+calls `Ble::reset` (`esp32/src/soc.rs:161-165`), which resets the session and so the forwarder,
+and keeps the session itself and drains its log (`esp-soc/src/ble/vhci.rs:146-155`); the runner's chip reset and its
 power-on reset both go through `reboot()` (`Guest::power_on_reset` calls it first). The guest's
-`esp_bt_controller_deinit` resets the session too (`:281-292`).
+`esp_bt_controller_deinit` resets the session too (`:283-295`).
 
 **Packets from the host.** `collect` takes `tx` with the board's log, at every slice boundary, right
 before a chip reset or a power-on reset, before the supply goes off, and in `finish`. Each packet
@@ -1017,15 +1023,15 @@ any other. A packet sent in the slice that the block point ends goes out before 
 and `apply_inputs` pushes the packet onto `rx`. The guest's host reads it at its controller task's
 next VHCI poll: esp32sim's task polls, delivers at most one packet a poll and then makes its next
 poll return nothing (`yield_to_host`), and sleeps one FreeRTOS tick when a poll returns nothing
-(`vTaskDelay(1)`; the trampoline, `esp-soc/src/ble/vhci.rs:18-20`, and the `Poll` hook, `:328-351`).
+(`vTaskDelay(1)`; the trampoline, `esp-soc/src/ble/vhci.rs:18-20`, and the `Poll` hook, `:331-354`).
 At ESP-IDF's default `CONFIG_FREERTOS_HZ=100` that is one packet every 10 ms at most while packets
 wait; the runner changes nothing in that. A packet pushed while the supply is off waits in `rx` and
 is cleared by the power-on reset.
 
 The `Init` hook keeps the mode of the config the firmware hands `esp_bt_controller_init`
-(`take_mode`, `esp-soc/src/ble/vhci.rs:202-219`, reading `mode` at offset 20 of
+(`take_mode`, `esp-soc/src/ble/vhci.rs:204-221`, reading `mode` at offset 20 of
 `esp_bt_controller_config_t` on the classic chip, `esp32/src/ble.rs:23`), and the `Enable` hook
-takes that mode and no other, as ESP-IDF does (`esp-soc/src/ble/vhci.rs:261-275`, from
+takes that mode and no other, as ESP-IDF does (`esp-soc/src/ble/vhci.rs:263-277`, from
 mikroverk/esp32sim#347): a firmware built for BR/EDR alone enables mode 2 and
 reaches the forwarder, as `bt_spp_initiator` does
 ([validation firmware](validation-firmware-technical.md#bt_spp_initiator)). Before the pin had it the
@@ -1049,7 +1055,7 @@ the ELF with `esp_soc::elf::parse` and inserts `Machine::stubs[addr] = ESP_ERR_N
 (`0x106`), `addr` the ELF's `esp_bt_controller_init` (`Elf::by_name`), the one symbol ESP-IDF's
 controller starts at on every chip whose `Profile::bt` is true. It asserts first that `stubs` is
 empty: `Guest::bt_controller_inits` counts every stub's hits as calls to this one. esp32sim tests a
-stub at the start of a block (`step_blocks`, `esp-soc/src/machine.rs:461-469`) and returns from it
+stub at the start of a block (`step_blocks`, `esp-soc/src/machine.rs:532-540`) and returns from it
 with the value, `return_from_stub` of the Xtensa and RISC-V cores, without running the function;
 `reboot()` keeps `stubs`. A stub is a block boundary for every PC of its bucket of esp32sim's 64-bit
 bloom (`pc_bit`, `emu-core/src/core.rs:226`), which also stops a block chaining into one there
@@ -1192,8 +1198,9 @@ The command line and the usage text: [runner-user.md](runner-user.md#run-an-imag
 
 The flag names copy esp32sim's ([plan, 4.2](../implementation-plan.md#42-runner-crate)), so that a
 run reads the same in both. A switch to `esp32sim --board socket:` would not be a rename:
-mikroverk/esp32sim#388 landed that board with a protocol of its own, UART only, on the classic
-ESP32 only ([protocol §10](../protocol.md#10-relation-to-mikroverkesp32sim325)).
+mikroverk/esp32sim#388 landed that board with a protocol of its own, for the UARTs and, at the pin
+`2601f2a`, the GPIOs, on the classic ESP32, the S3 and the C6
+([protocol §10](../protocol.md#10-relation-to-mikroverkesp32sim325)).
 
 ## Configuration
 
@@ -1220,11 +1227,11 @@ The socket's limits are constants, not options:
 **Wi-Fi** is configured on the command line only: `--wifi` and `--wifi-nearby`
 ([runner-user.md](runner-user.md#put-a-wi-fi-access-point-on-the-air)). The frame limits are
 `protocol::ETH_MIN` (14) and `protocol::ETH_MAX` (1518), an Ethernet frame without FCS as esp32sim's
-relay takes it. The relay's own limit, `RELAY_FRAME_MAX` (`esp-soc/src/wifi.rs:588`), counts the 4
+relay takes it. The relay's own limit, `RELAY_FRAME_MAX` (`esp-soc/src/wifi.rs:653`), counts the 4
 bytes of libpp's guard word that end every frame from the station, so a 1500-byte datagram's frame,
 1518 bytes with them, is the longest it passes ([protocol
 5.15](../protocol.md#515-eth_tx-and-eth_rx-ext-m7)). The 64-frame queues and the 400 µs between
-received frames are esp32sim's (`esp-soc/src/wifi.rs:588-591`). esp32sim's `wifi-frames` debug area
+received frames are esp32sim's (`esp-soc/src/wifi.rs:653-656`). esp32sim's `wifi-frames` debug area
 (`ESP_EMU_DEBUG=wifi-frames`, or `ESP_EMU_DEBUG_WIFI_FRAMES`) logs the access point's frames on
 stderr, `[wifi] AP -> …`: `attach_new` takes the machine's debug flags. It also logs each frame
 the station sends, `[wifi] TX queue {queue} desc {address} {length} bytes …`, with its transmit
@@ -1245,10 +1252,13 @@ JSON crate.
 `esp32`, `esp32s3`, `esp32c3`, `esp32c6`, `esp32p4` and `esp32s31`, `esp-soc` (and `emu-core`, for the `Bus` trait whose `tick` runs a deep sleep in long steps and for
 `Stop::CostModelLifecycle` in a test) from
 `https://github.com/mikroverk/esp32sim`, with `esp-periph` for the SD card's image store, each at
-`rev = "cecd69c2bd4b2f44c156a601c7aabf74cfd72609"`: the merge of mikroverk/esp32sim#390, past
-mikroverk/esp32sim#379, which gives the ESP32-S3, C3 and C6 the virtual station that joins a guest
-SoftAP (`--wifi-sta`), and mikroverk/esp32sim#371, whose station sends a keep-alive after 8 s
-without sending. It retains
+`rev = "2601f2a6fa116a9986314118fb04863fad9a1409"`: the merge of mikroverk/esp32sim#462, which
+puts GP-SPI MISO received by DMA into GDMA on the ESP32-S3, C3 and C6, so that ESP-IDF's SD SPI
+driver reads the card of `--sd-spi` there. It bounds the host input its USB-Serial/JTAG controller
+and its queued UARTs hold (mikroverk/esp32sim#406, #417), which the run loop paces
+([the session](#the-session)). It retains mikroverk/esp32sim#379, which gives the ESP32-S3, C3 and
+C6 the virtual station that joins a guest SoftAP (`--wifi-sta`), mikroverk/esp32sim#371, whose
+station sends a keep-alive after 8 s without sending, and
 mikroverk/esp32sim#353, with which the classic ESP32's VHCI takes a packet from PSRAM that is
 mapped and readable, so that a Bluedroid allocating from PSRAM gets its HCI through ([stage 0, gap 8](../stage0-findings.md#gaps)).
 `esp_bt_controller_enable` takes the mode of init's config from mikroverk/esp32sim#347 on, so that
@@ -1259,7 +1269,7 @@ mikroverk/esp32sim#322 on
 Since mikroverk/esp32sim#344 the classic UART queues host bytes that do not fit the RX FIFO; the
 run loop hands each byte to the `Uart` inside it, which drops it ([the session](#the-session)).
 Why this revision:
-[decisions](../decisions/runner.md#esp32sim-is-pinned-past-the-s3-c3-and-c6-virtual-station).
+[decisions](../decisions/runner.md#esp32sim-is-pinned-past-gp-spi-rx-dma-on-the-s3-c3-and-c6).
 Every esp32sim crate is pinned to the same revision, and `runner/Cargo.lock` resolves all of them
 from that one source; the Makefile builds with `--locked`. This revision is the project's esp32sim
 pin: changing it here changes it everywhere.
@@ -1326,7 +1336,7 @@ Every message starts with `esp32tl-runner: `. Usage errors exit 2 and add a seco
 | `--parent-fd: expected a file descriptor, a number from 0, got {v:?}` | not a whole number, or below 0 |
 | `--bt with --no-bt: the guest's controller is the peer's, or there is none` | both flags |
 | `--no-bt ends the run for the peer when the guest starts its Bluetooth controller: it needs --board` | `--no-bt` without `--board` |
-| `--wifi-nearby ssid={ssid}: a network around with the access point's SSID would be the access point` (or `BSSID`) | a nearby network with the access point's SSID, or its BSSID; esp32sim's own CLI leaves it out with `[emu] --wifi-nearby '{ssid}' left out: it has {why}` on stderr instead (`cli/src/lib.rs:613-619`) |
+| `--wifi-nearby ssid={ssid}: a network around with the access point's SSID would be the access point` (or `BSSID`) | a nearby network with the access point's SSID, or its BSSID; esp32sim's own CLI leaves it out with `[emu] --wifi-nearby '{ssid}' left out: it has {why}` on stderr instead (`cli/src/lib.rs:622-628`) |
 
 Inputs that cannot be loaded exit 2 through `fail`, with no second line and no stop line:
 
@@ -1740,7 +1750,7 @@ covered.
 
 ### UART0 RX reset state
 
-At esp32sim revision `cecd69c`, as at `357b0e5`, the classic GPIO adapter initializes U0RXD's IO_MUX register to
+At esp32sim revision `2601f2a`, as at `cecd69c` and `357b0e5`, the classic GPIO adapter initializes U0RXD's IO_MUX register to
 zero. Consequently GPIO 3 has no enabled input, and `uart_rx` reports `unrouted_rx` after a
 normal boot, including ESP-IDF's default REPL (which leaves pins unchanged).
 `session::reset_console_rx` restores U0RXD at `0x3ff49084` to function 0, input enabled,

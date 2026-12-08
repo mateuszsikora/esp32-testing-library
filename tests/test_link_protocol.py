@@ -298,7 +298,7 @@ def test_a_line_is_at_most_one_mebibyte() -> None:
         decode(b" " * (MAX_LINE + 1), "runner")
 
 
-RUNNER = RunnerHello(2, "esp32", "emulated-fifo-write", "cecd69c2bd4b2f44c156a601c7aabf74cfd72609")
+RUNNER = RunnerHello(2, "esp32", "emulated-fifo-write", "2601f2a6fa116a9986314118fb04863fad9a1409")
 
 
 def test_the_handshake_answers_with_the_board_and_the_watched_pins() -> None:

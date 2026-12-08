@@ -399,7 +399,8 @@ guide](../guides/documentation.md#decisions-docsdecisionsdomainmd) says how to a
 
 | Decision | File | Status |
 |---|---|---|
-| [esp32sim is pinned past the S3, C3 and C6 virtual station](runner.md#esp32sim-is-pinned-past-the-s3-c3-and-c6-virtual-station) | `runner.md` | decided (#374) |
+| [esp32sim is pinned past GP-SPI RX DMA on the S3, C3 and C6](runner.md#esp32sim-is-pinned-past-gp-spi-rx-dma-on-the-s3-c3-and-c6) | `runner.md` | decided (8 December 2026) |
+| [esp32sim is pinned past the S3, C3 and C6 virtual station](runner.md#esp32sim-is-pinned-past-the-s3-c3-and-c6-virtual-station) | `runner.md` | superseded (8 December 2026) |
 | [esp32sim is pinned at the merge commit of the virtual SoftAP station](runner.md#esp32sim-is-pinned-at-the-merge-commit-of-the-virtual-softap-station) | `runner.md` | superseded (#374) |
 | [esp32sim is pinned at the merge commit of the classic VHCI PSRAM fix](runner.md#esp32sim-is-pinned-at-the-merge-commit-of-the-classic-vhci-psram-fix) | `runner.md` | superseded (15 November 2026) |
 | [esp32sim is pinned at the merge commit of the Bluetooth Classic enable](runner.md#esp32sim-is-pinned-at-the-merge-commit-of-the-bluetooth-classic-enable) | `runner.md` | superseded (#180) |

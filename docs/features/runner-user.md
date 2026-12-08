@@ -199,8 +199,10 @@ with `ARDUINO_USB_CDC_ON_BOOT=1` and `ARDUINO_USB_MODE=1`, has `printf` and `Ser
 - stdout gets what the guest writes to the controller, not UART0; with `--console socket` or
   `both`, so does the peer, as `console` messages, one per line, each stamped with the end of the
   slice the guest wrote it in, at most 1 ms late ([protocol 5.7](../protocol.md#57-console));
-- the peer's `console_rx` messages are what a USB host types, given to the controller whole when
-  they come due, with no line rate ([protocol 5.23](../protocol.md#523-console_rx-ext-usb-console));
+- the peer's `console_rx` messages are what a USB host types, given to the controller when they
+  come due, with no line rate, as far as esp32sim's 256 KiB packet queue has room, and the rest at
+  the start of a later slice, once the guest has read room for it, so none is dropped
+  ([protocol 5.23](../protocol.md#523-console_rx-ext-usb-console));
   those that come due with the board's supply off are lost and counted in `stats` as
   `console_rx_lost`;
 - UART0 is no console any more: its bytes go only to a peer that watches its TX pin, as
@@ -810,25 +812,24 @@ the last column lists: esp32sim does not model it on that chip. Where a flag ask
 `--i2c-device`), the runner refuses the flag with a usage error (exit 2), for example
 `--sd-spi: esp32p4 tells the board no SPI pins in esp32sim` and `--i2c-device: esp32s31 tells its I2C
 controllers no pins in esp32sim, so no device on the board's pins would answer`; deep sleep
-and DMA are the guest's to use, and no flag asks for them. [Issue #229](https://github.com/mateuszsikora/esp32-testing-library/issues/229)
+is the guest's to use, and no flag asks for it. [Issue #229](https://github.com/mateuszsikora/esp32-testing-library/issues/229)
 tracks each gap.
 
 | `--chip` | esp32sim's machine | Bus clock | GPIOs | UARTs | ROM ELF | Not modelled |
 |---|---|---|---|---|---|---|
 | `esp32` | `esp32` (two LX6 cores) | 240 MHz | 0 to 39 but 24 and 28 to 31; 34 to 39 input only | 3 | `esp32_rev300_rom.elf` | |
-| `esp32s3` | `esp32s3` (two LX7 cores) | 240 MHz | 0 to 21 and 26 to 48 | 3 | `esp32s3_rev0_rom.elf` | deep sleep and its timer wake; GP-SPI RX DMA, so an SD card over ESP-IDF's SPI driver; `--wifi-sta` |
+| `esp32s3` | `esp32s3` (two LX7 cores) | 240 MHz | 0 to 21 and 26 to 48 | 3 | `esp32s3_rev0_rom.elf` | deep sleep and its timer wake |
 | `esp32c3` | `esp32c3` (one RISC-V core) | 160 MHz | 0 to 21 | 2 | `esp32c3_rev3_rom.elf` | as the S3, and PSRAM |
 | `esp32c6` | `esp32c6` (one RISC-V core) | 160 MHz | 0 to 30 | 2 | `esp32c6_rev0_rom.elf` | as the C3; `--bt` needs an image built with ESP-IDF v5.5.x, which esp32sim checks |
 | `esp32p4` | `esp32p4`, rev < 3 or rev ≥ 3 as the images are built (two RISC-V cores) | 360 MHz | 0 to 54 | 2 | `esp32p4_rev300_rom.elf` for rev ≥ 3, `esp32p4_rev0_rom.elf` for rev < 3 | deep sleep; the pins of every UART, so no UART route, and UART0's console without its pins; `--sd-spi`; the pins of its I2C controller, so `--i2c-device`; `--wifi`, `--wifi-sta` and `--bt`: the chip has no radio |
 | `esp32s31` | `esp32s31` (two RISC-V cores) | 320 MHz | 0 to 61 but 29 and 41 | 1 (UART0) | `esp32s31_rev0_rom.elf` | as the P4, with no Wi-Fi relay and no Bluetooth in esp32sim |
 
-- **The SD card.** `--sd-spi` and `--sd-rw` are taken on every chip: the card answers the SPI
-  transactions the CPU drives through the data buffer, as the first commands of ESP-IDF's `sdspi`
-  example reached it on the S3 (`SD card: 2 commands`). What a transaction receives through RX
-  DMA never reaches memory, and ESP-IDF's SD SPI driver reads through DMA, so its card
-  initialisation times out (`sdmmc_card_init failed (0x107)`). A driver that moves every byte
-  through the CPU would reach the card; none is tested here. The esp32sim backend skips a test's
-  `sd_card` on these chips ([esp32sim backend](esp32sim-backend-user.md#chips-other-than-the-classic-esp32)).
+- **The SD card.** `--sd-spi` and `--sd-rw` are taken on the classic ESP32, the S3, the C3 and
+  the C6. ESP-IDF's SD SPI driver reads every block through GP-SPI RX DMA, which esp32sim models
+  on the S3, C3 and C6 from the pin `2601f2a` on (mikroverk/esp32sim#462): ESP-IDF's `sdspi`
+  example, unmodified, mounts the card, writes and reads its files on all three
+  (`tests/test_sdspi.py`). Before it, those reads never reached memory and the card's
+  initialisation timed out (`sdmmc_card_init failed (0x107)`).
 - **I2C devices.** `--i2c-device` works on the classic ESP32 and the S3, whose two I2C
   controllers each find the device when the guest routes them to its pins, and on the C3 and the
   C6, with one controller. esp32sim's P4 and S31 set no pins on their I2C controllers, so a device
@@ -848,9 +849,10 @@ tracks each gap.
   wrote to UART0, on stdout as on the other chips and, with `--console socket` or `both`, as
   `console` messages stamped with the end of the slice it was written in, at most 1 ms late. The
   peer's `console_rx` is UART0's input: on the P4 what fits into its 128-byte RX FIFO goes in
-  when the message comes due and the rest at UART0's baud rate, on the S31 one byte per character
+  when the message comes due and the rest at UART0's baud rate, past esp32sim's 64 KiB queue at
+  the start of a later slice, on the S31 one byte per character
   time at its baud (115200 until the guest sets one) as long as the FIFO has room and UART0 takes
-  it: while its clock or its receiver is off the byte waits. None of it is dropped. Bytes that come due with the board's supply off, or that wait in the S31's queue at
+  it: while its clock or its receiver is off the byte waits. None of it is dropped. Bytes that come due with the board's supply off, or that wait in the runner's queue at
   a reset, are lost; the first are counted in `stats` as `console_rx_lost`.
 - **The P4's revision.** ESP-IDF v5.5 builds for ESP32-P4 rev ≥ 3 unless
   `CONFIG_ESP32P4_SELECTS_REV_LESS_V3=y`, and esp32sim models both revisions, which do not run

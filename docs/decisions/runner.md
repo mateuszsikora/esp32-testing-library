@@ -3,9 +3,88 @@
 Why the `esp32tl-runner` crate in `runner/`, its esp32sim pin and the link protocol it speaks
 with the harness ([`docs/protocol.md`](../protocol.md)) are the way they are.
 
+## esp32sim is pinned past GP-SPI RX DMA on the S3, C3 and C6
+
+Status: decided (8 December 2026)
+
+`runner/Cargo.toml` takes every esp32sim crate from `2601f2a6fa116a9986314118fb04863fad9a1409`,
+the merge of mikroverk/esp32sim#462 on 2026-12-08, upstream's newest merge when the pin moved. It
+puts GP-SPI MISO received by DMA into the GDMA IN channel of the host's trigger on the ESP32-S3,
+C3 and C6 (`GpSpi::diverting_dma_rx`, `esp32s3/src/periph.rs:389`, `esp32c3/src/periph.rs:278`,
+`esp32c6/src/periph.rs:459`; `gpspi_dma_rx`, `esp32s3/src/bus/dma.rs:213-232`), as on the S31, and
+makes the C3's SPI INT_RAW writable, so that ESP-IDF's queued transfers start
+(`esp-periph/src/gpspi.rs:54-60,76`). ESP-IDF's SD SPI driver reads every block that way: an SD
+card behind `--sd-spi` now answers it on the three chips, and the harness no longer skips
+`sd_card` there (#229, G2; `tests/test_sdspi.py` runs ESP-IDF's `sdspi` example on each). The P4
+still leaves MISO in W0..W15, and tells the board no SPI pins anyway (G6). `runner/Cargo.lock`
+changed only its git `source` lines; upstream is still edition 2021 with no `rust-version`, and
+every trait it changed (`SocBus`) gained methods with defaults; `BoardModel`, `SpiPins`,
+`HciController` and emu-core are as they were.
+
+`cecd69c..2601f2a` has 160 non-merge commits, in 32 pull requests. These reach the runner:
+
+- **Bounded host queues, mikroverk/esp32sim#406 and #417:** the USB-Serial/JTAG controller holds
+  at most `RX_QUEUE_MAX`, 256 KiB counting 32 bytes more per 64-byte packet, and drops the rest of
+  a transfer (`esp-periph/src/usb_serial_jtag.rs:13-15,71-78`); a UART's `host_input_queued` holds
+  at most 64 KiB past its FIFO and drops the rest with RXFIFO_OVF (`esp-periph/src/uart.rs:13,
+  84-90`), which the P4's UART0 console takes. The runner handed `console_rx` to both whole, and
+  its protocol says no byte of it is dropped, so the run loop now keeps what does not fit and hands
+  it in at the start of later slices (`Session::feed_console`, `chip::usb_takes`,
+  `Guest::uart0_console_takes`, [protocol 5.23](../protocol.md#523-console_rx-ext-usb-console)).
+  The S31 paces its UART0 itself, as before. Its USB now takes a write longer than one packet
+  (`esp32s31/src/soc.rs:812-824`), which before kept only the first 64 bytes, into the same
+  bounded queue (`UsbS31::host_send`, `esp32s31/src/periph.rs:350-358`), so the run loop paces it
+  as on the other chips. The pin UARTs
+  take one byte at a time through the unqueued `Uart::host_input` and are not affected.
+- **The other bounds of #417:** esp32sim's console drops its older half past 16 MiB
+  (`CONSOLE_ALL_MAX`, `esp-soc/src/machine.rs:41-42`), in a copy the runner does not read; the Wi-Fi air queues
+  (`esp-soc/src/wifi.rs:663-669`) bound only esp32sim's own network's polling and what the relay
+  never fills, one frame at a time, behind the relay's queue of 64 the runner already waits for.
+- **Classic GPIO release, mikroverk/esp32sim#418:** `ClassicGpio::release_input` takes a released
+  pad straight to its IO_MUX pull, or high without one (`esp32/src/periph.rs:403-408`), where it
+  went high first: a released pulled-down pad no longer shows the firmware a rising edge. The
+  runner's socket board releases pins, so `release` (protocol 5.4) now does what its documentation
+  already said.
+- **Classic UART interrupt latency, mikroverk/esp32sim#440:** an interrupt newly enabled in
+  UART_INT_ENA reaches the CPU a few bus steps later, as on silicon at 40 MHz
+  (`esp32/src/bus.rs:75-91`). Upstream's classic goldens, instruction counts included, did not move.
+- **The access point's WPA2, mikroverk/esp32sim#450:** message 2 with a wrong MIC is dropped,
+  message 1 resent each second up to four times, then a deauthentication with reason 15
+  (`esp-soc/src/wifi.rs:144-175,504-517`), where message 3 used to go out under the wrong key. A
+  station with a wrong password still takes no lease.
+- **Bluetooth, mikroverk/esp32sim#455:** `Ble::reset` drains the session's log
+  (`esp-soc/src/ble/vhci.rs:146-155`); the runner's controller never connects esp32sim's peer, so
+  no new `[ble]` line comes, and those that end a run (`chip::BT_CONTROLLER_FAILURES`) are the same.
+- **S31, mikroverk/esp32sim#392 and #452:** TIMG T0 and T1 count and interrupt, and SPI1 takes the
+  mask ROM's DIO and QIO reads; ESP-IDF's images leave T0 and T1 off.
+- **esp32sim's socket board, mikroverk/esp32sim#418, #453 and #414:** GPIO, and the S3 and the C6,
+  in esp32sim's command line, which the runner does not depend on
+  ([protocol §10](../protocol.md#10-relation-to-mikroverkesp32sim325)).
+
+The rest are on parts the runner does not use: device models and custom-board panels (#407, #411,
+#412, #415, #416, #423, #425, #436, #438, #441 to #447, #466), the web page, its benchmarks and
+Web Bluetooth (#454, #456, #457), the raw ATT seam of #455, `--uart-tcp` (#406), script compaction
+and audio (#417), and test-only changes (#448).
+
+The workarounds stay: esp32sim still resets IO_MUX to zero on every chip (`esp32/src/periph.rs:239`,
+`esp32s3/src/periph.rs:391`, `esp32c3/src/periph.rs:278`, `esp32c6/src/periph.rs:457`), so
+`reset_console_rx` stays, and the C3's and the S31's `reboot` still make the reset-reason hint's
+register anew (`esp32c3/src/soc.rs:151`, `esp32s31/src/soc.rs:745`), so the runner still writes it
+back. Every esp32sim line the current documentation cites was checked at `2601f2a` and moved where
+it had.
+
+Checked on the branch: the runner's Rust tests, the full pytest suite with every validation image
+built, and `make lint`.
+
+**Rejected:** documenting the bounded queues as a limit of `console_rx`, because a test that types
+more than the controller holds would lose bytes with nothing to say so but esp32sim's own report,
+which the runner does not print; pacing each chip's console in its module, as the S31's UART0 is,
+because the S3, C3, C6 and P4 are esp32sim's machines with no state of the runner's, and one queue
+in the run loop serves them all.
+
 ## esp32sim is pinned past the S3, C3 and C6 virtual station
 
-Status: decided (#374)
+Status: superseded (8 December 2026)
 
 `runner/Cargo.toml` takes every esp32sim crate from `cecd69c2bd4b2f44c156a601c7aabf74cfd72609`,
 the merge of mikroverk/esp32sim#390 on 2026-12-01, upstream's newest merge when the pin moved. It
@@ -383,7 +462,8 @@ same in both. When this was decided, switching to `esp32sim --board socket:` onc
 mikroverk/esp32sim#325 landed was to be a rename. It landed in mikroverk/esp32sim#388 with a
 protocol of its own, UART only, on the classic ESP32 only (#374,
 [protocol §10](../protocol.md#10-relation-to-mikroverkesp32sim325)): switching to it would change
-the peer, not a name, and the runner stays.
+the peer, not a name, and the runner stays. At the pin `2601f2a` it has GPIO too and the S3 and
+the C6 (mikroverk/esp32sim#418, #453), and is still a protocol of its own.
 
 **Rejected:** depending on the `esp32sim` crate, because the runner uses nothing from it, it would
 compile the P4 and S31 models too, which the runner does not run, and its argument parser exits on
@@ -1188,6 +1268,10 @@ them the virtual station (mikroverk/esp32sim#379), so the refusal quoted above i
 P4, which has no Wi-Fi of its own, and `has no Ethernet relay in esp32sim` on the S31, which has
 esp32sim's access point and station but not the relay.
 
+Amended with the pin `2601f2a`: esp32sim's S3, C3 and C6 model GP-SPI RX DMA
+(mikroverk/esp32sim#462), so an SD card behind `--sd-spi` answers ESP-IDF's SD SPI driver there too
+(#229, G2). Deep sleep on these chips is still the only gap no flag can be refused for.
+
 ## The runner restores U0RXD's reset state on every chip
 
 Status: decided (#236)
@@ -1211,7 +1295,7 @@ Status: decided (#248)
 `--console stdout|socket|both` says where the console goes; `--console-port uart0|usb` says which
 of the guest's outputs it is: UART0, the default, or the chip's USB-Serial/JTAG controller. It sets
 esp32sim's `Console::mask` to bit 1 (UART0) or bit 0 (USB-Serial/JTAG) for stdout
-(`esp-soc/src/machine.rs:33`), and, with `--console socket` or `both`, the source of the `console`
+(`esp-soc/src/machine.rs:35`), and, with `--console socket` or `both`, the source of the `console`
 messages. `chip::Profile::usb_serial_jtag` is false on the classic ESP32 alone, and `cli::parse`
 refuses the flag there, `--console-port usb: esp32 has no USB-Serial/JTAG controller`, exit 2, as
 [what esp32sim lacks on a chip](#what-esp32sim-lacks-on-a-chip-is-refused-at-the-command-line) is.
@@ -1244,7 +1328,7 @@ carry a `baud` that means nothing; and pacing `console_rx` at a made-up line rat
 Status: decided (#248)
 
 esp32sim moves what the controller flushed into `Console::usb` inside `run`
-(`Machine::drain_console`, `esp-soc/src/machine.rs:339-371`), with no cycle, and it has no pins for
+(`Machine::drain_console`, `esp-soc/src/machine.rs:428-478`), with no cycle, and it has no pins for
 the socket board to record. The runner takes the backlog at every slice boundary
 (`Guest::take_usb_console`) and stamps it with the boundary's cycle: a byte's `t` is at most one
 slice, 1 ms while the board is on, after the guest wrote it. Measured on `console_repl_usb`: the
@@ -1300,7 +1384,7 @@ Status: decided (#233)
 esp32sim models ESP32-P4 rev < 3 and rev ≥ 3 as two machines, `Machine<Esp32p4<RevLt3>>` and
 `Machine<Esp32p4<RevGe3>>`, which differ in ISA, interrupt controller, memory layout and ROM; an
 image runs only on the revision it was built for. `--chip esp32p4` takes the revision from the
-images' headers, as esp32sim's command line does (`p4_rev3`, `cli/src/lib.rs:661-669`), by a rule
+images' headers, as esp32sim's command line does (`p4_rev3`, `cli/src/lib.rs:670-678`), by a rule
 of its own: before the setup `main` reads the header at the flash's bootloader address, 0x2000,
 from the last `--flash-at` file that covers it, a bootloader file of its own or an image of the
 whole flash from 0x0 (PlatformIO's `firmware.factory.bin`), and the first 24 bytes of every other
@@ -1506,8 +1590,8 @@ Status: decided (#355)
 
 Under `--bt`, when esp32sim cannot start the guest's Bluetooth controller, it notes one `[ble]` line
 and gives the guest's `esp_bt_controller_init` an error: its trampoline refused or not written into
-the guest's memory (`install`, `esp-soc/src/ble/vhci.rs:182-198` at the pin, `357b0e5`), its task
-not created (`:257`), or on the C6 its native initialization failed (`esp32c6/src/ble.rs:197-241`).
+the guest's memory (`install`, `esp-soc/src/ble/vhci.rs:184-200` at the pin, `357b0e5`), its task
+not created (`:259`), or on the C6 its native initialization failed (`esp32c6/src/ble.rs:199-243`).
 The guest then runs on with no controller. A firmware that takes a missing controller as a runtime
 fault, retrying or reporting its peer lost, does what it would on a board whose peer is gone, and a
 test passes on that, or fails much later on a timeout that does not say why. A consumer's OTA

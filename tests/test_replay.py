@@ -20,7 +20,7 @@ from esp32tl.link.protocol import RunnerHello, Sync, UartRx, UartTx, Wait
 from esp32tl.sources.replay import Replay, ReplayError
 
 ROOT = Path(__file__).resolve().parent.parent
-HELLO = RunnerHello(2, "esp32", "emulated-fifo-write", "cecd69c2bd4b2f44c156a601c7aabf74cfd72609")
+HELLO = RunnerHello(2, "esp32", "emulated-fifo-write", "2601f2a6fa116a9986314118fb04863fad9a1409")
 GNSS = Wire(tx=4, rx=5, baud=9600)
 CLOCK = "emulated-fifo-write"
 S = 1_000_000_000

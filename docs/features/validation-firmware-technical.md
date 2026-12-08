@@ -54,7 +54,8 @@ the containers, and once inside each, which builds. With `IDF_LOCAL=1` it runs o
    (`project_of`: ESP-IDF's `hello_world`), then `reset_reasons` on each of `esp32s3`, `esp32c3`,
    `esp32c6`, `esp32p4` and `esp32s31` (`project_of`: `$PWD/firmware/reset_reasons`), then
    `i2c_devices` on each of `esp32s3`, `esp32c3` and `esp32c6` (`project_of`:
-   `$PWD/firmware/i2c_devices`), then `rgb_panel@esp32s3`, `rgb_panel_psram@esp32s3` and
+   `$PWD/firmware/i2c_devices`), then `sdspi` on each of `esp32s3`, `esp32c3` and `esp32c6`
+   (`project_of`: ESP-IDF's `storage/sd_card/sdspi`), then `rgb_panel@esp32s3`, `rgb_panel_psram@esp32s3` and
    `rgb_panel_bounce@esp32s3` (`project_of`: `$PWD/firmware/rgb_panel`, the second with
    `firmware/rgb_panel_psram/sdkconfig.defaults`, the third with
    `firmware/rgb_panel_bounce/sdkconfig.defaults`); `gpio_echo@esp32` is unknown there.
@@ -789,7 +790,7 @@ length, `esp_ota_begin`, `esp_ota_write` in 4096-byte chunks, `esp_ota_end`,
 starts and stops the controller and calls `esp_deep_sleep(100000)`. The image it copies is its own
 partition's, or with `CONFIG_BT_SPP_OTA_UPDATE` the data partition `update`, subtype `0x40`. The
 copy comes before the controller: esp32sim's `install` writes the trampoline into the flash over
-`esp_bt_controller_init` (`esp-soc/src/ble/vhci.rs:177-200`), and the flash keeps it until
+`esp_bt_controller_init` (`esp-soc/src/ble/vhci.rs:179-202`), and the flash keeps it until
 `reboot()`, so that a read of the running partition after it finds other bytes than the image's
 SHA-256 covers, and `esp_image_verify` returns `ESP_ERR_IMAGE_INVALID` (0x2002). A build that
 started the controller first boot-looped on it.

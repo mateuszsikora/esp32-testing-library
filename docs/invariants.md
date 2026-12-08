@@ -198,6 +198,13 @@ that references to its number keep their meaning.
     `tests/test_sdspi.py::test_the_example_writes_its_files_into_the_image`,
     `tests/test_sdspi.py::test_a_card_without_a_file_system_does_not_mount`,
     `tests/test_pytest_plugin.py::test_runner_command_puts_a_card_in_the_slot_once_the_test_inserts_one`
+- **336.** On the ESP32-S3, C3 and C6, ESP-IDF's `sdspi` example, unmodified, mounts a card in the
+    slot of the board profile, reading through GP-SPI RX DMA, and writes its files into the
+    test's image; `sd_card` is no gap there. On the P4 and the S31 it still skips the test.
+    `tests/test_sdspi.py::TestOnESP32S3::test_the_example_writes_its_files_into_the_image` (and on
+    the C3 and C6),
+    `tests/test_pytest_plugin.py::test_every_chip_has_its_esp32sim_gaps_decided`,
+    `tests/test_pytest_plugin.py::test_an_sd_card_on_a_chip_without_spi_pins_skips_the_test`
 - **147.** Once the run has started, with the supply on or off, `sd_card.remove()` and
     `sd_card.insert(image)` change the card at
     `board.now`: the runner applies the changes in the order the test made them, at the first
@@ -2555,12 +2562,18 @@ clones, and rejection of serial distributed execution before accessing hardware.
   `console_rx` on a run without it as a protocol error. With it, the USB-Serial/JTAG controller's
   output is the `console`, one message per line at the end of its slice, UART0's bytes are not,
   and `console_rx` reaches the controller when it comes due, or is counted in
-  `stats.console_rx_lost` with the board's supply off.
+  `stats.console_rx_lost` with the board's supply off. What the controller, or a UART0 without
+  pins, has no room for waits in the runner and goes in, in order, at the start of later slices:
+  none of it is dropped; a reset loses what still waits. `chip::usb_takes` hands esp32sim's
+  controller only the packets it queues without dropping.
   `runner/src/cli/tests.rs::console_port_selects_uart0_or_the_usb_serial_jtag_controller`,
   `tests/test_runner_link.py::test_the_runner_prints_the_console_port_it_is_given_on_stdout`,
   `runner/src/session/tests.rs::console_rx_needs_the_console_on_usb`,
   `runner/src/session/tests.rs::with_the_console_on_usb_its_output_goes_out_as_console_and_uart0_stays_off_it`,
-  `runner/src/session/tests.rs::console_rx_reaches_the_usb_console_when_it_comes_due_and_is_lost_with_the_supply_off`
+  `runner/src/session/tests.rs::console_rx_reaches_the_usb_console_when_it_comes_due_and_is_lost_with_the_supply_off`,
+  `runner/src/session/tests.rs::console_rx_past_the_controller_s_room_waits_for_later_slices_and_none_of_it_is_lost`,
+  `runner/src/session/tests.rs::console_rx_still_waiting_for_room_is_gone_with_a_reset`,
+  `runner/src/chip/tests.rs::usb_takes_what_the_controller_queues_without_dropping_and_no_more`
 - **254.** The esp32sim backend gives the runner `--console-port usb` for a profile whose console
   is on USB-Serial/JTAG, and nothing for one on UART0.
   `tests/test_pytest_plugin.py::test_runner_command_selects_the_usb_console_of_a_profile_that_has_it`

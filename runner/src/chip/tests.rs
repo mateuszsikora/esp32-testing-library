@@ -760,3 +760,65 @@ fn the_s31_flash_has_what_the_guest_wrote_once_synced() {
         (&b"NVS!"[..], &b"FW!!"[..])
     );
 }
+
+#[test]
+fn usb_takes_what_the_controller_queues_without_dropping_and_no_more() {
+    use esp_periph::usb_serial_jtag::{RX_PACKET_COST, RX_QUEUE_MAX, UsbSerialJtag};
+    let mut usb = UsbSerialJtag::new(80_000_000);
+    assert_eq!(super::usb_takes(&usb, 10), 10);
+    // whole packets until the queue is full, each costing RX_PACKET_COST more; a transfer is cut
+    // into packets from its start, so the rest waits rather than going as a shorter one
+    let take = super::usb_takes(&usb, 1 << 20);
+    assert_eq!(take, RX_QUEUE_MAX / (64 + RX_PACKET_COST) * 64);
+    usb.host_input(&vec![b'x'; take]);
+    assert_eq!(usb.rx_dropped, 0);
+    // the first packet went into the FIFO at once, which gave its room back
+    assert_eq!(super::usb_takes(&usb, 1 << 20), 64);
+    usb.host_input(&[b'x'; 64]);
+    assert_eq!(usb.rx_dropped, 0);
+    assert_eq!(super::usb_takes(&usb, 1 << 20), 0);
+    // a packet more is dropped
+    usb.host_input(&[b'y'; 64]);
+    assert_eq!(usb.rx_dropped, 64);
+}
+
+/// Every chip with the controller holds back from esp32sim what its bounded queue would drop, the
+/// S31's too, whose controller wraps the same queue; the classic chip has none.
+#[test]
+fn each_usb_serial_jtag_controller_takes_only_what_its_queue_holds() {
+    use esp_periph::usb_serial_jtag::{RX_PACKET_COST, RX_QUEUE_MAX};
+    let full = RX_QUEUE_MAX / (64 + RX_PACKET_COST) * 64;
+    let takes: [(&str, usize); 6] = [
+        (
+            "esp32s3",
+            Guest::usb_console_takes(&<::esp32s3::Machine as Target>::new(4 << 20), 1 << 20),
+        ),
+        (
+            "esp32c3",
+            Guest::usb_console_takes(&<::esp32c3::Machine as Target>::new(4 << 20), 1 << 20),
+        ),
+        (
+            "esp32c6",
+            Guest::usb_console_takes(&<::esp32c6::Machine as Target>::new(4 << 20), 1 << 20),
+        ),
+        (
+            "esp32p4",
+            Guest::usb_console_takes(
+                &<esp32p4::P4<::esp32p4::RevGe3> as Target>::new(4 << 20),
+                1 << 20,
+            ),
+        ),
+        (
+            "esp32s31",
+            Guest::usb_console_takes(&<esp32s31::S31 as Target>::new(4 << 20), 1 << 20),
+        ),
+        (
+            "esp32",
+            Guest::usb_console_takes(&<::esp32::Machine as Target>::new(4 << 20), 1 << 20),
+        ),
+    ];
+    for (chip, take) in &takes[..5] {
+        assert_eq!(*take, full, "{chip}");
+    }
+    assert_eq!(takes[5].1, 1 << 20);
+}

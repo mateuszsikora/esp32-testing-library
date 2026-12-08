@@ -429,8 +429,9 @@ is all the slot asks, since a card goes in and out with the board on: it refuses
 `capabilities.refusal(self.name, ...)` gives a reason, calls `skip(f"esp32sim: {reason}")`. Then
 it looks the request up in `CHIP_GAPS`, by the profile's chip and the interface's kind (`sd_card`,
 `wifi`; a role such as `wifi.station`'s is not looked up on its own); a gap skips the test with
-`esp32sim: {interface} on {chip}: {reason}`. `CHIP_GAPS` holds, for `esp32s3`, `esp32c3` and
-`esp32c6`, `sd_card` (esp32sim models no GP-SPI RX DMA there, #229 G2); for `esp32p4` and `esp32s31`, `uart` (no UART pin hook, #229 G6 and
+`esp32sim: {interface} on {chip}: {reason}`. `CHIP_GAPS` holds nothing of `_GAPS` for `esp32`,
+`esp32s3`, `esp32c3` and `esp32c6` (#229 G2, GP-SPI RX DMA, closed at the pin `2601f2a`); for
+`esp32p4` and `esp32s31`, `uart` (no UART pin hook, #229 G6 and
 G7), `sd_card` (no SPI pin hook), `i2c` (esp32sim sets no pins on their I2C controllers, so a
 device with pins never answers there; the runner refuses `--i2c-device` too), `wifi` (no radio on
 the P4, no Ethernet relay on the S31, G7) and `bluetooth`. `CHIP_GAPS` is built from `_GAPS`, which
@@ -931,10 +932,8 @@ and `--flash-mb 8` at power-on. `test_an_8_mb_build_boots_on_8_and_16_mb_and_is_
   build; `tests/test_platformio_build.py` those of a PlatformIO one ([builds](builds-technical.md#tests)).
 - `test_load_app_takes_a_build_for_the_board_s_chip`: an `esp32s3` build on `chip="esp32s3"`, its
   `--chip esp32s3` in `runner_command`, and a classic build refused there.
-  `test_what_esp32sim_lacks_on_the_board_s_chip_skips_the_test_with_the_reason` (each of the three
-  chips' devkit profiles, `wifi.station`) and
-  `test_an_sd_card_on_a_chip_without_gp_spi_rx_dma_skips_the_test`: the skips of `CHIP_GAPS`, with
-  their messages. `test_the_serial_backend_refuses_a_board_with_another_chip`.
+  `test_an_sd_card_on_a_chip_without_spi_pins_skips_the_test`: a skip of `CHIP_GAPS`, the P4's
+  `sd_card`, with its message. `test_the_serial_backend_refuses_a_board_with_another_chip`.
 - `tests/test_runtime.py`, `test_each_chip_has_its_rom_in_the_cache_and_its_own_override`: every
   chip's ROM in a cache, `ESP32TL_ROM_ESP32S3`, and a chip without a ROM.
 - `tests/test_chips.py`: the chips' validation images through the whole backend
