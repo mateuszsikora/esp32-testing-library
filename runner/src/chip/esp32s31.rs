@@ -320,6 +320,10 @@ impl Guest for S31 {
     fn usb_console_input(&mut self, data: &[u8]) {
         SocBus::serial_input(&mut self.m.bus, data);
     }
+    fn usb_console_takes(&self, len: usize) -> usize {
+        // the S31's controller queues the host's packets as the other chips' do (`UsbS31::usj`)
+        super::usb_takes(&self.m.bus.inner.periph.usb.usj, len)
+    }
     fn gpio_drive(&self) -> (u64, u64) {
         self.pads()
     }

@@ -31,8 +31,10 @@ every trait it changed (`SocBus`) gained methods with defaults; `BoardModel`, `S
   its protocol says no byte of it is dropped, so the run loop now keeps what does not fit and hands
   it in at the start of later slices (`Session::feed_console`, `chip::usb_takes`,
   `Guest::uart0_console_takes`, [protocol 5.23](../protocol.md#523-console_rx-ext-usb-console)).
-  The S31 paces its UART0 itself, as before, and its USB now takes a write longer than one packet
-  whole (`esp32s31/src/soc.rs:812-824`), which before kept only the first 64 bytes. The pin UARTs
+  The S31 paces its UART0 itself, as before. Its USB now takes a write longer than one packet
+  (`esp32s31/src/soc.rs:812-824`), which before kept only the first 64 bytes, into the same
+  bounded queue (`UsbS31::host_send`, `esp32s31/src/periph.rs:350-358`), so the run loop paces it
+  as on the other chips. The pin UARTs
   take one byte at a time through the unqueued `Uart::host_input` and are not affected.
 - **The other bounds of #417:** esp32sim's console drops its older half past 16 MiB
   (`CONSOLE_ALL_MAX`, `esp-soc/src/machine.rs:41-42`), in a copy the runner does not read; the Wi-Fi air queues

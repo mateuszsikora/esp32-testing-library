@@ -513,7 +513,7 @@ as `Item::StreamConsole { cycle, data }` at the bus's cycle, after the board's l
 `Input::Console(data)` (a protocol error without the flag, unless `Options.uart0_stream`), and
 `apply_inputs` appends it, when it comes due, to `Session::console_rx`, which `feed_console` empties
 then and again before every slice into `Guest::usb_console_input` as far as
-`Guest::usb_console_takes` allows: on the S3, C3, C6 and P4 `chip::usb_takes`, the whole 64-byte
+`Guest::usb_console_takes` allows: on the S3, C3, C6, P4 and S31 `chip::usb_takes`, the whole 64-byte
 packets that fit esp32sim's `RX_QUEUE_MAX` with `RX_PACKET_COST` each, since esp32sim drops the
 rest of a transfer; elsewhere all of it. `usb_console_input` calls esp-soc's `SocBus::serial_input` (with
 `flush_ticks` and `refresh_tick_budget` around it on the S3). `reset` and `power_off` empty
