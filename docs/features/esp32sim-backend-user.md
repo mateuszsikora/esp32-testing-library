@@ -504,7 +504,7 @@ What esp32sim does not model on these chips, issue
 
 | What | On the S3, C3 and C6 |
 |---|---|
-| Deep sleep | A timer wake wakes it, through a boot with cause 5, from the esp32sim pin `dbd421a` on (mikroverk/esp32sim#487), and `board.wait_for_wake` returns that boot; no other wake source wakes it. The runner does not report the sleep on these chips: `board.sleeps` stays empty and `board.next_sleep()` never happens |
+| Deep sleep | A timer wake wakes it, through a boot with cause 5, from the esp32sim pin `dbd421a` on (mikroverk/esp32sim#487), and `board.wait_for_wake` returns that boot; no other wake source wakes it. The runner does not report the sleep on these chips: `board.sleeps` stays empty and `board.next_sleep()` never happens, and `board.watch_resets()` takes every `DEEPSLEEP_RESET` as a wake |
 | The display (`board.display`) | On the C3 and the C6, skipped: `esp32sim: display on esp32c3: esp32sim gives the board the frames of the ESP32-S3's LCD_CAM RGB interface only`; the classic ESP32, the P4 and the S31 skip with the same reason |
 | Bluetooth on the C6 | `bt` on an image built with ESP-IDF v5.3.6 fails at `board.power_on()`: esp32sim's C6 hooks want v5.5.x (`--bt …: C6 BLE requires esp_app_desc.idf_ver v5.5.x, got "v5.3.6"`) |
 

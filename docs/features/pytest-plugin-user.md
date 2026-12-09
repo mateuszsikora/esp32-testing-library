@@ -936,6 +936,8 @@ esp32tl.interfaces.board.UnexpectedReset: boot 2 at 10.812 s is SW_CPU_RESET, ES
 - Never unexpected, without `allow`: a boot from the test's own `board.reset()`, of any `kind`;
   the power-on reset after the test's `board.power_on()` that follows a `power_off()`; and a wake
   from deep sleep (`DEEPSLEEP_RESET`) after a sleep `board.sleeps` holds for the boot before it.
+  On the S3, the C3 and the C6, where the runner reports no sleep and `board.sleeps` stays empty,
+  every `DEEPSLEEP_RESET` is taken as a wake.
 - `allow` names the resets the test expects of its firmware, by what `esp_reset_reason()` reports,
   matched against [`boot.idf_reason`](#resets-and-power-cycles): `"ESP_RST_SW"` for
   `esp_restart()`, `"ESP_RST_PANIC"`, `"ESP_RST_TASK_WDT"`, `"ESP_RST_INT_WDT"`, `"ESP_RST_WDT"`,
@@ -1840,11 +1842,14 @@ def test_reports_after_its_sleep(board: Board):
   still to come, and the test expects it on the console as usual.
 - It takes no 100 ms steps, as `board.wait_until` does: nothing happens in a deep sleep, so the
   board runs to the wake in one stretch, and an hour's sleep costs no more of the test's turns
-  than a second's, and on esp32sim next to no more wall time, with the RTC watchdog off: a day of
-  15-minute sleeps takes about 7 s, the boots' time
+  than a second's, and on esp32sim's classic ESP32 next to no more wall time, with the RTC
+  watchdog off: a day of 15-minute sleeps takes about 7 s, the boots' time
   ([periodic wake example](examples-user.md#periodic-wake)); with it on, the sleep is not stepped
   through, and the watchdog counts through it
-  ([esp32sim backend](esp32sim-backend-user.md#how-a-run-goes)). It works
+  ([esp32sim backend](esp32sim-backend-user.md#how-a-run-goes)). The S3, C3 and C6 do not step
+  through a sleep either, so its wall time grows with its length, as on the classic chip with the
+  watchdog on (about 3.7 s for 15 minutes on an M2 Pro there);
+  TODO(mateuszsikora): measure a long sleep on one of the three. It works
   the same when the firmware is still awake at the call: the wait goes on through whatever comes
   before the sleep, with a turn of the link at most 1 ms after each event on it (a level on a
   line of the profile, a byte on a watched UART, a frame of the station), where `wait_until`

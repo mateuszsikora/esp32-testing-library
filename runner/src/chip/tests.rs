@@ -73,7 +73,6 @@ macro_rules! console_rx_test {
         #[test]
         fn $name() {
             let mut m = <$machine as Target>::new(4 << 20);
-            m.after_reset();
             assert_eq!(Guest::uart_route(&m, 0).rx_pin, Some($rx), "at the start");
             let off = |m: &mut $machine| {
                 m.bus.write32($io_mux, 0).unwrap();
@@ -700,7 +699,7 @@ fn every_chip_takes_the_causes_of_a_panic_a_watchdog_and_a_brownout() {
 /// esp32sim's chip reset keeps the C3's hint register with the rest of RTC_CNTL, as the chip
 /// does, and forgets the S31's: what the S31's `chip_reset` puts back there.
 #[test]
-fn esp32sim_keeps_the_c3_reset_hint_and_forgets_the_s31_s() {
+fn esp32sim_keeps_the_c3_reset_hint_but_not_the_s31_one() {
     let mut c3 = <::esp32c3::Machine as Target>::new(4 << 20);
     c3.bus.write32(esp32c3::RESET_HINT, 0x8004_0004).unwrap();
     c3.reboot();

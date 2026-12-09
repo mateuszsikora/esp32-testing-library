@@ -2123,12 +2123,14 @@ that references to its number keep their meaning.
      `tests/test_reset_reasons.py::test_watching_fails_the_wait_at_the_firmware_s_restart`
 - **335.** A reset the test caused, `board.reset()` of every kind or the power-on after its
      `board.power_on()`, and a wake from a deep sleep the runner reported for the boot before it,
-     are never unexpected; a `DEEPSLEEP_RESET` without such a sleep is. Without `watch_resets()`
+     are never unexpected; a `DEEPSLEEP_RESET` without such a sleep is, except on the S3, the C3
+     and the C6, whose runner reports no sleep, where every `DEEPSLEEP_RESET` is a wake. Without `watch_resets()`
      and without `esp32tl_watch_resets`, no wait raises `UnexpectedReset`.
      `tests/test_watch_resets.py::test_a_reset_the_test_asks_for_is_expected`,
      `tests/test_watch_resets.py::test_a_power_cycle_is_expected`,
      `tests/test_watch_resets.py::test_a_wake_after_a_recorded_deep_sleep_is_expected`,
      `tests/test_watch_resets.py::test_a_wake_without_a_recorded_sleep_is_unexpected`,
+     `tests/test_watch_resets.py::test_a_wake_where_the_runner_reports_no_sleep_is_expected_by_its_cause`,
      `tests/test_watch_resets.py::test_without_watching_nothing_changes`,
      `tests/test_reset_reasons.py::test_watching_with_every_reset_allowed_reaches_the_end_through_the_wake`
 

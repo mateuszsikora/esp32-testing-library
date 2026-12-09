@@ -1430,7 +1430,7 @@ against the real binary. The rest:
   `the_c3_and_the_c6_have_no_psram` the PSRAM sizes; `*_takes_a_byte_into_its_fifo` that a byte goes
   into the RX FIFO at once; `the_*_keeps_its_reset_hint` that the reset-reason hint the guest wrote
   is what `reset_hint` reads before and after `chip_reset`, and 0 after `power_on_reset`, and
-  `esp32sim_keeps_the_c3_reset_hint_and_forgets_the_s31_s` that `reboot` alone keeps it on the C3
+  `esp32sim_keeps_the_c3_reset_hint_but_not_the_s31_one` that `reboot` alone keeps it on the C3
   and zeroes it on the S31.
 - The uptime counter: in `runner/src/chip/tests.rs`,
   `the_classic_lact_reads_as_counting_from_its_load_once_enabled_and_a_reset_stops_it` and

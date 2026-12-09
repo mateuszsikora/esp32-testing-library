@@ -4427,7 +4427,11 @@ and the S31 keep theirs: they tell the board no SPI pins (G6, G7).
 Amended with the pin `dbd421a`: esp32sim wakes the S3, C3 and C6 from deep sleep on their RTC
 timer (mikroverk/esp32sim#487), so `board.wait_for_wake` returns the wake there. The runner does
 not report those sleeps yet, so `board.next_sleep()` never happens on them and cannot be skipped
-either.
+either, and `board.watch_resets()` takes a `DEEPSLEEP_RESET` there as a wake by its cause alone,
+since no sleep of the boot before it is ever recorded (`REPORTS_SLEEPS` in
+`esp32tl/backends/esp32sim.py`). **Rejected:** requiring `allow=["ESP_RST_DEEPSLEEP"]` on these
+chips, because a test that runs on several chips would have to allow on three what it expects
+everywhere.
 
 ## Boot reasons keep the classic ESP32's names on every chip
 

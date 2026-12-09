@@ -39,11 +39,12 @@ back. This is #229's G3.
   timer wake parks the cores until the RTC timer's alarm, which resets the chip with cause 5. The
   runner runs the sleep in esp32sim's idle rounds, as a classic sleep with the RTC watchdog on,
   and does not read it: `Guest::deep_sleep` stays `None` there and no `sleep` goes out, so
-  `board.sleeps` stays empty; `board.wait_for_wake` returns the wake. `tests/test_chips.py` now
+  `board.sleeps` stays empty; `board.wait_for_wake` returns the wake, and `board.watch_resets()`
+  takes a `DEEPSLEEP_RESET` there as a wake by its cause alone. `tests/test_chips.py` now
   expects `firmware/reset_reasons`' fifth boot, the wake, on the three. The C3's `reboot` now
   keeps RTC_CNTL, the reset-reason hint's register with it (`esp32c3/src/soc.rs:177-182`), so
   the C3's `chip_reset` no longer writes the hint back, and
-  `chip::tests::esp32sim_keeps_the_c3_reset_hint_and_forgets_the_s31_s` pins what esp32sim does.
+  `chip::tests::esp32sim_keeps_the_c3_reset_hint_but_not_the_s31_one` pins what esp32sim does.
 - **The S3's wafer revision, mikroverk/esp32sim#475:** RD_MAC_SPI_SYS_3 gives it, so
   ESP-IDF's bootloader and app on the S3 report chip revision v0.2 where they said v0.0, as
   upstream's S3 goldens show. Nothing in esp32tl matches the S3's revision: `tests/test_chips.py`

@@ -217,7 +217,8 @@ Every wait is on the board's clock, and every limit a test states is part of wha
   once awake. A restart or a watchdog in its place fails the test, and so does a chip that never
   wakes ([waking from deep sleep](../features/pytest-plugin-user.md#waking-from-deep-sleep)). The
   [periodic wake](../../examples/periodic_wake/tests/test_periodic_wake.py) runs a day of
-  15-minute sleeps that way in seconds. To check the interval it armed, take the sleep from
+  15-minute sleeps that way in seconds on the classic ESP32; on the S3, C3 and C6 the sleep is not
+  stepped through, so it costs wall time in proportion to its length. To check the interval it armed, take the sleep from
   `board.sleeps`, or wait on `board.next_sleep()`: `wake.at - sleep.latest` is the time it slept,
   where the last line before the sleep comes some unknown time before it.
 - Every `next_*` condition but `connection.next_data(start=…)`, which counts from the offset into
