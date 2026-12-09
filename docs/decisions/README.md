@@ -399,7 +399,8 @@ guide](../guides/documentation.md#decisions-docsdecisionsdomainmd) says how to a
 
 | Decision | File | Status |
 |---|---|---|
-| [esp32sim is pinned past GP-SPI RX DMA on the S3, C3 and C6](runner.md#esp32sim-is-pinned-past-gp-spi-rx-dma-on-the-s3-c3-and-c6) | `runner.md` | decided (8 December 2026) |
+| [esp32sim is pinned past the S31's flash read while the guest runs](runner.md#esp32sim-is-pinned-past-the-s31s-flash-read-while-the-guest-runs) | `runner.md` | decided (#299) |
+| [esp32sim is pinned past GP-SPI RX DMA on the S3, C3 and C6](runner.md#esp32sim-is-pinned-past-gp-spi-rx-dma-on-the-s3-c3-and-c6) | `runner.md` | superseded (#299) |
 | [esp32sim is pinned past the S3, C3 and C6 virtual station](runner.md#esp32sim-is-pinned-past-the-s3-c3-and-c6-virtual-station) | `runner.md` | superseded (8 December 2026) |
 | [esp32sim is pinned at the merge commit of the virtual SoftAP station](runner.md#esp32sim-is-pinned-at-the-merge-commit-of-the-virtual-softap-station) | `runner.md` | superseded (#374) |
 | [esp32sim is pinned at the merge commit of the classic VHCI PSRAM fix](runner.md#esp32sim-is-pinned-at-the-merge-commit-of-the-classic-vhci-psram-fix) | `runner.md` | superseded (15 November 2026) |
@@ -473,3 +474,4 @@ guide](../guides/documentation.md#decisions-docsdecisionsdomainmd) says how to a
 | [A Bluetooth controller esp32sim cannot start ends the run](runner.md#a-bluetooth-controller-esp32sim-cannot-start-ends-the-run) | `runner.md` | decided (#355) |
 | [The I2C devices sit in the runner, on its command line, and their transfers are not events](runner.md#the-i2c-devices-sit-in-the-runner-on-its-command-line-and-their-transfers-are-not-events) | `runner.md` | decided (#378) |
 | [The RGB panel's frames cross the socket as changes, and their pixels through a file](runner.md#the-rgb-panels-frames-cross-the-socket-as-changes-and-their-pixels-through-a-file) | `runner.md` | decided (#379) |
+| [The S31's flash is read through esp32sim's read_flash, with no reset](runner.md#the-s31s-flash-is-read-through-esp32sims-read_flash-with-no-reset) | `runner.md` | decided (#299) |

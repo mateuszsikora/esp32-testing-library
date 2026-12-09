@@ -125,7 +125,7 @@ events with direction `"in"` are the controller's events and ACL data, which
 A recording, [version 1](../recording-format.md):
 
 ```json
-{"esp32tl_recording": 1, "board": "esp32-devkitc", "interface": "uart.gnss", "source": "replay", "clock": "emulated-fifo-write", "end": "hold", "app_sha256": "4f0c…", "tools": {"esp32tl": "0.1.0", "esp32sim": "2601f2a6fa116a9986314118fb04863fad9a1409"}, "created": "2026-11-01T08:00:54Z"}
+{"esp32tl_recording": 1, "board": "esp32-devkitc", "interface": "uart.gnss", "source": "replay", "clock": "emulated-fifo-write", "end": "hold", "app_sha256": "4f0c…", "tools": {"esp32tl": "0.1.0", "esp32sim": "f788546f9e2a301c03c9cfb1d58c08893f4aa45b"}, "created": "2026-11-01T08:00:54Z"}
 {"t": 1000000000, "dir": "in", "data": "JEdQR0dB..."}
 ```
 

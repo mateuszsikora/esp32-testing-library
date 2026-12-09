@@ -728,37 +728,40 @@ fn a_flash_write_over_the_trampoline_lasts_through_the_reboot() {
     assert_eq!(&m.bus.flash[0x0fffe..0x1000c], b"peeriginalnext");
 }
 
-/// On the S31 what the guest programs stays in esp32sim's cache NOR array until a reset: with the
-/// supply off, `sync_flash` has `flash` give it, and a `write_flash` beside it keeps it.
+/// On the S31 what the guest programs and erases goes into esp32sim's cache NOR array, which
+/// esp32sim copies into its outer flash only at a chip reset. `flash` reads that array while the
+/// guest runs, without resetting it, and a `write_flash` with the supply off keeps the guest's
+/// bytes outside its range.
 #[test]
-fn the_s31_flash_has_what_the_guest_wrote_once_synced() {
+fn the_s31_flash_has_what_the_guest_wrote_before_its_next_reset() {
+    use emu_core::Bus;
     let mut s = <esp32s31::S31 as Target>::new(4 << 20);
-    // what the guest's SPI1 program leaves in the cache's array, which the outer flash lacks
-    let mut nor = Guest::flash(&s).into_owned();
-    nor[0x11000..0x11004].copy_from_slice(b"FW!!");
-    s.m.bus.inner.cache.set_flash(&nor).unwrap();
-    assert_eq!(
-        &Guest::flash(&s)[0x11000..0x11004],
-        &[0xff; 4],
-        "esp32sim's outer copy"
+    // as a `--flash-at` file does at the start
+    Guest::write_flash(&mut s, 0x10000, &[0xa5; 0x2000]).unwrap();
+    // the guest's SPI1 (MSPI block 1): a write enable, then a sector erase at 0x11000 in the
+    // mask ROM's form, FLASH_SE (bit 24) with FLASH_PE (bit 17)
+    let spi1 = ::esp32s31::mspi::BASE + 0x1000;
+    s.m.bus.write32(spi1 + 4, 0x11000).unwrap();
+    s.m.bus.write32(spi1, 1 << 30).unwrap();
+    s.m.bus.write32(spi1, 1 << 24 | 1 << 17).unwrap();
+    let erased = |flash: &[u8]| {
+        flash[0x10000..0x11000].iter().all(|&b| b == 0xa5)
+            && flash[0x11000..0x12000].iter().all(|&b| b == 0xff)
+    };
+    assert!(erased(&Guest::flash(&s)));
+    assert!(
+        s.m.bus.flash[0x11000..0x12000].iter().all(|&b| b == 0xa5),
+        "esp32sim's outer copy, still without the erase: no reset has been"
     );
-    Guest::sync_flash(&mut s);
-    assert_eq!(&Guest::flash(&s)[0x11000..0x11004], b"FW!!");
     Guest::write_flash(&mut s, 0x9000, b"NVS!").unwrap();
     let flash = Guest::flash(&s);
     assert_eq!(&flash[0x9000..0x9004], b"NVS!");
-    assert_eq!(
-        &flash[0x11000..0x11004],
-        b"FW!!",
-        "the guest's bytes outside the write stay"
-    );
+    assert!(erased(&flash), "the guest's bytes outside the write stay");
     // and the next boot finds both
     Guest::power_on_reset(&mut s, &[]);
     let flash = Guest::flash(&s);
-    assert_eq!(
-        (&flash[0x9000..0x9004], &flash[0x11000..0x11004]),
-        (&b"NVS!"[..], &b"FW!!"[..])
-    );
+    assert_eq!(&flash[0x9000..0x9004], b"NVS!");
+    assert!(erased(&flash) && erased(&s.m.bus.flash));
 }
 
 #[test]

@@ -490,6 +490,7 @@ def test_chip_images_build_their_projects_for_the_chip(
     entries += [
         (image, "esp32s3", rgb) for image in ("rgb_panel", "rgb_panel_psram", "rgb_panel_bounce")
     ]
+    entries.append(("persistence", "esp32s31", str(ROOT / "firmware" / "persistence")))
     expected = []
     for image, chip, project in entries:
         build = out / image / f"build-{chip}"

@@ -65,7 +65,7 @@ const DEFAULT_BAUD: u64 = 115_200;
 
 /// LP_SYSTEM_REG_LP_STORE6, `RTC_RESET_CAUSE_REG` of ESP-IDF's
 /// `esp_rom/esp32s31/include/esp32s31/rom/rtc.h`: `DR_REG_LP_SYS_BASE + 0x44` (v6.1
-/// `soc/esp32s31/register/soc/lp_system_reg.h`). esp32sim 2601f2a's reset makes the S31's bus
+/// `soc/esp32s31/register/soc/lp_system_reg.h`). esp32sim f788546's reset makes the S31's bus
 /// anew, the LP_STORE registers zero (`esp32s31/src/soc.rs`, `reboot`), where the chip keeps
 /// them: `chip_reset` puts this one back.
 pub(crate) const RESET_HINT: u32 = 0x2070_0044;
@@ -344,19 +344,16 @@ impl Guest for S31 {
         self.m.rt.resyncs
     }
     fn flash(&self) -> Cow<'_, [u8]> {
-        Cow::Borrowed(&self.m.bus.flash)
+        // esp32sim's S31 programs and erases in its cache's NOR array and copies it into
+        // `bus.flash` only at a chip reset; `read_flash` reads the array the guest has now
+        // (the array is `flash_len()` long: `set_flash_size` drops one of another size)
+        let all = self.m.read_flash(0, self.m.flash_len());
+        Cow::Borrowed(all.expect("esp32sim's flash is flash_len() long"))
     }
     fn write_flash(&mut self, offset: usize, data: &[u8]) -> Result<(), String> {
-        super::fits(self.m.bus.flash.len(), offset, data.len())?;
-        // the NOR array esp32sim's cache holds becomes the flash with the bytes in it, whole:
-        // `sync_flash` has put what the guest wrote into the flash first
+        super::fits(self.m.flash_len(), offset, data.len())?;
+        // esp32sim's `write_flash` takes in what the guest wrote since its last reset first, so
+        // the guest's bytes outside the write stay
         esp_soc::SocBus::write_flash(&mut self.m.bus, offset, data)
-    }
-    fn sync_flash(&mut self) {
-        // esp32sim's S31 keeps the guest's program and erase results in its cache's NOR array,
-        // and hands them to the outer flash only at a chip reset (`reboot`, `esp32s31/src/soc.rs`);
-        // the array is the cache's own. The chip is off until its power-on reset, which reboots
-        // it again, so this reset changes nothing it would run
-        self.m.reboot();
     }
 }

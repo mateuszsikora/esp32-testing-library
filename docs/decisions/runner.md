@@ -3,9 +3,58 @@
 Why the `esp32tl-runner` crate in `runner/`, its esp32sim pin and the link protocol it speaks
 with the harness ([`docs/protocol.md`](../protocol.md)) are the way they are.
 
+## esp32sim is pinned past the S31's flash read while the guest runs
+
+Status: decided (#299)
+
+`runner/Cargo.toml` takes every esp32sim crate from `f788546f9e2a301c03c9cfb1d58c08893f4aa45b`,
+the merge of mikroverk/esp32sim#471 on 2026-12-08, upstream's newest merge when the pin moved.
+On the ESP32-S31 its `read_flash` reads the cache's NOR array, where the guest's SPI1 programs and
+erases land while it runs, and its `write_flash` takes that array back before it writes
+(`esp32s31/src/soc.rs:288-301`, `:689-695`); before, both arrays met only in `reboot()`. The
+runner now reads the S31's flash there with the supply on as with it off, and needs no reset
+before a dump or a write ([the S31's flash is read through esp32sim's
+read_flash](#the-s31s-flash-is-read-through-esp32sims-read_flash-with-no-reset)). `runner/Cargo.lock`
+changed only its git `source` lines; upstream is still edition 2021 with no `rust-version`.
+`SocBus` gained `read_flash` and `flash_len`, which every chip implements, `flash_patch` and
+`touch_contact_input` with defaults, and `BoardModel` gained `touch_contact` with a default
+(`esp-soc/src/soc.rs:193-201`, `:239-240`, `esp-soc/src/board.rs:115`): the runner implements `BoardModel`
+alone, so nothing of it changes. `SpiPins`, `HciController` and emu-core are as they were.
+
+`2601f2a..f788546` has 24 non-merge commits, in six pull requests. These reach the runner:
+
+- **The flash read, mikroverk/esp32sim#470:** `SocBus::read_flash`, `flash_len` and, on the
+  classic ESP32, the S3, C3 and C6, `flash_patch`, which gives `Ble::original_flash` for an image
+  saved without the VHCI trampoline (`esp-soc/src/flash.rs`, `guest_image`). On every chip but the
+  S31, `read_flash` reads `bus.flash`, which `Guest::flash` already reads; the runner keeps its own
+  `chip::flash_without_trampoline` on the classic ESP32, the S3 and the C3, which read
+  `Ble::original_flash` directly. On the C6, whose `original_flash` is private to its crate,
+  `flash_patch` is the first way to it; the runner does not use it yet, so the C6's `flash()` still
+  holds the trampoline. The rest of #470 is the command line's `--flash-file` and
+  signal handling, in the crate the runner does not depend on.
+- **The S31's flash, mikroverk/esp32sim#471:** `read_flash` and `write_flash` above, and
+  `set_flash_size` drops the cache's array (`esp32s31/src/soc.rs:909-912`); the runner sets the
+  size in `Target::new`, before any write, so that changes nothing for it.
+
+The rest are on parts the runner does not use: the Waveshare ESP32-S3-Touch-AMOLED-1.75 board and
+its CST92xx touch controller, shared now with the S31's Mosaico board, the CO5300 panel, the QMI8658
+and ES7210/ES8311 presets in `esp32s3/src/i2c.rs`, and multi-contact touch scripts (#458, #459,
+#474), and the PN532 device model (#469).
+
+The workarounds stay: esp32sim still resets IO_MUX to zero on every chip, and the C3's and the S31's
+`reboot` still make the reset-reason hint's register anew; none of those files changed in the
+range but the chips' `soc.rs`, by the flash read. Every esp32sim line the current documentation
+cites was checked at `f788546` and moved where it had.
+
+Checked on the branch: the runner's Rust tests, clippy and fmt, and the tests the change touches;
+the full pytest suite is CI's.
+
 ## esp32sim is pinned past GP-SPI RX DMA on the S3, C3 and C6
 
-Status: decided (8 December 2026)
+Status: superseded (#299)
+
+Replaced by [the pin past the S31's flash read](#esp32sim-is-pinned-past-the-s31s-flash-read-while-the-guest-runs).
+The following records the earlier pin.
 
 `runner/Cargo.toml` takes every esp32sim crate from `2601f2a6fa116a9986314118fb04863fad9a1409`,
 the merge of mikroverk/esp32sim#462 on 2026-12-08, upstream's newest merge when the pin moved. It
@@ -1726,3 +1775,26 @@ ST7789, ILI9341 and the like. Their frames reach the board as SPI transactions, 
 (esp32sim's `docs/peripherals.md` lists the LCD_CAM's i8080 mode as missing), and would need a
 model of each controller's commands; an issue of their own when a test needs one. Touch input sits
 on I2C, as the register devices of #378.
+
+## The S31's flash is read through esp32sim's read_flash, with no reset
+
+Status: decided (#299)
+
+esp32sim's ESP32-S31 programs and erases in its cache's NOR array and copied it into the outer
+flash, the array `Guest::flash` read, only at a chip reset, so a dump with the supply on, and the
+end of a run that ended so, missed every write since the last reset. #278 reset the chip
+(`Guest::sync_flash`) before a dump or a write with the supply off to get them. From the pin
+`f788546` the runner reads the S31's flash through esp32sim's `read_flash`, which reads the
+cache's array (mikroverk/esp32sim#471, `esp32s31/src/soc.rs:689-695`), and writes through its
+`write_flash`, which takes that array back first (`:288-301`). `Guest::sync_flash` is gone.
+
+**Rejected:** keeping the reset before a dump or a write, because a reset with the supply on would
+restart the running guest, and with it off it is a second reset that only stands in for a read.
+
+**Rejected:** reading the array through the cache's MMU (`Cache::fetch_byte_quietly`) after
+mapping each page in turn, because it writes the guest's MMU entries and puts them back, state the
+guest can see, where a read of esp32sim's array changes nothing.
+
+**Rejected:** a read of the cache's array in the runner, beside esp32sim's, which the first version
+of this change proposed upstream as `Cache::flash`: esp32sim's own save (`--flash-file`, #470) had
+the same gap, and its `read_flash` is where both now read.

@@ -1,6 +1,7 @@
 """What a test reads of the running board's flash: firmware/persistence's boot count in NVS, while
-the board stands still, after a reset, after a power-off and after the end of the run. Needs
-`make firmware` (persistence)."""
+the board stands still, after a reset, after a power-off and after the end of the run, and on the
+ESP32-S31 while the firmware runs. Needs `make firmware` (persistence, and persistence@esp32s31 of
+`--chips`)."""
 
 import hashlib
 
@@ -10,8 +11,9 @@ from esp32tl.backends import esp32sim
 from esp32tl.backends.esp32sim import BackendError, Esp32Sim
 from esp32tl.flash import FlashSnapshot, nvs_values, u32
 from esp32tl.interfaces import BoardOff, RunEnded
+from esp32tl.interfaces.board import POWERON_RESET
 from esp32tl.interfaces.console import Console
-from esp32tl.units import seconds
+from esp32tl.units import ms, seconds
 
 pytestmark = pytest.mark.app_path("../firmware/persistence")
 
@@ -80,6 +82,32 @@ def test_boots_read_after_the_run_has_ended(
     assert boots(snapshot) == u32(2)
     assert board.flash().contents == snapshot.contents
     assert len(snapshot.contents) == 4 << 20
+
+
+@pytest.mark.board_profile("esp32-s31-module")
+@pytest.mark.app_path("../firmware/persistence", build_dir="build-esp32s31")
+def test_on_the_s31_boots_read_while_the_firmware_runs_while_it_is_off_and_after_the_run(
+    board: Esp32Sim, console: Console, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """esp32sim's ESP32-S31 keeps what the firmware programs in its cache's NOR array until a
+    reset: each boot's count reads all the same, with the supply on, with it off before the next
+    power-on reset, and after a run that ends with it on."""
+    monkeypatch.setattr(esp32sim, "HELD_MAX_SECONDS", 1)
+    board.power_on()
+    console.expect_exact("persistence: done")
+    # 12 is SW_CPU_RESET, the esp_restart of the first boot
+    assert [boot.cause for boot in board.boots] == [POWERON_RESET, 12]
+    assert boots(board.flash()) == u32(2)
+    board.power_off()
+    board.wait(ms(100))
+    assert boots(board.flash()) == u32(2)
+    board.power_on()
+    console.expect_exact("persistence: boot=3 ")
+    console.expect_exact("persistence: done")
+    assert boots(board.flash()) == u32(3)
+    with pytest.raises(RunEnded):
+        board.wait(seconds(2))
+    assert boots(board.flash()) == u32(3)
 
 
 def test_a_partition_reads_as_the_whole_of_it_and_the_build_stays_as_it_was(

@@ -90,6 +90,9 @@ done
 # An RGB panel on the LCD_CAM, whose frames esp32sim gives the board on the ESP32-S3 only, with its
 # frame buffers in internal RAM, in PSRAM, and, at 800 x 480, in PSRAM behind bounce buffers.
 CHIP_IMAGES="$CHIP_IMAGES rgb_panel@esp32s3 rgb_panel_psram@esp32s3 rgb_panel_bounce@esp32s3"
+# The ESP32-S31's flash read while the firmware runs: its esp32sim model keeps what the firmware
+# writes in its cache until a reset.
+CHIP_IMAGES="$CHIP_IMAGES persistence@esp32s31"
 family=firmware
 if [ "${1:-}" = --chips ]; then
 	shift

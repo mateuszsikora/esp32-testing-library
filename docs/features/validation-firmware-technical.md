@@ -58,7 +58,8 @@ the containers, and once inside each, which builds. With `IDF_LOCAL=1` it runs o
    (`project_of`: ESP-IDF's `storage/sd_card/sdspi`), then `rgb_panel@esp32s3`, `rgb_panel_psram@esp32s3` and
    `rgb_panel_bounce@esp32s3` (`project_of`: `$PWD/firmware/rgb_panel`, the second with
    `firmware/rgb_panel_psram/sdkconfig.defaults`, the third with
-   `firmware/rgb_panel_bounce/sdkconfig.defaults`); `gpio_echo@esp32` is unknown there.
+   `firmware/rgb_panel_bounce/sdkconfig.defaults`), then `persistence@esp32s31` (`project_of`:
+   `$PWD/firmware/persistence`); `gpio_echo@esp32` is unknown there.
    `--chip CHIP,...` right after `--chips` keeps the entries whose chip it names, in their order
    (`--chip esp32h2: no images for these chips` when none is left). The family's output tree
    is `firmware/` for `--chips` as without a family, `examples/` for `--examples`.
@@ -465,6 +466,16 @@ and `uptime_ms` under a second at the print after a reset, while `board.now` goe
 `tests/test_nvs_between_boots.py` show that a `board.nvs(...)` written while the board is off
 reaches the next boot: with `merge=True` the count goes on (`boot=3`) beside the test's `note`, and
 without it the count starts again (`boot=1`, then the restart).
+
+`persistence@esp32s31` is the same project built with ESP-IDF v6.1 (bootloader at `0x2000`).
+Measured on the run of `tests/test_flash_snapshot.py` on the `esp32-s31-module` profile: the
+first boot prints `persistence: boot=1 reason=1 rom=1 rtc=1 ram=1 sd=-1`, restarts, and the
+second prints `persistence: boot=2 reason=3 rom=12 rtc=1 ram=1 sd=-1` and `persistence: done`.
+The memory counts start again at 1 after `esp_restart()` because esp32sim's S31 reset makes the
+chip's SRAM and LP memory anew; the card is -1 because the `esp32-s31-module` profile has no
+slot. The second boot's NVS commit is a flash write after the chip's last reset, which
+esp32sim's S31 keeps in its cache's NOR array until the next one: the test reads it there while
+the firmware runs. Measured again at the pin `f788546`, with the same two lines.
 
 ## `ota_state`
 

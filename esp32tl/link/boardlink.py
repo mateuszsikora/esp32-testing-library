@@ -801,8 +801,7 @@ class BoardLink:
     def _held(self, now: int, bound: int | RunTo | Request | None) -> list[HarnessMessage]:
         """What the hold returned of the turn at `now`, once the run may go on."""
         if isinstance(bound, Request):
-            # the supply's switches of this turn first: the runner writes only with it off, and
-            # on the S31 reads what the guest wrote since its last reset only with it off
+            # the supply's switches of this turn first: the runner writes only with it off
             board = self._board_now(now)
             self._asking = (now, ANSWERS[type(bound)])
             return [*board, bound]

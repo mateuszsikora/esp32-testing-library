@@ -14,7 +14,7 @@ pub const PROFILE: Profile = Profile {
     cpu_hz: esp32::periph::CPU_HZ,
     // 0 to 39 but 24 and 28 to 31, as the board profiles have them (`esp32tl/boards`, `GPIOS`).
     // esp32sim's `gpio_state` also leaves out GPIO 20, which only some packages bond
-    // (`esp32/src/soc.rs:226`), but its `set_input` takes a level there; it ignores one on 40
+    // (`esp32/src/soc.rs:231`), but its `set_input` takes a level there; it ignores one on 40
     // and above (`esp32/src/periph.rs:390-393`).
     gpios: ((1 << 40) - 1) & !(1 << 24 | 0xf << 28),
     // GPIO 34 to 39
@@ -198,7 +198,7 @@ fn in_deep_sleep(machine: &esp32::Machine) -> bool {
         && machine.cores.iter().all(|c| c.waiting && c.intenable == 0)
 }
 
-/// Work around esp32sim 2601f2a's zeroed IO_MUX reset state on U0RXD.
+/// Work around esp32sim f788546's zeroed IO_MUX reset state on U0RXD.
 /// ESP32 TRM table 6.10-1 specifies reset configuration 3: input and pull-up enabled.
 /// Set it only at reset; subsequent firmware routing and input-disable writes remain effective.
 pub(crate) fn reset_console_rx(machine: &mut esp32::Machine) {

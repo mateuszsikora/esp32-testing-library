@@ -10,13 +10,16 @@ publish = false
 rust-version = "1.95"
 
 # esp32sim is not on crates.io, so its crates come from git, every one at the
-# same revision: 2601f2a, the merge of mikroverk/esp32sim#462: GP-SPI MISO by DMA
-# on the S3, C3 and C6, which ESP-IDF's SD SPI driver reads the card through. Its
-# USB-Serial/JTAG controller and queued UARTs bound the host input they hold
-# (#406, #417), so the run loop paces the console's input. It retains #379: the
-# virtual station that joins the guest's SoftAP (--wifi-sta) on the S3, C3 and C6
-# as on the classic chip, and #371: the station sends a keep-alive after 8 s
-# without sending, so the guest's access point does not drop it as inactive.
+# same revision: f788546, the merge of mikroverk/esp32sim#471: the S31's
+# read_flash reads the flash the guest wrote since its last reset, and its
+# write_flash keeps it (#470 added read_flash to every chip). It retains #462:
+# GP-SPI MISO by DMA on the S3, C3 and C6, which ESP-IDF's SD SPI driver reads
+# the card through. Its USB-Serial/JTAG controller and queued UARTs bound the
+# host input they hold (#406, #417), so the run loop paces the console's input.
+# It retains #379: the virtual station that joins the guest's SoftAP
+# (--wifi-sta) on the S3, C3 and C6 as on the classic chip, and #371: the
+# station sends a keep-alive after 8 s without sending, so the guest's access
+# point does not drop it as inactive.
 # It also retains mikroverk/esp32sim#353: classic VHCI takes a packet from
 # mapped PSRAM, so Bluedroid allocating there gets its HCI through (stage 0,
 # gap 8).
@@ -28,19 +31,19 @@ rust-version = "1.95"
 # `Uart` inside it, which drops it. This revision is the project's esp32sim pin;
 # changing it here changes it everywhere.
 [dependencies]
-esp32 = { git = "https://github.com/mikroverk/esp32sim", rev = "2601f2a6fa116a9986314118fb04863fad9a1409" }
-esp32s3 = { git = "https://github.com/mikroverk/esp32sim", rev = "2601f2a6fa116a9986314118fb04863fad9a1409" }
-esp32c3 = { git = "https://github.com/mikroverk/esp32sim", rev = "2601f2a6fa116a9986314118fb04863fad9a1409" }
-esp32c6 = { git = "https://github.com/mikroverk/esp32sim", rev = "2601f2a6fa116a9986314118fb04863fad9a1409" }
-esp32p4 = { git = "https://github.com/mikroverk/esp32sim", rev = "2601f2a6fa116a9986314118fb04863fad9a1409" }
-esp32s31 = { git = "https://github.com/mikroverk/esp32sim", rev = "2601f2a6fa116a9986314118fb04863fad9a1409" }
-esp-soc = { git = "https://github.com/mikroverk/esp32sim", rev = "2601f2a6fa116a9986314118fb04863fad9a1409" }
+esp32 = { git = "https://github.com/mikroverk/esp32sim", rev = "f788546f9e2a301c03c9cfb1d58c08893f4aa45b" }
+esp32s3 = { git = "https://github.com/mikroverk/esp32sim", rev = "f788546f9e2a301c03c9cfb1d58c08893f4aa45b" }
+esp32c3 = { git = "https://github.com/mikroverk/esp32sim", rev = "f788546f9e2a301c03c9cfb1d58c08893f4aa45b" }
+esp32c6 = { git = "https://github.com/mikroverk/esp32sim", rev = "f788546f9e2a301c03c9cfb1d58c08893f4aa45b" }
+esp32p4 = { git = "https://github.com/mikroverk/esp32sim", rev = "f788546f9e2a301c03c9cfb1d58c08893f4aa45b" }
+esp32s31 = { git = "https://github.com/mikroverk/esp32sim", rev = "f788546f9e2a301c03c9cfb1d58c08893f4aa45b" }
+esp-soc = { git = "https://github.com/mikroverk/esp32sim", rev = "f788546f9e2a301c03c9cfb1d58c08893f4aa45b" }
 # For the SD card's image: esp32sim's `SdStore` and its write-through `FileStore`.
-esp-periph = { git = "https://github.com/mikroverk/esp32sim", rev = "2601f2a6fa116a9986314118fb04863fad9a1409" }
+esp-periph = { git = "https://github.com/mikroverk/esp32sim", rev = "f788546f9e2a301c03c9cfb1d58c08893f4aa45b" }
 # For its `Bus` trait, whose `tick` moves a sleeping chip's clock on in long
 # steps, and `Stop::CostModelLifecycle` in a test; neither crate above
 # re-exports them.
-emu-core = { git = "https://github.com/mikroverk/esp32sim", rev = "2601f2a6fa116a9986314118fb04863fad9a1409" }
+emu-core = { git = "https://github.com/mikroverk/esp32sim", rev = "f788546f9e2a301c03c9cfb1d58c08893f4aa45b" }
 # SIGTERM and SIGINT end a run with `stats` (docs/protocol.md, section 9); std
 # has no way to handle a signal.
 signal-hook = { version = "0.4.5", default-features = false }
