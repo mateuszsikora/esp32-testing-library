@@ -1849,7 +1849,7 @@ def test_reports_after_its_sleep(board: Board):
   ([esp32sim backend](esp32sim-backend-user.md#how-a-run-goes)). The S3, C3 and C6 do not step
   through a sleep either, so its wall time grows with its length, as on the classic chip with the
   watchdog on (about 3.7 s for 15 minutes on an M2 Pro there);
-  TODO(mateuszsikora): measure a long sleep on one of the three. It works
+  TODO(owner): a long sleep on the S3, C3 or C6 is not measured. It works
   the same when the firmware is still awake at the call: the wait goes on through whatever comes
   before the sleep, with a turn of the link at most 1 ms after each event on it (a level on a
   line of the profile, a byte on a watched UART, a frame of the station), where `wait_until`
