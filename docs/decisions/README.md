@@ -399,7 +399,8 @@ guide](../guides/documentation.md#decisions-docsdecisionsdomainmd) says how to a
 
 | Decision | File | Status |
 |---|---|---|
-| [esp32sim is pinned past the S31's flash read while the guest runs](runner.md#esp32sim-is-pinned-past-the-s31s-flash-read-while-the-guest-runs) | `runner.md` | decided (#299) |
+| [esp32sim is pinned past the IO_MUX reset state](runner.md#esp32sim-is-pinned-past-the-io_mux-reset-state) | `runner.md` | decided (#229) |
+| [esp32sim is pinned past the S31's flash read while the guest runs](runner.md#esp32sim-is-pinned-past-the-s31s-flash-read-while-the-guest-runs) | `runner.md` | superseded (#229) |
 | [esp32sim is pinned past GP-SPI RX DMA on the S3, C3 and C6](runner.md#esp32sim-is-pinned-past-gp-spi-rx-dma-on-the-s3-c3-and-c6) | `runner.md` | superseded (#299) |
 | [esp32sim is pinned past the S3, C3 and C6 virtual station](runner.md#esp32sim-is-pinned-past-the-s3-c3-and-c6-virtual-station) | `runner.md` | superseded (8 December 2026) |
 | [esp32sim is pinned at the merge commit of the virtual SoftAP station](runner.md#esp32sim-is-pinned-at-the-merge-commit-of-the-virtual-softap-station) | `runner.md` | superseded (#374) |
@@ -452,12 +453,12 @@ guide](../guides/documentation.md#decisions-docsdecisionsdomainmd) says how to a
 | [The guest's HCI goes over the board socket, on the board's clock](runner.md#the-guests-hci-goes-over-the-board-socket-on-the-boards-clock) | `runner.md` | decided (#34) |
 | [The Bluetooth messages keep the link protocol at version 1](runner.md#the-bluetooth-messages-keep-the-link-protocol-at-version-1) | `runner.md` | decided (#34) |
 | [VHCI packets in PSRAM are esp32sim's to take](runner.md#vhci-packets-in-psram-are-esp32sims-to-take) | `runner.md` | decided (#188) |
-| [The runner restores U0RXD's input-enabled reset state](runner.md#the-runner-restores-u0rxds-input-enabled-reset-state) | `runner.md` | decided (#195) |
+| [The runner restores U0RXD's input-enabled reset state](runner.md#the-runner-restores-u0rxds-input-enabled-reset-state) | `runner.md` | superseded (#229) |
 | [Virtual station mode shares the Ethernet relay but has no access-point switch](runner.md#virtual-station-mode-shares-the-ethernet-relay-but-has-no-access-point-switch) | `runner.md` | decided (#215) |
 | [Station transitions invalidate relay queues](runner.md#station-transitions-invalidate-relay-queues) | `runner.md` | decided |
 | [The runner runs one esp32sim chip per process, chosen by --chip](runner.md#the-runner-runs-one-esp32sim-chip-per-process-chosen-by---chip) | `runner.md` | decided (#236) |
 | [What esp32sim lacks on a chip is refused at the command line](runner.md#what-esp32sim-lacks-on-a-chip-is-refused-at-the-command-line) | `runner.md` | decided (#236) |
-| [The runner restores U0RXD's reset state on every chip](runner.md#the-runner-restores-u0rxds-reset-state-on-every-chip) | `runner.md` | decided (#236) |
+| [The runner restores U0RXD's reset state on every chip](runner.md#the-runner-restores-u0rxds-reset-state-on-every-chip) | `runner.md` | superseded (#229) |
 | [The console port is a flag of its own, `--console-port uart0\|usb`](runner.md#the-console-port-is-a-flag-of-its-own---console-port-uart0usb) | `runner.md` | decided (#248) |
 | [The USB-Serial/JTAG console adds `console_rx` at protocol version 2](runner.md#the-usb-serialjtag-console-adds-console_rx-at-protocol-version-2) | `runner.md` | decided (#248) |
 | [The USB-Serial/JTAG console's bytes are stamped with the end of their slice](runner.md#the-usb-serialjtag-consoles-bytes-are-stamped-with-the-end-of-their-slice) | `runner.md` | decided (#248) |

@@ -362,7 +362,7 @@ from the last one it printed.
 `gpio_config` on GPIO 33, an RTC-capable pad, hands it from the RTC mux back to the digital GPIO
 matrix (`rtc_gpio_deinit`, `components/esp_driver_gpio/src/gpio.c:372` in ESP-IDF v5.3.6), so its
 interrupt reaches the CPU in esp32sim, where a level on an RTC pad raises no GPIO interrupt
-(`set_input`, `esp32/src/periph.rs:386`). Its pulls disabled, the input reads whatever level the
+(`set_input`, `esp32/src/periph.rs:411`). Its pulls disabled, the input reads whatever level the
 harness drives on it: the board's pull from the profile, or the test's.
 
 ## Modem recovery validation

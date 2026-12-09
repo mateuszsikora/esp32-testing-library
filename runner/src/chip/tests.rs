@@ -64,30 +64,66 @@ fn the_profiles_say_what_esp32sim_models() {
     assert_eq!(esp32c6::PROFILE.gpios, esp_soc::pins::ChipPins::C6.valid);
 }
 
-/// Without the runner's write esp32sim leaves U0RXD without its input, so the console has no RX
-/// route; with it, the console's pad receives, after every kind of reset.
+/// esp32sim builds IO_MUX at its reset values (mikroverk/esp32sim#472), so U0RXD has its input
+/// and the console its RX route from the start, and every reset puts the pad back however the
+/// firmware left it: a chip reset (EN, one the firmware asks for), a warm reset with the peer's
+/// cause, and a power-on. The runner writes nothing there.
 macro_rules! console_rx_test {
-    ($name:ident, $machine:ty, $rx:expr) => {
+    ($name:ident, $machine:ty, $rx:expr, $io_mux:expr) => {
         #[test]
         fn $name() {
             let mut m = <$machine as Target>::new(4 << 20);
+            m.after_reset();
+            assert_eq!(Guest::uart_route(&m, 0).rx_pin, Some($rx), "at the start");
+            let off = |m: &mut $machine| {
+                m.bus.write32($io_mux, 0).unwrap();
+                assert_eq!(Guest::uart_route(m, 0).rx_pin, None, "input disabled");
+            };
+            off(&mut m);
+            Guest::chip_reset(&mut m);
+            assert_eq!(Guest::uart_route(&m, 0).rx_pin, Some($rx), "after a reset");
+            off(&mut m);
+            Guest::request_reset(&mut m, 12, 0);
+            Guest::chip_reset(&mut m);
             assert_eq!(
                 Guest::uart_route(&m, 0).rx_pin,
-                None,
-                "esp32sim's own reset state"
+                Some($rx),
+                "after a warm reset"
             );
-            m.after_reset();
-            assert_eq!(Guest::uart_route(&m, 0).rx_pin, Some($rx));
-            Guest::chip_reset(&mut m);
-            assert_eq!(Guest::uart_route(&m, 0).rx_pin, Some($rx));
+            off(&mut m);
             Guest::power_on_reset(&mut m, &empty_rom());
-            assert_eq!(Guest::uart_route(&m, 0).rx_pin, Some($rx));
+            assert_eq!(
+                Guest::uart_route(&m, 0).rx_pin,
+                Some($rx),
+                "after a power-on"
+            );
         }
     };
 }
-console_rx_test!(the_s3_console_receives_on_gpio_44, ::esp32s3::Machine, 44);
-console_rx_test!(the_c3_console_receives_on_gpio_20, ::esp32c3::Machine, 20);
-console_rx_test!(the_c6_console_receives_on_gpio_17, ::esp32c6::Machine, 17);
+console_rx_test!(
+    the_classic_console_receives_on_gpio_3,
+    ::esp32::Machine,
+    3,
+    0x3ff4_9084
+);
+console_rx_test!(
+    the_s3_console_receives_on_gpio_44,
+    ::esp32s3::Machine,
+    44,
+    0x6000_9004 + 4 * 44
+);
+console_rx_test!(
+    the_c3_console_receives_on_gpio_20,
+    ::esp32c3::Machine,
+    20,
+    0x6000_9004 + 4 * 20
+);
+console_rx_test!(
+    the_c6_console_receives_on_gpio_17,
+    ::esp32c6::Machine,
+    17,
+    0x6009_0004 + 4 * 17
+);
 
 /// A power-on reset clears SRAM and the RTC or LP memories, keeps the flash, lets the clock run
 /// on, and leaves POWERON as the cause the ROM reports.
@@ -661,14 +697,14 @@ fn every_chip_takes_the_causes_of_a_panic_a_watchdog_and_a_brownout() {
     }
 }
 
-/// Without the runner, esp32sim's chip reset forgets the C3's and the S31's hint register, which
-/// the chip keeps: what `chip_reset` puts back there.
+/// esp32sim's chip reset keeps the C3's hint register with the rest of RTC_CNTL, as the chip
+/// does, and forgets the S31's: what the S31's `chip_reset` puts back there.
 #[test]
-fn esp32sim_forgets_the_c3_and_s31_reset_hint() {
+fn esp32sim_keeps_the_c3_reset_hint_and_forgets_the_s31_s() {
     let mut c3 = <::esp32c3::Machine as Target>::new(4 << 20);
     c3.bus.write32(esp32c3::RESET_HINT, 0x8004_0004).unwrap();
     c3.reboot();
-    assert_eq!(c3.bus.read32(esp32c3::RESET_HINT).unwrap(), 0);
+    assert_eq!(c3.bus.read32(esp32c3::RESET_HINT).unwrap(), 0x8004_0004);
     let mut s31 = <esp32s31::S31 as Target>::new(4 << 20);
     s31.m
         .bus

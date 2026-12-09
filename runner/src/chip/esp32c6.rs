@@ -72,26 +72,12 @@ impl Target for esp32c6::Machine {
     fn wifi_report(&self) -> String {
         self.bus.periph.wifi_mac.link.report()
     }
-    fn after_reset(&mut self) {
-        reset_console_rx(self);
-    }
 }
 
 /// LP_AON_STORE6, `RTC_RESET_CAUSE_REG` of ESP-IDF's `esp_rom/esp32c6/include/esp32c6/rom/rtc.h`:
 /// `DR_REG_LP_AON_BASE + 0x18` (v5.3.6 `soc/esp32c6/include/soc/lp_aon_reg.h`). esp32sim's reset
 /// keeps it with the rest of the LP domain (`esp32c6/src/soc.rs`, `reboot`).
 pub(crate) const RESET_HINT: u32 = 0x600b_1018;
-
-/// Work around esp32sim f788546's zeroed IO_MUX reset state on U0RXD, GPIO 17, as on the
-/// classic chip (`chip::esp32::reset_console_rx`): the ESP32-C6 TRM, table 7.12-1, gives it function 0, U0RXD, input and
-/// pull-up enabled, drive strength 2. Set only at reset; what the firmware writes afterwards stays.
-pub(crate) fn reset_console_rx(machine: &mut esp32c6::Machine) {
-    use emu_core::Bus;
-    machine
-        .bus
-        .write32(0x6009_0000 + 4 + 4 * 17, (2 << 10) | (1 << 9) | (1 << 8))
-        .expect("U0RXD IO_MUX is mapped");
-}
 
 /// Bus cycles in one tick of the 16 MHz SYSTIMER, `ClockDomain::Systimer` of esp32sim's clock
 /// tree.
@@ -110,9 +96,7 @@ impl Guest for esp32c6::Machine {
         self.run(u64::MAX)
     }
     fn chip_reset(&mut self) -> u32 {
-        let cause = self.reboot();
-        reset_console_rx(self);
-        cause
+        self.reboot()
     }
     fn reset_hint(&mut self) -> u32 {
         super::read_reset_hint(&mut self.bus, RESET_HINT)
@@ -124,7 +108,6 @@ impl Guest for esp32c6::Machine {
     fn power_on_reset(&mut self, rom: &[u8]) -> u32 {
         use esp32c6::bus::*;
         self.reboot();
-        reset_console_rx(self);
         // SRAM and the LP SRAM, through the bus, so that the code decoded from them is decoded
         // again
         for (low, high) in [(SRAM_LOW, SRAM_HIGH), (LP_SRAM_LOW, LP_SRAM_HIGH)] {

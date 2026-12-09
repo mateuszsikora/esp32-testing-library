@@ -2243,9 +2243,14 @@ that references to its number keep their meaning.
      A full UART0 RX FIFO loses arriving bytes and reports `rxfifo_ovf`, like other UARTs.
      `tests/test_console_writes.py::test_console_writes_keep_the_instant_and_host_baud`,
      `tests/test_console_input.py::test_console_fifo_overflow`
-- **237.** U0RXD starts with its input and pull-up enabled after reset; subsequent firmware
-     writes may disable or reroute it.
-     `runner/src/session/tests.rs::console_rx_reset_restores_native_input_but_firmware_can_disable_or_reroute_it`
+- **237.** U0RXD starts with its input and pull-up enabled after every reset, on the classic
+     ESP32, the S3, the C3 and the C6, as esp32sim's reset leaves it; subsequent firmware writes
+     may disable or reroute it.
+     `runner/src/chip/tests.rs::the_classic_console_receives_on_gpio_3`,
+     `runner/src/chip/tests.rs::the_s3_console_receives_on_gpio_44`,
+     `runner/src/chip/tests.rs::the_c3_console_receives_on_gpio_20`,
+     `runner/src/chip/tests.rs::the_c6_console_receives_on_gpio_17`,
+     `runner/src/session/tests.rs::the_console_rx_route_follows_what_the_firmware_writes_to_u0rxd`
 
 ## Measured pytest shard assignments
 

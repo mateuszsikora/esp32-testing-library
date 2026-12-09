@@ -4,7 +4,7 @@ The contract between `esp32tl-runner` (the Rust crate in `runner/`, which runs t
 esp32sim) and the harness (`esp32tl/link/`, `BoardLink`), or any other peer that takes the
 runner's board slot. Protocol version 2. It writes down section 4.1 of the
 [implementation plan](implementation-plan.md) and the parts of 4.2 a peer needs, checked against
-esp32sim at the project's pin, `f788546`. Where this document and the plan differ, this document
+esp32sim at the project's pin, `dbd421a`. Where this document and the plan differ, this document
 holds; section 11 lists the differences and why.
 
 The protocol grew from the `SocketBoard` proposed in mikroverk/esp32sim#325. Upstream's own socket
@@ -272,7 +272,7 @@ is one counter over all seven, starting at 1 and growing by 1. `sync`, `console`
 
 ```json
 {"type": "hello", "version": 2, "chip": "esp32", "clock": "emulated-fifo-write",
- "esp32sim": "f788546f9e2a301c03c9cfb1d58c08893f4aa45b"}
+ "esp32sim": "dbd421aef19322325c9a2def1774826ffce27e1b"}
 {"type": "hello", "version": 2, "chip": "esp32", "board": "esp32-devkitc", "watch": [4, 5]}
 ```
 
@@ -306,7 +306,7 @@ The first line is the runner's, the second the harness's.
   GPIO 0 to 39 but 24 and 28 to 31. esp32sim's
   `gpio_state` also leaves out GPIO 20, which only some packages bond (`esp32/src/soc.rs:231`),
   but takes a level on it, so it counts. Any other pin is a protocol error at the handshake: on
-  40 and above esp32sim would drop a level without a word (`esp32/src/periph.rs:390-393`).
+  40 and above esp32sim would drop a level without a word (`esp32/src/periph.rs:411-414`).
 
 ### 5.2 `uart_tx`
 
@@ -352,7 +352,7 @@ tap) join the bytes of one route and find requests by their protocol's terminato
  "baud": 9600}
 ```
 
-A route's configuration, read with `bus.periph.uart_route(port)` (`esp32/src/periph.rs:964`). The
+A route's configuration, read with `bus.periph.uart_route(port)` (`esp32/src/periph.rs:990`). The
 runner compares the routes at every slice boundary (section 6.1, at most one emulated millisecond
 apart while the chip runs) and in every `uart_tx` callback, which carries the route. It sends
 `uart_cfg` when a port's route differs from the last one it sent for that port and either of the
@@ -381,7 +381,7 @@ pins whose output latch is 1. An enable-only change (an open-drain line released
 
 `enabled` and `output` are the chip's `GPIO_ENABLE` and `GPIO_OUT` words, which is what the hook
 passes (`esp32/src/bus.rs:346,387`). `changes` are pad levels, as esp32sim resolves them
-(`ClassicGpio::driven` and `note_driven`, `esp32/src/periph.rs:301,339`): a pad driven as a plain
+(`ClassicGpio::driven` and `note_driven`, `esp32/src/periph.rs:322,360`): a pad driven as a plain
 GPIO, by a peripheral signal through the GPIO matrix or by an IO_MUX function, at the level it is
 driven to, and a pad that stops being driven at `0`. The two can disagree: a pad UART TX drives
 through the matrix comes in `changes` at `1` with its bit in `output` at 0, and a pad an IO_MUX
@@ -506,7 +506,7 @@ people; the fields are for code. Kinds in version 2:
 
 | `kind` | When | Fields |
 |---|---|---|
-| `rxfifo_ovf` | a paced byte found the 128-byte RX FIFO full and was dropped, and the UART raised `UART_RXFIFO_OVF_INT` (`esp-periph/src/uart.rs:54-62`) | `port`, `pin`, `bytes` |
+| `rxfifo_ovf` | a paced byte found the 128-byte RX FIFO full and was dropped, and the UART raised `UART_RXFIFO_OVF_INT` (`esp-periph/src/uart.rs:57-65`) | `port`, `pin`, `bytes` |
 | `frm_err` | the route's baud differs from the `uart_rx` message's by more than 3 % of the message's, or is `null` (`UartRoute::matches_baud`, `esp-soc/src/uart.rs:21`); the UART raises `FRM_ERR` and drops the byte | `port`, `pin`, `baud` (the route's), `bytes` |
 | `unrouted_rx` | a `uart_rx` byte on a pin no UART receives on ("Unrouted input is dropped", `esp-soc/src/board.rs:61`) | `pin`, `bytes` |
 | `input_on_output` | `gpio_in` on a pin whose bit is set in `GPIO_ENABLE` when the level comes due; the level is still applied. Not a drop: one `warn` per pin and message, never merged, with no `bytes`. A pad a peripheral drives with its output enable, or an IO_MUX function, gives none: the runner sees `GPIO_ENABLE` only | `pin` |
@@ -515,7 +515,7 @@ The runner decides the drops itself, in its run loop where it has the bus: the r
 `matches_baud` before it delivers a byte, the FIFO's `rx_pending()` against its 128 bytes. A byte
 is delivered at a slice boundary `T` at or after its paced time `dₖ` (6.1), and the drop's `t` is
 `T`, where the runner saw it, as for `uart_cfg`. A byte goes to every UART whose RX pin it is, as
-esp32sim's `uart_pin_input` hands it (`esp32/src/periph.rs:967-977`), each port on its own, so with
+esp32sim's `uart_pin_input` hands it (`esp32/src/periph.rs:993-1003`), each port on its own, so with
 two ports on one pin there is one `warn` per port. A lost byte is lost for good, as on the chip:
 the UART raises `UART_RXFIFO_OVF_INT` for a full FIFO and `UART_FRM_ERR_INT` for the baud, as the
 chip does, and a firmware's driver sees them (ESP-IDF's resets the FIFO on the first and reports
@@ -640,14 +640,16 @@ same boundary apply in the queue's order, so a `release` and a `gpio_in` of one 
 leave the pin as the later of the two says. An undriven pad without a pull reads `1` in
 esp32sim: a peer that wants a line low from power-on sends the level stamped `t = 0` (rule 4).
 
-The pulls `release` goes back to are the chip's own, which the firmware sets in IO_MUX (`sync_pull`,
-`esp32/src/periph.rs:420-423`); esp32sim knows nothing of a resistor on the board. A peer that models
+The pulls `release` goes back to are the chip's own, which IO_MUX holds: the reset's first
+(on the classic chip GPIO 0, 1, 3, 5 to 11 and 15 pulled up, 2, 4 and 12 down, the others without
+a pull; `IO_MUX_RESET`, `esp32/src/periph.rs:214-218`), then what the firmware writes (`sync_pull`,
+`esp32/src/periph.rs:445-448`); esp32sim knows nothing of a resistor on the board. A peer that models
 one, as the harness's `Lines` interface (`esp32tl/interfaces/lines.py`) does for a line its board
 profile pulls, drives the line to the pull's level instead: in the first turn at `t = 0`, and in
 place of each `release`. A level the peer drives also takes the pad from the chip's pulls, which
 apply only to a pad nothing external drives, so the board's resistor wins over them; the guest's own
 output still wins over it, as the pad's level is the guest's wherever it drives the pad
-(`pad_level`, `:332`).
+(`pad_level`, `:353`).
 
 What the peer drives survives a guest reset (5.5): `reboot()` keeps the chip's external levels
 (`esp32/src/soc.rs:175`), and the board reports them again through `BoardModel::input_levels`
@@ -1216,7 +1218,7 @@ there, and the console's output is `console` (5.7) stamped with the end of the s
 written in, as on USB. When the message comes due, the P4's runner hands `data` to esp32sim's
 `uart_input` (`esp32p4/src/soc.rs:267-273`), which puts into UART0's 128-byte RX FIFO what fits and
 releases the rest at UART0's baud rate. esp32sim queues at most 64 KiB past the FIFO and drops the
-rest with RXFIFO_OVF (`Uart::input_room`, `esp-periph/src/uart.rs:84-90`), so the runner hands it
+rest with RXFIFO_OVF (`Uart::input_room`, `esp-periph/src/uart.rs:87-93`), so the runner hands it
 only what `uart_input_room` says fits and keeps the rest, which goes in at the start of a later
 slice, as on USB; the S31's keeps it and puts one byte into the RX FIFO per
 character time, ten bits at UART0's baud (115200 until the guest sets one), while the FIFO has room
@@ -1403,7 +1405,10 @@ bit 11, whose bits ESP-IDF v5.5 names in `components/esp_hw_support/port/esp32/i
 `RTC_TOUCH_TRIG_EN` (8) `touch` and `RTC_ULP_TRIG_EN` (9) `ulp`. Its other bits wake a light sleep
 only and are not sent. esp32sim wakes the chip on the timer and on EXT0 only (`timer_wake`,
 `ext0_wake`); a sleep armed for EXT1, touch or the ULP is sent with what it armed and never wakes on
-it. The other chips send no `sleep`: esp32sim models deep sleep on the classic chip only.
+it. The other chips send no `sleep`. On the S3, C3 and C6 esp32sim models a deep sleep with an RTC
+timer wake from the pin `dbd421a` on (mikroverk/esp32sim#487), and the wake's `reset` comes as
+from any reset the guest asks for, but the runner does not read the sleep there yet; on the P4 and
+the S31 nothing wakes it.
 
 ### 5.27 `i2c_set`, `i2c_set_ack`, `i2c_write` and `i2c_read` *ext* (#378)
 
@@ -1649,7 +1654,7 @@ round is counted in CPU cycles and rounded up into bus cycles (`cpu_cycles_for_b
 `esp32/src/soc.rs:120-122`), so the runner gets control at some `T ≥ B` less than one CPU cycle
 later. A CPU cycle is 1 bus cycle at 240 MHz, 1.5 at 160 MHz (ESP-IDF's default for the ESP32),
 3 at 80 MHz and 6 at the 40 MHz XTAL the chip boots from (`cpu_scale_half`,
-`esp32/src/periph.rs:1176-1179`), so `T` is in the bus cycle of `B` itself at 240 MHz and up to 1, 2
+`esp32/src/periph.rs:1202-1205`), so `T` is in the bus cycle of `B` itself at 240 MHz and up to 1, 2
 or 5 bus cycles after it at the others. In nanoseconds `T − B` also holds the rounding of `B` up
 to a whole bus cycle (section 3), under 4.2 ns, so it stays below 25 ns. Three consequences, all
 hidden from the peer:
@@ -1796,7 +1801,7 @@ its route, `gpio_out`, `reset`, `sync`, `uart_rx`, `gpio_in`, `release`, and `qu
 the FIFO write.
 
 #325 landed in mikroverk/esp32sim#388 with a wire format of its own, version 1, in esp32sim's
-command-line crate (`cli/src/socket_board.rs`, `docs/socket-board.md` at `f788546`), which the
+command-line crate (`cli/src/socket_board.rs`, `docs/socket-board.md` at `dbd421a`), which the
 runner does not depend on ([decision](decisions/runner.md#the-esp32sim-command-line-crate-is-not-a-dependency)).
 `esp32sim --board socket:PATH` (or `tcp:HOST:PORT`) connects to a peer that listens, as the
 runner does, on the classic ESP32, the ESP32-S3 and the ESP32-C6 (mikroverk/esp32sim#453), for the

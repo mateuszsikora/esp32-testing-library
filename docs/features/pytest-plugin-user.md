@@ -337,9 +337,9 @@ skipped in that chip's job with the reason
 ([chips other than the classic ESP32](esp32sim-backend-user.md#chips-other-than-the-classic-esp32)),
 and runs in the jobs whose chip esp32sim models it on, the S3's alone for a display. `-ra`, in `addopts` above, lists each job's skips with their reasons, so
 a job's skip list is its chip's. Two gaps that table names fail instead of skipping, since nothing
-asks for them before the firmware reaches them: deep sleep on the S3, C3 and C6, where
-`board.wait_for_wake` raises when its time is up, and Bluetooth on the C6 with an image built with
-ESP-IDF v5.3.6, which fails at `board.power_on()`.
+asks for them before the firmware reaches them: the deep sleep the runner does not report on the
+S3, C3 and C6, where `board.next_sleep()` never happens, and Bluetooth on the C6 with an image
+built with ESP-IDF v5.3.6, which fails at `board.power_on()`.
 
 On your machine, the same with a shell loop, which fails when any chip's session fails:
 
@@ -1906,7 +1906,8 @@ def test_sleeps_for_the_two_seconds_it_armed(board: Board):
   the same `Sleep` each time it is asked. A timeout names it: `NeverHappened: the next deep sleep
   did not happen within 2 s: waited from …`.
 - Before the first `power_on()` both raise `BoardOff` as `board.boots` does. Only the classic
-  ESP32's sleeps are recorded on esp32sim: the other chips sleep, nothing wakes them, and
+  ESP32's sleeps are recorded on esp32sim: on the S3, C3 and C6 a timer wake wakes the chip, which
+  `board.wait_for_wake` sees, on the P4 and the S31 nothing wakes it, and on all five
   `board.sleeps` stays empty ([esp32sim
   backend](esp32sim-backend-user.md#chips-other-than-the-classic-esp32)). Serial skips both: the
   backend does not see the chip's deep sleeps.

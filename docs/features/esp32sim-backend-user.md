@@ -114,10 +114,10 @@ device without an address on the simulated network until it takes one again
 ([network](network-user.md#open-a-tcp-connection-to-the-device)).
 
 A classic ESP32 in deep sleep with a timer wake wakes on its RTC timer, through a
-`DEEPSLEEP_RESET` (5); the other chips do not wake
+`DEEPSLEEP_RESET` (5); so do the S3, the C3 and the C6, and the P4 and the S31 do not wake
 ([below](#chips-other-than-the-classic-esp32)).
-`board.wait_for_wake(within=...)` runs the board to that wake in one stretch: the runner moves
-the chip's RTC through the sleep in long steps, up to just before the timer's alarm
+`board.wait_for_wake(within=...)` runs the board to that wake in one stretch: on the classic chip
+the runner moves the RTC through the sleep in long steps, up to just before the timer's alarm
 ([runner](runner-user.md#connect-a-peer)), and the harness takes no turn until the wake, where
 `board.wait_until` would look every 100 ms of the board's time
 ([waking from deep sleep](pytest-plugin-user.md#waking-from-deep-sleep)). ESP-IDF's
@@ -439,7 +439,7 @@ failure, or for every test with `-rA`:
 ----------------------- Captured esp32sim link teardown ------------------------
 build: /home/me/esp32-testing-library/firmware/hello_world/build (ESP-IDF for esp32); app_sha256 9a1f…
 board esp32-devkitc, watching GPIO 4, GPIO 5
-runner: protocol version 2, esp32sim f788546f9e2a301c03c9cfb1d58c08893f4aa45b, clock emulated-fifo-write; 2 turns taken by the harness
+runner: protocol version 2, esp32sim dbd421aef19322325c9a2def1774826ffce27e1b, clock emulated-fifo-write; 2 turns taken by the harness
 stats: the run ended at 0.100000000 s (stop); 2 turns, 0 resets
   unrouted_rx_bytes 0, inputs_on_output 0, inputs_not_applied 0, rx_bytes_not_paced 0
 routes:
@@ -504,7 +504,7 @@ What esp32sim does not model on these chips, issue
 
 | What | On the S3, C3 and C6 |
 |---|---|
-| Deep sleep | The firmware goes to sleep and never wakes: `board.wait_for_wake` raises when its time is up, and the console says nothing more; `board.sleeps` stays empty |
+| Deep sleep | A timer wake wakes it, through a boot with cause 5, from the esp32sim pin `dbd421a` on (mikroverk/esp32sim#487), and `board.wait_for_wake` returns that boot; no other wake source wakes it. The runner does not report the sleep on these chips: `board.sleeps` stays empty and `board.next_sleep()` never happens |
 | The display (`board.display`) | On the C3 and the C6, skipped: `esp32sim: display on esp32c3: esp32sim gives the board the frames of the ESP32-S3's LCD_CAM RGB interface only`; the classic ESP32, the P4 and the S31 skip with the same reason |
 | Bluetooth on the C6 | `bt` on an image built with ESP-IDF v5.3.6 fails at `board.power_on()`: esp32sim's C6 hooks want v5.5.x (`--bt …: C6 BLE requires esp_app_desc.idf_ver v5.5.x, got "v5.3.6"`) |
 
@@ -535,7 +535,7 @@ work is skipped at the call that asks for it:
 | Bluetooth (`bt`) | `the ESP32-P4 has no Bluetooth` | `esp32sim models no Bluetooth on the ESP32-S31` |
 | An I2C device (`board.i2c(bus).device(...)`) | `esp32sim: i2c.main on esp32p4: esp32sim's ESP32-P4 does not tell its I2C controller its pins, so no device on the board's pins would answer` | `esp32sim's ESP32-S31 does not tell its I2C controllers their pins, so no device on the board's pins would answer` |
 | The display (`board.display`) | `esp32sim: display on esp32p4: esp32sim gives the board the frames of the ESP32-S3's LCD_CAM RGB interface only` | the same |
-| Deep sleep | Not modelled by esp32sim: the firmware goes to sleep and never wakes, as on the S3, C3 and C6. `firmware/reset_reasons`, which sleeps with a 100 ms timer wake, prints nothing more and has no other boot in the 3 s of the board's time after its sleep, measured in a run of the runner without a peer at the esp32sim pin `357b0e5` | the same |
+| Deep sleep | Not modelled by esp32sim: the firmware goes to sleep and never wakes. `firmware/reset_reasons`, which sleeps with a 100 ms timer wake, prints nothing more and has no other boot in the 3 s of the board's time after its sleep, measured in a run of the runner without a peer at the esp32sim pin `357b0e5` | the same |
 
 On the S3 and the C3, `bt` is the firmware's controller: a BLE host gets through its start-up and
 advertises (`bt.unknown_commands()` stays empty), and `bt.tap(path)` records its HCI. esp32tl's

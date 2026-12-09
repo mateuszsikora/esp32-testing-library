@@ -15,7 +15,7 @@ pub const PROFILE: Profile = Profile {
     // 0 to 39 but 24 and 28 to 31, as the board profiles have them (`esp32tl/boards`, `GPIOS`).
     // esp32sim's `gpio_state` also leaves out GPIO 20, which only some packages bond
     // (`esp32/src/soc.rs:231`), but its `set_input` takes a level there; it ignores one on 40
-    // and above (`esp32/src/periph.rs:390-393`).
+    // and above (`esp32/src/periph.rs:411-414`).
     gpios: ((1 << 40) - 1) & !(1 << 24 | 0xf << 28),
     // GPIO 34 to 39
     input_only: 0xfc << 32,
@@ -81,9 +81,6 @@ impl Target for esp32::Machine {
     }
     fn wifi_report(&self) -> String {
         self.bus.periph.wifi.link.report()
-    }
-    fn after_reset(&mut self) {
-        reset_console_rx(self);
     }
 }
 
@@ -198,17 +195,6 @@ fn in_deep_sleep(machine: &esp32::Machine) -> bool {
         && machine.cores.iter().all(|c| c.waiting && c.intenable == 0)
 }
 
-/// Work around esp32sim f788546's zeroed IO_MUX reset state on U0RXD.
-/// ESP32 TRM table 6.10-1 specifies reset configuration 3: input and pull-up enabled.
-/// Set it only at reset; subsequent firmware routing and input-disable writes remain effective.
-pub(crate) fn reset_console_rx(machine: &mut esp32::Machine) {
-    use emu_core::Bus;
-    machine
-        .bus
-        .write32(0x3ff4_9084, (2 << 10) | (1 << 9) | (1 << 8))
-        .expect("U0RXD IO_MUX is mapped");
-}
-
 impl Guest for esp32::Machine {
     super::follow_app!(restore);
     fn cycles(&self) -> u64 {
@@ -219,9 +205,7 @@ impl Guest for esp32::Machine {
         self.run(u64::MAX)
     }
     fn chip_reset(&mut self) -> u32 {
-        let cause = self.reboot();
-        reset_console_rx(self);
-        cause
+        self.reboot()
     }
     fn reset_hint(&mut self) -> u32 {
         super::read_reset_hint(&mut self.bus, RESET_HINT)
@@ -233,7 +217,6 @@ impl Guest for esp32::Machine {
     fn power_on_reset(&mut self, rom: &[u8]) -> u32 {
         // the cores, the digital peripherals and PSRAM, as at any reset
         self.reboot();
-        reset_console_rx(self);
         // what keeps its contents through `reboot` and not without power: through the bus, so
         // that the code decoded from it is decoded again
         let bus = &mut self.bus;
@@ -269,9 +252,9 @@ impl Guest for esp32::Machine {
     }
     fn uart_receive(&mut self, port: usize, byte: u8) {
         // the shared `Uart` that `ClassicUart` wraps, which drops what does not fit and raises
-        // RXFIFO_OVF (`esp-periph/src/uart.rs:54-62`), and queues nothing; `ClassicUart::host_input`
+        // RXFIFO_OVF (`esp-periph/src/uart.rs:57-65`), and queues nothing; `ClassicUart::host_input`
         // would queue it and release it at the baud rate, and count it as an autobaud edge
-        // (`esp32/src/periph.rs:607-612`)
+        // (`esp32/src/periph.rs:632-637`)
         self.bus.periph.uart[port].0.host_input(&[byte]);
         self.bus.irq_dirty = true;
     }

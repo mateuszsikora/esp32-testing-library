@@ -94,7 +94,7 @@ profile:
 | `gatt_security_server` | `esp32s3`, `esp32c3` | ESP-IDF's `examples/bluetooth/bluedroid/ble/gatt_security_server`, unmodified: a BLE heart rate server that advertises from a resolvable private address and asks a central to pair, Just Works, bonded ([below](#gatt_server-gatt_client-and-gatt_security_server)) |
 | `console_repl_usb` | the three, `esp32p4`, `esp32s31` | Not built for the classic ESP32, which has no USB-Serial/JTAG controller: `firmware/console_repl_usb`, `console_repl` with its console on the chip's USB-Serial/JTAG controller ([below](#console_repl_usb)) |
 | `hello_world`, `console_repl`, `gpio_echo`, `nvs_reader` | `esp32p4`, `esp32s31` | As for the three; the P4's are built for chip revision v3.0 and later, ESP-IDF's default |
-| `reset_reasons` | the three, `esp32p4`, `esp32s31` | Nothing; the deep sleep of its fourth boot does not wake on any of the five, which esp32sim does not model there, so `tests/test_chips.py` runs it to the sleep ([below](#reset_reasons)) |
+| `reset_reasons` | the three, `esp32p4`, `esp32s31` | Nothing; the deep sleep of its fourth boot wakes on its timer on the three, as on the classic chip, and on the P4 and the S31, where esp32sim does not model it, does not wake, so `tests/test_chips.py` runs it to the sleep there ([below](#reset_reasons)) |
 | `rgb_panel` | `esp32s3` | `firmware/rgb_panel`: a 160 x 120 RGB panel on the LCD_CAM with ESP-IDF's `esp_lcd` RGB driver, which shows four coloured quadrants, fills the screen with a colour and times the panel's VSYNCs on console commands. Only for the S3, the one chip whose RGB frames esp32sim gives the board ([below](#rgb_panel)) |
 | `rgb_panel_psram` | `esp32s3` | `rgb_panel` with `firmware/rgb_panel_psram/sdkconfig.defaults`: the S3 devkit's octal PSRAM on and the frame buffers in it ([below](#rgb_panel)) |
 | `rgb_panel_bounce` | `esp32s3` | `rgb_panel` with `firmware/rgb_panel_bounce/sdkconfig.defaults`: an 800 x 480 panel at a 16 MHz pixel clock, its frame buffers in octal PSRAM behind ESP-IDF's bounce buffers ([below](#rgb_panel)) |
@@ -111,7 +111,8 @@ these chips, nor, for the P4 and the S31, an SD card (`sdspi`), I2C devices
 route (`nmea_reader`), Wi-Fi (`http_request`) or Bluetooth (`gatt_server`, `gatt_client`,
 `gatt_security_server`)
 ([issue #229](https://github.com/mateuszsikora/esp32-testing-library/issues/229)). `reset_reasons`
-is built for all five although its last boot sleeps: what it checks comes before the sleep, and
+is built for all five although on the P4 and the S31 its fourth boot sleeps for good: what it
+checks there comes before the sleep, and
 `persistence` for the S31 alone, whose esp32sim model keeps the firmware's flash writes in its cache
 until a reset: on the other chips the flash is one array, which the classic image's tests already
 read. `tests/test_chips.py` runs most of these images; `tests/test_flash_snapshot.py` runs
@@ -363,8 +364,9 @@ with no state kept between them:
 esp32sim models no timer-group watchdog on the classic ESP32, so no task watchdog fires there:
 the fourth boot does what ESP-IDF does when one fires with `trigger_panic`, the hint
 `ESP_RST_TASK_WDT` and then the panic. The five boots take about 0.3 s of the board's time.
-`tests/test_reset_reasons.py` runs it, and `tests/test_chips.py` runs the image of each other chip
-to its sleep, through the first four boots.
+`tests/test_reset_reasons.py` runs it, and `tests/test_chips.py` runs the image of each other chip:
+on the S3, the C3 and the C6 through all five boots, on the P4 and the S31 to the sleep, through
+the first four.
 
 ## `i2c_devices`
 

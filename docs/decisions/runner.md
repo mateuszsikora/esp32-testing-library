@@ -3,9 +3,78 @@
 Why the `esp32tl-runner` crate in `runner/`, its esp32sim pin and the link protocol it speaks
 with the harness ([`docs/protocol.md`](../protocol.md)) are the way they are.
 
+## esp32sim is pinned past the IO_MUX reset state
+
+Status: decided (#229)
+
+`runner/Cargo.toml` takes every esp32sim crate from `dbd421aef19322325c9a2def1774826ffce27e1b`,
+the merge of mikroverk/esp32sim#482 on 2026-12-09, upstream's newest merge when the pin moved. It
+is past mikroverk/esp32sim#472, merged as `d26ff8e`: IO_MUX and IO_MUX_PIN_CTRL of the classic
+ESP32, the S3, the C3 and the C6 start at their reset values at power-up and at every chip reset,
+from tables of the TRMs' pad columns checked against silicon (`IO_MUX_RESET` and `PIN_CTRL_RESET`,
+`esp32/src/periph.rs:214-220`, `esp32s3/src/periph.rs:388-399`, `esp32c3/src/periph.rs:272-277`,
+`esp32c6/src/periph.rs:478-484`; upstream's receipt is `docs/evidence/io-mux-reset`). U0RXD has
+its input from the reset on, so the console's RX route exists without the runner: each chip's
+`reset_console_rx` and its `Target::after_reset` are gone, and `chip::tests`'
+`the_*_console_receives_on_gpio_*`, on the classic chip too, clear the pad's register and check
+that `chip_reset`, a warm reset with the peer's cause and `power_on_reset` each give the route
+back. This is #229's G3.
+
+`f788546..dbd421a` has 21 non-merge commits, in 11 pull requests. These reach the runner:
+
+- **The IO_MUX reset, mikroverk/esp32sim#472:** above, and on the classic ESP32 IO_MUX pulls now go
+  to the GPIO model as pulls, as on the other three, not as an external drive: a pad nothing
+  drives sits at its pull's level and floats high without one, GPIO 2, 4 and 12 reset pulled
+  down, and a board's level wins over the pull (`ClassicGpio::sync_pull`,
+  `esp32/src/periph.rs:445-448`; `Gpio::resolve`, `esp-periph/src/gpio.rs:111-119`). The runner
+  reports a pad as the guest drives it, from `GPIO_ENABLE` and `GPIO_OUT` (protocol 5.4, 5.5),
+  and a `release` hands the pad back to the chip's pulls as before; nothing in it read the pull as
+  a drive. The harness drives a line its board profile pulls to the pull's level, which wins over
+  the chip's pulls as the drive did. `firmware/gpio_echo` reads its input with the chip's pulls
+  off and its output is a GPIO the firmware drives, so neither the image nor
+  `tests/test_gpio_echo.py` depends on a reset pull. IO_MUX function 0 is still where a reset
+  leaves every pad, and esp32sim still drives no pad through it, U0TXD on GPIO 1 included, so the
+  runner's `gpio_out` after a reset is unchanged (protocol 5.5 and section 11, item 17).
+- **Deep sleep on the S3, C3 and C6, mikroverk/esp32sim#487:** `esp_deep_sleep_start()` with a
+  timer wake parks the cores until the RTC timer's alarm, which resets the chip with cause 5. The
+  runner runs the sleep in esp32sim's idle rounds, as a classic sleep with the RTC watchdog on,
+  and does not read it: `Guest::deep_sleep` stays `None` there and no `sleep` goes out, so
+  `board.sleeps` stays empty; `board.wait_for_wake` returns the wake. `tests/test_chips.py` now
+  expects `firmware/reset_reasons`' fifth boot, the wake, on the three. The C3's `reboot` now
+  keeps RTC_CNTL, the reset-reason hint's register with it (`esp32c3/src/soc.rs:177-182`), so
+  the C3's `chip_reset` no longer writes the hint back, and
+  `chip::tests::esp32sim_keeps_the_c3_reset_hint_and_forgets_the_s31_s` pins what esp32sim does.
+- **The S3's wafer revision, mikroverk/esp32sim#475:** RD_MAC_SPI_SYS_3 gives it, so
+  ESP-IDF's bootloader and app on the S3 report chip revision v0.2 where they said v0.0, as
+  upstream's S3 goldens show. Nothing in esp32tl matches the S3's revision: `tests/test_chips.py`
+  matches its `hello_world` banner up to "WiFi/BLE". The P4's RD_MAC_SYS_3 reads 0.
+- **UART_REG_UPDATE, mikroverk/esp32sim#478:** in the S3's and the C3's UART_ID_REG it clears when
+  written, for esp-hal's `Uart::new`; the runner does not touch the register.
+
+The rest are on parts the runner does not use: the DRV2605L, GPIO expanders, PCF8523, SerLCD and
+RDA5807M device models (#463 to #468, through #485), the custom board's FT5x06 touch input (#482),
+and #475's browser benchmark workloads and C3 notes.
+
+The S31's reset-hint workaround stays: its `reboot` still makes the register anew
+(`esp32s31/src/soc.rs` did not change in the range). The S3's, C3's and C6's deep sleep is not
+reported to the harness yet, which is #229's G1. Every esp32sim line the current documentation
+cites was checked at `dbd421a` and moved where it had.
+
+Checked on the branch: the runner's 310 Rust tests, clippy and fmt, `make lint`, and the Python
+tests the change touches. The validation images were not built on the branch, so
+`tests/test_chips.py` on the images and the full suite are CI's.
+
+**Rejected:** `c982e77`, the merge of mikroverk/esp32sim#475, the newest when the work began,
+because the next bump would then audit #487, #478 and #482 anyway, and #487 changes the C3's reset
+the runner relies on; keeping `reset_console_rx` as harmless, because it would write a second copy
+of the pad's reset value over esp32sim's and hide a regression of upstream's reset model.
+
 ## esp32sim is pinned past the S31's flash read while the guest runs
 
-Status: decided (#299)
+Status: superseded (#229)
+
+Replaced by [the pin past the IO_MUX reset state](#esp32sim-is-pinned-past-the-io_mux-reset-state).
+The following records the earlier pin.
 
 `runner/Cargo.toml` takes every esp32sim crate from `f788546f9e2a301c03c9cfb1d58c08893f4aa45b`,
 the merge of mikroverk/esp32sim#471 on 2026-12-08, upstream's newest merge when the pin moved.
@@ -41,8 +110,8 @@ its CST92xx touch controller, shared now with the S31's Mosaico board, the CO530
 and ES7210/ES8311 presets in `esp32s3/src/i2c.rs`, and multi-contact touch scripts (#458, #459,
 #474), and the PN532 device model (#469).
 
-The workarounds stay: esp32sim still resets IO_MUX to zero on every chip, and the C3's and the S31's
-`reboot` still make the reset-reason hint's register anew; none of those files changed in the
+The reset-hint workaround stays: the C3's and the S31's `reboot` still make the reset-reason
+hint's register anew; none of those files changed in the
 range but the chips' `soc.rs`, by the flash read. Every esp32sim line the current documentation
 cites was checked at `f788546` and moved where it had.
 
@@ -115,9 +184,7 @@ The rest are on parts the runner does not use: device models and custom-board pa
 Web Bluetooth (#454, #456, #457), the raw ATT seam of #455, `--uart-tcp` (#406), script compaction
 and audio (#417), and test-only changes (#448).
 
-The workarounds stay: esp32sim still resets IO_MUX to zero on every chip (`esp32/src/periph.rs:239`,
-`esp32s3/src/periph.rs:391`, `esp32c3/src/periph.rs:278`, `esp32c6/src/periph.rs:457`), so
-`reset_console_rx` stays, and the C3's and the S31's `reboot` still make the reset-reason hint's
+The reset-hint workaround stays: the C3's and the S31's `reboot` still make the reset-reason hint's
 register anew (`esp32c3/src/soc.rs:151`, `esp32s31/src/soc.rs:745`), so the runner still writes it
 back. Every esp32sim line the current documentation cites was checked at `2601f2a` and moved where
 it had.
@@ -199,9 +266,7 @@ line's host controls (#378, all unset under the runner), the BMP280 and stackabl
 (#372, #397, #382), the NAT behind a virtual station (#386, which the runner attaches none of),
 S31 WAKEUP_ENABLE (#396) and the waveshare-ros-driver board (#390).
 
-The workarounds stay: esp32sim still resets IO_MUX to zero on every chip (`esp32/src/periph.rs:239`,
-`esp32s3/src/periph.rs:391`, `esp32c3/src/periph.rs:278`, `esp32c6/src/periph.rs:457`), so
-`reset_console_rx` stays, and the C3's and the S31's `reboot` still make the reset-reason hint's
+The reset-hint workaround stays: the C3's and the S31's `reboot` still make the reset-reason hint's
 register anew (`esp32c3/src/soc.rs:148`, `esp32s31/src/soc.rs:689`), so the runner still writes it
 back. The `[ble]` lines that end a run (`chip::BT_CONTROLLER_FAILURES`) are the same; their
 citations moved. Every esp32sim line the current documentation cites was checked at `cecd69c`
@@ -213,7 +278,7 @@ station tests in `tests/test_chips.py` on `firmware/softap`. The full suite, on 
 
 **Rejected:** `c99159a`, the merge of mikroverk/esp32sim#388 that #374 named, since #390 merged
 after it changes no crate path the runner calls and the newest merge spares the next bump an
-audit; removing `reset_console_rx`, since upstream has not fixed its cause.
+audit.
 
 ## esp32sim is pinned at the merge commit of the virtual SoftAP station
 
@@ -277,10 +342,8 @@ only join these branches):
   the runner's toolchain: the release build and all 165 Rust tests pass on it. Upstream evidence
   using 1.100.0 does not itself raise the minimum.
 
-The classic `esp32/src/periph.rs` did not change between the pins: `ClassicGpio::new` still
-uses `RegRam::new()` for IO_MUX (`esp32/src/periph.rs:235`), whose missing registers read zero.
-There is no U0RXD reset fix in the range. Keep `reset_console_rx` and its tests; its comment and
-runner documentation now name this pin. No runner implementation change is needed.
+The classic `esp32/src/periph.rs` did not change between the pins. No runner implementation
+change is needed.
 
 Current citations were checked against the pinned source, including the unchanged UART, GPIO,
 Bluetooth, PSRAM and scheduler paths. Shifted citations cover `esp32/src/soc.rs`, classic Wi-Fi,
@@ -1224,7 +1287,11 @@ ships.
 
 ## The runner restores U0RXD's input-enabled reset state
 
-Status: decided (#195)
+Status: superseded (#229)
+
+Replaced by [the pin past the IO_MUX reset state](#esp32sim-is-pinned-past-the-io_mux-reset-state):
+from mikroverk/esp32sim#472 on esp32sim resets U0RXD to its reset value itself, and the runner
+writes nothing to the pad. The following records the workaround until the pin `dbd421a`.
 
 The pinned emulator initializes the classic IO_MUX to zero. A booted `hello_world` and ESP-IDF
 REPL therefore have no RX route on GPIO 3: default REPL configuration leaves the pins unchanged.
@@ -1323,7 +1390,11 @@ Amended with the pin `2601f2a`: esp32sim's S3, C3 and C6 model GP-SPI RX DMA
 
 ## The runner restores U0RXD's reset state on every chip
 
-Status: decided (#236)
+Status: superseded (#229)
+
+Replaced by [the pin past the IO_MUX reset state](#esp32sim-is-pinned-past-the-io_mux-reset-state):
+from mikroverk/esp32sim#472 on esp32sim resets U0RXD to its reset value itself, and the runner
+writes nothing to the pad. The following records the workaround until the pin `dbd421a`.
 
 esp32sim creates the IO_MUX of the S3, the C3 and the C6 as zeroed register RAM, as it does the
 classic chip's, so U0RXD has no input function after reset and the console's RX route is missing
@@ -1549,6 +1620,11 @@ untested here.
 
 **Not yet:** esp32sim keeping RTC_CNTL's registers through the C3's reset, and the S31's LP_STORE
 registers, as it does on the other chips; the runner's write goes once it does.
+
+Amended with the pin `dbd421a`: esp32sim's C3 keeps RTC_CNTL through a reset from
+mikroverk/esp32sim#487 on, so the C3's `chip_reset` no longer writes the hint back
+([the pin past the IO_MUX reset state](#esp32sim-is-pinned-past-the-io_mux-reset-state)). The
+S31's still does; its LP_STORE registers are still made anew.
 
 ## The peer writes the flash in its turn, with the supply off
 

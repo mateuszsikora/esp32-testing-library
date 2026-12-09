@@ -1,7 +1,6 @@
 //! The run loop against a scripted guest and a fake peer: the arithmetic of slices, block points
 //! and pacing, the flush points, and the rules of `docs/protocol.md` the runner enforces.
 use super::*;
-use crate::chip::esp32::reset_console_rx;
 use crate::chip::esp32::{SLEEP_STEP, WAKE_MARGIN_TICKS, rtc};
 use crate::socket_board::{Recorder, SocketBoard};
 use esp_periph::i2c::I2cDevice;
@@ -4617,10 +4616,9 @@ fn on_the_emulator_the_flash_read_has_the_code_esp32sims_trampoline_covers() {
 }
 
 #[test]
-fn console_rx_reset_restores_native_input_but_firmware_can_disable_or_reroute_it() {
+fn the_console_rx_route_follows_what_the_firmware_writes_to_u0rxd() {
     use emu_core::Bus;
     let mut m = esp32::machine([0x24, 0x6f, 0x28, 0, 0x11, 0x22], 4 << 20);
-    reset_console_rx(&mut m);
     assert_eq!(Guest::uart_route(&m, 0).rx_pin, Some(3));
     // A firmware disabling the input must not receive bytes through a fabricated route.
     m.bus.write32(0x3ff4_9084, 0).unwrap();
