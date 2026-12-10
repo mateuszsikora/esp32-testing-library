@@ -246,7 +246,9 @@ watchdog off), and the watchdog counts through it, so a stage that resets before
 alarm ends the sleep in that reset
 ([decision](../decisions/runner.md#a-deep-sleep-runs-in-long-steps-of-the-rtc-to-just-short-of-its-alarm)).
 The S3, C3 and C6 sleep in esp32sim's idle rounds too, whatever their watchdog does, and wake at
-the RTC timer's alarm through a `reset` with cause 5 (section [Chips](#chips)).
+the RTC timer's alarm through a `reset` with cause 5 (section [Chips](#chips)). A 15-minute sleep
+there takes about 6 s of wall time on the S3, 88 s on the C6 and 150 s on the C3 on an M2 Pro
+([waking from deep sleep](pytest-plugin-user.md#waking-from-deep-sleep)).
 
 The peer also learns when each sleep began and what the firmware armed to wake it, without asking:
 on the classic ESP32 the first slice boundary that finds the chip in deep sleep sends `sleep`, with
