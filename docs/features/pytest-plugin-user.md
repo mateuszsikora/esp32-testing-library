@@ -1848,8 +1848,11 @@ def test_reports_after_its_sleep(board: Board):
   through, and the watchdog counts through it
   ([esp32sim backend](esp32sim-backend-user.md#how-a-run-goes)). The S3, C3 and C6 do not step
   through a sleep either, so its wall time grows with its length, as on the classic chip with the
-  watchdog on (about 3.7 s for 15 minutes on an M2 Pro there);
-  TODO(owner): a long sleep on the S3, C3 or C6 is not measured. It works
+  watchdog on (about 3.7 s for 15 minutes on an M2 Pro there), and on two of them for much
+  longer: a 15-minute sleep of the [periodic wake example](examples-user.md#periodic-wake), built
+  for each chip with ESP-IDF v5.5.5, took 5.8 to 6.8 s of wall time on the S3, 88 to 89 s on the
+  C6 and 147 to 152 s on the C3, three sleeps each on an M2 Pro, so a day of such sleeps takes
+  about 10 minutes on the S3 and hours on the C3 and C6. It works
   the same when the firmware is still awake at the call: the wait goes on through whatever comes
   before the sleep, with a turn of the link at most 1 ms after each event on it (a level on a
   line of the profile, a byte on a watched UART, a frame of the station), where `wait_until`
