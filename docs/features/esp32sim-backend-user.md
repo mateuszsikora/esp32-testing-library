@@ -113,11 +113,11 @@ nothing it would print before such a reset appears on the console. A reset, what
 device without an address on the simulated network until it takes one again
 ([network](network-user.md#open-a-tcp-connection-to-the-device)).
 
-A classic ESP32 in deep sleep with a timer wake wakes on its RTC timer, through a
-`DEEPSLEEP_RESET` (5); so do the S3, the C3 and the C6, and the P4 and the S31 do not wake
-([below](#chips-other-than-the-classic-esp32)).
-`board.wait_for_wake(within=...)` runs the board to that wake in one stretch: on the classic chip
-the runner moves the RTC through the sleep in long steps, up to just before the timer's alarm
+A classic ESP32, an ESP32-S3, an ESP32-C3 or an ESP32-C6 in deep sleep with a timer wake wakes on
+its RTC timer, through a `DEEPSLEEP_RESET` (5), with the timer as the wake cause the firmware reads;
+the P4 and the S31 do not wake ([below](#chips-other-than-the-classic-esp32)).
+`board.wait_for_wake(within=...)` runs the board to that wake in one stretch: the runner moves
+the chip's RTC through the sleep in long steps, up to just before the timer's alarm
 ([runner](runner-user.md#connect-a-peer)), and the harness takes no turn until the wake, where
 `board.wait_until` would look every 100 ms of the board's time
 ([waking from deep sleep](pytest-plugin-user.md#waking-from-deep-sleep)). ESP-IDF's
@@ -497,14 +497,20 @@ firmware's SoftAP (`wifi.station(...)`), PSRAM on the S3, and on the S3 and the 
 the forwarding of the firmware's HCI to `bt.air` work as on the classic ESP32
 ([tests](../../tests/test_chips.py)), and so does an SD card (`sd_card`) in a slot of the board
 profile: ESP-IDF's SD SPI driver reads it through GP-SPI RX DMA, which esp32sim models on these
-chips from the pin `2601f2a` on ([tests](../../tests/test_sdspi.py)). On the S3 alone, `board.display` gives the frames the
+chips from the pin `2601f2a` on ([tests](../../tests/test_sdspi.py)). A deep sleep with a timer
+wake wakes as on the classic ESP32, and `board.wait_for_wake`, `board.sleeps` and
+`board.watch_resets()` see it the same way, from the pin `dbd421a` on
+([tests](../../tests/test_timer_wake.py)); esp32sim parks only the cores there, so the other
+peripherals, SYSTIMER behind `esp_timer` among them, run on through the sleep, and a wake on GPIO,
+EXT1, touch or the ULP is not modelled. On the S3 alone, `board.display` gives the frames the
 firmware streams to an RGB panel through the LCD_CAM ([the display](#the-display)).
 What esp32sim does not model on these chips, issue
 [#229](https://github.com/mateuszsikora/esp32-testing-library/issues/229) tracks:
 
 | What | On the S3, C3 and C6 |
 |---|---|
-| Deep sleep | A timer wake wakes it, through a boot with cause 5, from the esp32sim pin `dbd421a` on (mikroverk/esp32sim#487), and `board.wait_for_wake` returns that boot; no other wake source wakes it. The runner does not report the sleep on these chips: `board.sleeps` stays empty and `board.next_sleep()` never happens, and `board.watch_resets()` takes every `DEEPSLEEP_RESET` as a wake |
+| Deep sleep woken by anything but the timer | The firmware goes to sleep and never wakes: `board.wait_for_wake` raises when its time is up, and the console says nothing more; `board.sleeps` has the sleep, with what the firmware armed |
+| The digital domain's power-down in deep sleep | The peripherals run on through the sleep, where on the chip they are off: a frame the firmware queued just before it slept still goes out, and the S3's RGB panel keeps refreshing (such a sleep runs at an awake chip's cost, not stepped through) |
 | The display (`board.display`) | On the C3 and the C6, skipped: `esp32sim: display on esp32c3: esp32sim gives the board the frames of the ESP32-S3's LCD_CAM RGB interface only`; the classic ESP32, the P4 and the S31 skip with the same reason |
 | Bluetooth on the C6 | `bt` on an image built with ESP-IDF v5.3.6 fails at `board.power_on()`: esp32sim's C6 hooks want v5.5.x (`--bt …: C6 BLE requires esp_app_desc.idf_ver v5.5.x, got "v5.3.6"`) |
 

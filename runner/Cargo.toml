@@ -14,7 +14,8 @@ rust-version = "1.95"
 # newest when the pin moved. It is past #472: IO_MUX starts at its reset values
 # on the ESP32, S3, C3 and C6, so U0RXD has its input and the console its RX
 # route after every reset without the runner writing the pad. It adds #487: the
-# S3, C3 and C6 wake from deep sleep on their RTC timer, and the C3's reset keeps
+# S3, C3 and C6 wake from deep sleep on their RTC timer, which the runner steps
+# through and reports as on the classic chip, and the C3's reset keeps
 # RTC_CNTL, the reset-reason hint with it.
 # It retains #471: the S31's read_flash reads the flash the guest wrote since
 # its last reset, and its write_flash keeps it (#470 added read_flash to every

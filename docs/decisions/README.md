@@ -453,6 +453,7 @@ guide](../guides/documentation.md#decisions-docsdecisionsdomainmd) says how to a
 | [The guest's HCI goes over the board socket, on the board's clock](runner.md#the-guests-hci-goes-over-the-board-socket-on-the-boards-clock) | `runner.md` | decided (#34) |
 | [The Bluetooth messages keep the link protocol at version 1](runner.md#the-bluetooth-messages-keep-the-link-protocol-at-version-1) | `runner.md` | decided (#34) |
 | [VHCI packets in PSRAM are esp32sim's to take](runner.md#vhci-packets-in-psram-are-esp32sims-to-take) | `runner.md` | decided (#188) |
+| [Deep sleep on the S3, C3 and C6 is stepped through and reported as on the classic chip](runner.md#deep-sleep-on-the-s3-c3-and-c6-is-stepped-through-and-reported-as-on-the-classic-chip) | `runner.md` | decided (#229, G1) |
 | [The runner restores U0RXD's input-enabled reset state](runner.md#the-runner-restores-u0rxds-input-enabled-reset-state) | `runner.md` | superseded (#229) |
 | [Virtual station mode shares the Ethernet relay but has no access-point switch](runner.md#virtual-station-mode-shares-the-ethernet-relay-but-has-no-access-point-switch) | `runner.md` | decided (#215) |
 | [Station transitions invalidate relay queues](runner.md#station-transitions-invalidate-relay-queues) | `runner.md` | decided |

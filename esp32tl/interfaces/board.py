@@ -279,8 +279,10 @@ class Sleep:
     """One deep sleep of the chip: the number of the `boot` that went into it, as in
     `board.boots`, and the board's time it began at, no sooner than `earliest` and no later than
     `latest`. `wakes` is what the firmware armed to wake it, by ESP-IDF's names for the sources a
-    deep sleep wakes from: `"ext0"`, `"ext1"`, `"timer"`, `"touch"` and `"ulp"`. The wake is the
-    next boot, a `DEEPSLEEP_RESET`: for a timer armed for `d`, `next.at - latest` is about `d`."""
+    deep sleep of the chip wakes from: `"ext0"`, `"ext1"`, `"gpio"` (the C3 and the C6), `"timer"`,
+    `"touch"` and `"ulp"`. On esp32sim only the timer wakes the chip, and EXT0 on the classic
+    ESP32: the others are recorded as armed and never wake it. The wake is the next boot, a
+    `DEEPSLEEP_RESET`: for a timer armed for `d`, `next.at - latest` is about `d`."""
 
     boot: int
     earliest: Duration

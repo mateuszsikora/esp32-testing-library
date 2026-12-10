@@ -369,6 +369,146 @@ pub(crate) fn under_trampoline(
     }
 }
 
+/// How many RTC slow ticks before the alarm `sleep_until` stops: esp32sim's clock tree carries a
+/// phase between bus cycles and slow ticks that the runner cannot read, so the last ticks go
+/// through esp32sim's own idle rounds, which wake the chip at the tick its alarm is due.
+pub(crate) const WAKE_MARGIN_TICKS: u64 = 2;
+/// The longest step of `sleep_until`, in bus cycles, about 9 s on the classic chip: `Bus::tick`
+/// takes a `u32` of CPU cycles, and the CPU's clock is at most the bus's.
+pub(crate) const SLEEP_STEP: u64 = 1 << 31;
+
+/// `Guest::sleep_until` on any chip: while `guest.sleeps_through()`, moves the bus's clock on
+/// towards `cycle` with `step`, at most `SLEEP_STEP` bus cycles at a time, and stops
+/// `WAKE_MARGIN_TICKS` slow ticks of `slow_tick` bus cycles short of the alarm that
+/// `alarm_ticks_left` gives, the slow ticks still to go to the RTC timer's alarm when one is armed
+/// to wake the chip.
+pub(crate) fn sleep_until<G: Guest>(
+    guest: &mut G,
+    cycle: u64,
+    slow_tick: u64,
+    alarm_ticks_left: impl Fn(&G) -> Option<u64>,
+    mut step: impl FnMut(&mut G, u64),
+) {
+    while guest.sleeps_through() {
+        let now = guest.cycles();
+        let mut stop = cycle;
+        if let Some(left) = alarm_ticks_left(guest) {
+            if left <= WAKE_MARGIN_TICKS {
+                return;
+            }
+            stop = stop.min(now + (left - WAKE_MARGIN_TICKS) * slow_tick);
+        }
+        if now >= stop {
+            return;
+        }
+        step(guest, (stop - now).min(SLEEP_STEP));
+    }
+}
+
+/// `step` of [`sleep_until`] on a chip whose bus ticks its devices at once: `bus_cycles` of the
+/// bus through `Bus::tick`, in the CPU's cycles at its clock.
+pub(crate) fn tick_bus<B: esp_soc::SocBus + emu_core::Bus>(bus: &mut B, bus_cycles: u64) {
+    let cpu = bus.cpu_cycles_for_bus(bus_cycles);
+    emu_core::Bus::tick(
+        bus,
+        u32::try_from(cpu).expect("a step of SLEEP_STEP at most"),
+    );
+}
+
+/// Whether the guest's radio has nothing left to send, for a deep sleep the run loop steps
+/// through on the S3, C3 and C6, whose radio esp32sim keeps running through the sleep: no frame
+/// in the MAC's transmit queue (`tx_pending`, which the bus's next tick sends) and none the relay
+/// holds for the run loop (`StationLink::eth_tx_pending`). A frame sent within a long step would
+/// reach the peer only at the step's end, stamped there.
+pub(crate) fn radio_quiet(tx_pending: &[(u8, u32)], link: &esp_soc::wifi::StationLink) -> bool {
+    tx_pending.is_empty() && link.eth_tx_pending() == 0
+}
+
+/// Deep sleep on the RTC_CNTL that esp32sim's ESP32-S3 and ESP32-C3 share (`esp_periph::RtcCntl`,
+/// from mikroverk/esp32sim#487): SLEEP_EN, bit 31 of RTC_CNTL_STATE0, written with DG_WRAP_PD_EN
+/// set in RTC_CNTL_DIG_PWC enters it, and `RtcCntl::deep_sleep` says so until the reset of its
+/// wake makes RTC_CNTL's state anew (`esp-periph/src/rtc_cntl.rs`, `enter_deep_sleep`). Offsets
+/// into its register RAM, which are the bus's, ESP-IDF v5.5's
+/// `components/soc/esp32s3/register/soc/rtc_cntl_reg.h` and `esp32c3/register/soc/rtc_cntl_reg.h`.
+pub(crate) mod rtc_cntl {
+    use crate::protocol::Wake;
+    use esp_periph::RtcCntl;
+
+    /// SLP_TIMER0 and SLP_TIMER1: the alarm's target, 48 bits of RTC slow ticks, and in
+    /// SLP_TIMER1 MAIN_TIMER_ALARM_EN, bit 16, which arms it (`rtc_cntl_ll_set_wakeup_timer`).
+    const SLP_TIMER0: u32 = 0x04;
+    const SLP_TIMER1: u32 = 0x08;
+    const ALARM_EN: u32 = 1 << 16;
+    /// RTC_CNTL_WAKEUP_STATE: WAKEUP_ENA is its bits 31:15.
+    const WAKEUP_STATE: u32 = 0x3c;
+    const WAKEUP_ENA_SHIFT: u32 = 15;
+    /// RTC_TIMER_TRIG_EN, bit 3 of WAKEUP_ENA on both chips.
+    const TIMER_TRIG_EN: u32 = 1 << 3;
+
+    /// Whether the chip is in deep sleep: entered, with every core parked as esp32sim's
+    /// `peripheral_event` leaves them (`esp32s3/src/soc.rs`, `esp32c3/src/soc.rs`).
+    pub fn asleep(rtc: &RtcCntl, cores_parked: bool) -> bool {
+        rtc.deep_sleep && cores_parked
+    }
+
+    /// `Guest::sleeps_through`: asleep, no reset asked for, the RTC watchdog, whose
+    /// RTC_CNTL_WDTCONFIG0 is at `wdt_config0`, off, since it counts through the sleep, and
+    /// `quiet`, nothing of the chip's left running that would send within a long step.
+    pub fn sleeps_through(
+        rtc: &RtcCntl,
+        cores_parked: bool,
+        wdt_config0: u32,
+        quiet: bool,
+    ) -> bool {
+        asleep(rtc, cores_parked)
+            && quiet
+            && !rtc.sw_reset
+            && rtc.ram.read(wdt_config0) & 1 << 31 == 0
+    }
+
+    /// `Guest::deep_sleep`: what WAKEUP_ENA armed, by `wakes`' bits of it, while asleep or once
+    /// the wake has asked for its reset, DEEPSLEEP_RESET, which the run loop takes after the slice.
+    pub fn deep_sleep(
+        rtc: &RtcCntl,
+        cores_parked: bool,
+        wakes: &[(u32, Wake)],
+    ) -> Option<Vec<Wake>> {
+        let woken = rtc.sw_reset && rtc.reset_cause == esp_periph::RST_DEEPSLEEP;
+        if !asleep(rtc, cores_parked) && !woken {
+            return None;
+        }
+        let armed = rtc.ram.read(WAKEUP_STATE) >> WAKEUP_ENA_SHIFT;
+        Some(super::armed(armed, wakes))
+    }
+
+    /// The slow ticks to the alarm, when the RTC timer is armed and enabled as a wake source: what
+    /// esp32sim's `RtcCntl::timer_wake` checks at every slow tick of the sleep.
+    pub fn alarm_ticks_left(rtc: &RtcCntl) -> Option<u64> {
+        let timer1 = rtc.ram.read(SLP_TIMER1);
+        let ena = rtc.ram.read(WAKEUP_STATE) >> WAKEUP_ENA_SHIFT;
+        if ena & TIMER_TRIG_EN == 0 || timer1 & ALARM_EN == 0 {
+            return None;
+        }
+        let target = u64::from(timer1 & 0xffff) << 32 | u64::from(rtc.ram.read(SLP_TIMER0));
+        Some(target.saturating_sub(rtc.slow_ticks))
+    }
+}
+
+/// The wakes of `table` whose bit is set in `armed`, in the protocol's order (5.26).
+pub(crate) fn armed(
+    armed: u32,
+    table: &[(u32, crate::protocol::Wake)],
+) -> Vec<crate::protocol::Wake> {
+    let mut wakes: Vec<_> = table
+        .iter()
+        .filter(|&&(bit, _)| armed & bit != 0)
+        .map(|&(_, wake)| wake)
+        .collect();
+    wakes.sort();
+    wakes.dedup();
+    wakes
+}
+
 /// The bus cycles in one tick of `domain`, as a chip's clock tree divides them
 /// (`Peripherals::CLOCKS` of its `device_set!`). A pin without the domain fails the build where
 /// a constant asks for it.

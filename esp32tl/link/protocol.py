@@ -44,7 +44,7 @@ I2C_ADDRESS_MAX = 0x77
 I2C_SET_MAX = 1 << 16
 # What a deep sleep can have armed to wake it, by ESP-IDF's names, in the order `sleep` gives them
 # (5.26).
-WAKES = ("ext0", "ext1", "timer", "touch", "ulp")
+WAKES = ("ext0", "ext1", "gpio", "timer", "touch", "ulp")
 
 Sender = Literal["runner", "harness"]
 

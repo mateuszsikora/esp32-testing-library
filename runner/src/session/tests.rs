@@ -1,7 +1,8 @@
 //! The run loop against a scripted guest and a fake peer: the arithmetic of slices, block points
 //! and pacing, the flush points, and the rules of `docs/protocol.md` the runner enforces.
 use super::*;
-use crate::chip::esp32::{SLEEP_STEP, WAKE_MARGIN_TICKS, rtc};
+use crate::chip::esp32::rtc;
+use crate::chip::{SLEEP_STEP, WAKE_MARGIN_TICKS};
 use crate::socket_board::{Recorder, SocketBoard};
 use esp_periph::i2c::I2cDevice;
 use esp_soc::BoardModel;

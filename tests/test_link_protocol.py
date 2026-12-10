@@ -94,6 +94,8 @@ EVERY_MESSAGE: list[tuple[Sender, Message]] = [
     ("runner", Sleep(3_000_000, 2_000_000, 3_000_000, ("timer",))),
     ("runner", Sleep(3_000_000, 2_000_000, 2_600_001, ("ext0", "timer"))),
     ("runner", Sleep(3_000_000, 2_000_000, 3_000_000, ())),
+    # a C3 or C6 that armed its deep-sleep GPIO wake beside the timer
+    ("runner", Sleep(3_000_000, 2_000_000, 3_000_000, ("gpio", "timer"))),
     ("runner", Warn(1_000_000_000, "frm_err", "baud", port=1, pin=5, baud=115200, nbytes=3)),
     ("runner", Warn(1_000_000_000, "a kind of a later version", "detail")),
     (
@@ -235,8 +237,8 @@ def test_a_runner_hello_of_another_version_decodes_on_its_version_alone() -> Non
         ),
         (
             "runner",
-            b'{"type":"sleep","t":0,"earliest":0,"latest":0,"wakes":["gpio"]}',
-            "sleep: wakes holds 'gpio', not one of ext0, ext1, timer, touch, ulp",
+            b'{"type":"sleep","t":0,"earliest":0,"latest":0,"wakes":["uart"]}',
+            "sleep: wakes holds 'uart', not one of ext0, ext1, gpio, timer, touch, ulp",
         ),
         (
             "runner",

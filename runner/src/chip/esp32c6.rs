@@ -86,6 +86,47 @@ const SYSTIMER_TICK: u64 = super::clock_divider(
     emu_core::ClockDomain::Systimer,
 );
 
+/// Deep sleep on the C6, from mikroverk/esp32sim#487: esp32sim's `pmu_sleep_request` enters it at
+/// PMU_SLP_WAKEUP_CNTL0.SLEEP_REQ with PMU_HP_SLEEP_DIG_POWER.PD_TOP_PD_EN and bit 0 of
+/// LP_AON_STORE9 set, keeps PMU_SLP_WAKEUP_CNTL2, the wake sources, in `LpSys::wake_ena`, and sets
+/// `LpSys::deep_sleep` until the reset of its wake (`esp32c6/src/bus.rs`, `esp32c6/src/periph.rs`).
+/// LP_TIMER's alarm 0 wakes it: the target in LP_TIMER_TAR0_LOW and TAR0_HIGH, bits 15:0, armed by
+/// MAIN_TIMER_TAR_EN0, bit 31 of TAR0_HIGH (ESP-IDF v5.5 `components/soc/esp32c6/register/soc/
+/// lp_timer_reg.h`), at the start of LP_TIMER in `LpSys`'s register RAM.
+mod pmu {
+    use esp32c6::periph::LpSys;
+    pub const TAR0_LOW: u32 = LpSys::TIMER;
+    pub const TAR0_HIGH: u32 = LpSys::TIMER + 0x04;
+    pub const TAR_EN0: u32 = 1 << 31;
+}
+
+/// Bus cycles in one RTC slow tick, `ClockDomain::RtcSlow` of esp32sim's clock tree, which
+/// `LpSys` counts: 1067, for about 150 kHz.
+pub(crate) const SLOW_TICK: u64 = super::clock_divider(
+    &esp32c6::periph::Peripherals::CLOCKS,
+    emu_core::ClockDomain::RtcSlow,
+);
+
+/// PMU_SLP_WAKEUP_CNTL2's bits for the sources a C6's deep sleep wakes from, as ESP-IDF v5.5
+/// names them in `components/esp_hw_support/port/esp32c6/private_include/pmu_bit_defs.h:13-24`:
+/// PMU_EXT1_WAKEUP_EN, PMU_GPIO_WAKEUP_EN, PMU_LP_TIMER_WAKEUP_EN and, for the ULP, its LP core's
+/// PMU_LP_CORE_WAKEUP_EN. Its others wake a light sleep only; the C6 has no EXT0 and no touch.
+const WAKES: [(u32, crate::protocol::Wake); 4] = {
+    use crate::protocol::Wake;
+    [
+        (1 << 1, Wake::Ext1),
+        (1 << 2, Wake::Gpio),
+        (esp32c6::periph::LpSys::LP_TIMER_WAKEUP, Wake::Timer),
+        (1 << 11, Wake::Ulp),
+    ]
+};
+
+/// Whether the C6 is in deep sleep: entered, and the core parked as esp32sim's
+/// `peripheral_event` leaves it.
+fn in_deep_sleep(m: &esp32c6::Machine) -> bool {
+    m.bus.periph.lpsys.deep_sleep && m.cores.iter().all(|c| c.waiting)
+}
+
 impl Guest for esp32c6::Machine {
     super::follow_app!();
     fn cycles(&self) -> u64 {
@@ -228,5 +269,41 @@ impl Guest for esp32c6::Machine {
         // bytes written over it would go when `reboot()` puts the code back
         super::fits(self.bus.flash.len(), offset, data.len())?;
         esp_soc::SocBus::write_flash(&mut self.bus, offset, data)
+    }
+    fn sleeps_through(&self) -> bool {
+        // the C6's LP watchdog is register RAM in esp32sim, which counts nothing; its radio runs on
+        // in deep sleep (`chip::radio_quiet`)
+        let p = &self.bus.periph;
+        in_deep_sleep(self)
+            && !p.lpsys.sw_reset
+            && super::radio_quiet(&p.wifi_mac.tx_pending, &p.wifi_mac.link)
+    }
+    fn deep_sleep(&self) -> Option<Vec<crate::protocol::Wake>> {
+        let lp = &self.bus.periph.lpsys;
+        let woken = lp.sw_reset && lp.reset_cause == esp_periph::RST_DEEPSLEEP;
+        if !in_deep_sleep(self) && !woken {
+            return None;
+        }
+        Some(super::armed(lp.wake_ena, &WAKES))
+    }
+    fn sleep_until(&mut self, cycle: u64) {
+        super::sleep_until(
+            self,
+            cycle,
+            SLOW_TICK,
+            |m| {
+                // what `LpSys::timer_wake` checks at every slow tick of the sleep
+                let lp = &m.bus.periph.lpsys;
+                let high = lp.ram.read(pmu::TAR0_HIGH);
+                if lp.wake_ena & esp32c6::periph::LpSys::LP_TIMER_WAKEUP == 0
+                    || high & pmu::TAR_EN0 == 0
+                {
+                    return None;
+                }
+                let target = u64::from(high & 0xffff) << 32 | u64::from(lp.ram.read(pmu::TAR0_LOW));
+                Some(target.saturating_sub(lp.slow_ticks))
+            },
+            |m, step| super::tick_bus(&mut m.bus, step),
+        );
     }
 }

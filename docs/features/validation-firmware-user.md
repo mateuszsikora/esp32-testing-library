@@ -94,7 +94,8 @@ profile:
 | `gatt_security_server` | `esp32s3`, `esp32c3` | ESP-IDF's `examples/bluetooth/bluedroid/ble/gatt_security_server`, unmodified: a BLE heart rate server that advertises from a resolvable private address and asks a central to pair, Just Works, bonded ([below](#gatt_server-gatt_client-and-gatt_security_server)) |
 | `console_repl_usb` | the three, `esp32p4`, `esp32s31` | Not built for the classic ESP32, which has no USB-Serial/JTAG controller: `firmware/console_repl_usb`, `console_repl` with its console on the chip's USB-Serial/JTAG controller ([below](#console_repl_usb)) |
 | `hello_world`, `console_repl`, `gpio_echo`, `nvs_reader` | `esp32p4`, `esp32s31` | As for the three; the P4's are built for chip revision v3.0 and later, ESP-IDF's default |
-| `reset_reasons` | the three, `esp32p4`, `esp32s31` | Nothing; the deep sleep of its fourth boot wakes on its timer on the three, as on the classic chip, and on the P4 and the S31, where esp32sim does not model it, does not wake, so `tests/test_chips.py` runs it to the sleep there ([below](#reset_reasons)) |
+| `reset_reasons` | the three, `esp32p4`, `esp32s31` | Nothing; the deep sleep of its fourth boot wakes on the three as on the classic ESP32, and on the P4 and the S31, whose deep sleep esp32sim does not model, it does not wake, so `tests/test_chips.py` runs it to its end on the three and to the sleep on those two ([below](#reset_reasons)) |
+| `timer_wake` | the three | Nothing: as on the classic ESP32, two deep sleeps with a 2 s timer wake, which esp32sim models on these chips from mikroverk/esp32sim#487 on ([below](#timer_wake)) |
 | `rgb_panel` | `esp32s3` | `firmware/rgb_panel`: a 160 x 120 RGB panel on the LCD_CAM with ESP-IDF's `esp_lcd` RGB driver, which shows four coloured quadrants, fills the screen with a colour and times the panel's VSYNCs on console commands. Only for the S3, the one chip whose RGB frames esp32sim gives the board ([below](#rgb_panel)) |
 | `rgb_panel_psram` | `esp32s3` | `rgb_panel` with `firmware/rgb_panel_psram/sdkconfig.defaults`: the S3 devkit's octal PSRAM on and the frame buffers in it ([below](#rgb_panel)) |
 | `rgb_panel_bounce` | `esp32s3` | `rgb_panel` with `firmware/rgb_panel_bounce/sdkconfig.defaults`: an 800 x 480 panel at a 16 MHz pixel clock, its frame buffers in octal PSRAM behind ESP-IDF's bounce buffers ([below](#rgb_panel)) |
@@ -103,13 +104,10 @@ profile:
 | `persistence` | `esp32s31` | Its RTC and RAM counts start again at 1 after `esp_restart()`, because esp32sim's S31 reset makes the chip's SRAM and LP memory anew; the `esp32-s31-module` profile has no SD card slot, so `sd` is -1. `tests/test_flash_snapshot.py` reads its `boots` from the flash while it runs ([below](#persistence)) |
 | `hello_world_rev1` | `esp32p4` | ESP-IDF's `hello_world` with `firmware/hello_world_rev1/sdkconfig.defaults`: `CONFIG_ESP32P4_SELECTS_REV_LESS_V3=y` and `CONFIG_ESP32P4_REV_MIN_100=y`, for P4 revisions below v3.0 (v0.x, v1.x), which the runner runs on esp32sim's rev < 3 model |
 
-The images that need what esp32sim does not model on these chips, Bluetooth Classic
-(`bt_spp_initiator`), are not built for them, nor `timer_wake` and `deep_sleep`. The S3, C3 and
-C6 wake from a timer, but the runner does not report their sleeps yet, which `timer_wake`'s tests
-read from `board.sleeps`, and `deep_sleep`'s margins (the RTC's rate, the turns of the link) are
-measured on the classic chip only; both wait for
-[issue #229](https://github.com/mateuszsikora/esp32-testing-library/issues/229)'s G1. The P4 and
-the S31 do not wake. Nor `sd_remount`, whose SD card `sdspi` covers on
+The images that need what esp32sim does not model on these chips, a wake from deep sleep on more
+than its timer (`deep_sleep`, which arms EXT1 and touch pads beside it, and on the P4 and the S31
+any wake, `timer_wake` among them) or Bluetooth Classic (`bt_spp_initiator`), are not built for
+them, nor `sd_remount`, whose SD card `sdspi` covers on
 these chips, nor, for the P4 and the S31, an SD card (`sdspi`), I2C devices
 (`i2c_devices`) and those that need a UART
 route (`nmea_reader`), Wi-Fi (`http_request`) or Bluetooth (`gatt_server`, `gatt_client`,
@@ -120,7 +118,7 @@ checks there comes before the sleep, and
 `persistence` for the S31 alone, whose esp32sim model keeps the firmware's flash writes in its cache
 until a reset: on the other chips the flash is one array, which the classic image's tests already
 read. `tests/test_chips.py` runs most of these images; `tests/test_flash_snapshot.py` runs
-`persistence@esp32s31`, `tests/test_sdspi.py` runs `sdspi`,
+`persistence@esp32s31`, `tests/test_sdspi.py` runs `sdspi`, `tests/test_timer_wake.py` `timer_wake`,
 `tests/test_i2c_firmware.py` `i2c_devices`, `tests/test_rgb_panel.py` the RGB panel images,
 `tests/test_flash_size.py` `hello_world_8mb`, and `tests/test_ble.py` the BLE ones against the
 test's LE peers.
@@ -329,7 +327,8 @@ itself, which boots `ota_0`.
 ## `timer_wake`
 
 `timer_wake` checks that a deep sleep with a timer wake ends in a boot of its own. Build it with
-`firmware/build.sh timer_wake`; `make firmware` and `make test` include it. At every boot it adds
+`firmware/build.sh timer_wake`, and for the S3, C3 and C6 `firmware/build.sh --chips
+timer_wake@esp32s3` and so on; `make firmware` and `make test` include them. At every boot it adds
 one to a count in RTC slow memory (`RTC_DATA_ATTR`), which the bootloader loads at every boot but a
 wake from deep sleep, and prints:
 

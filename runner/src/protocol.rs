@@ -731,11 +731,13 @@ pub fn uptime(t: u64, zero: Option<(u64, u64)>) -> String {
 }
 
 /// A wake source a deep sleep armed, by ESP-IDF's name for it (5.26): `esp_sleep_enable_*_wakeup`'s
-/// `*`, the sources a deep sleep of the classic chip can wake from.
+/// `*`, the sources a deep sleep of one of the chips can wake from, in the order `sleep` gives
+/// them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Wake {
     Ext0,
     Ext1,
+    Gpio,
     Timer,
     Touch,
     Ulp,
@@ -746,6 +748,7 @@ impl Wake {
         match self {
             Wake::Ext0 => "ext0",
             Wake::Ext1 => "ext1",
+            Wake::Gpio => "gpio",
             Wake::Timer => "timer",
             Wake::Touch => "touch",
             Wake::Ulp => "ulp",

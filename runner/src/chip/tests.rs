@@ -860,3 +860,303 @@ fn each_usb_serial_jtag_controller_takes_only_what_its_queue_holds() {
     }
     assert_eq!(takes[5].1, 1 << 20);
 }
+
+/// Deep sleep on the S3, C3 and C6 (mikroverk/esp32sim#487), on the emulator: a machine whose
+/// core runs `j .` and, with `alarm`, goes into deep sleep with that many slow ticks to its timer's
+/// alarm and `wakes` armed (the chip's own bits), as ESP-IDF's entry writes them; the first
+/// millisecond parks the cores.
+trait SleepyChip: Target {
+    /// Bus cycles in one RTC slow tick.
+    const SLOW_TICK: u64;
+    /// The most bus cycles by which esp32sim's own rounds bring the wake after its alarm's tick:
+    /// on the S3, whose bus defers its devices' time, its longest deferral, `QUIET_TICK_DEFER`
+    /// (`esp32s3/src/bus.rs`); on the C3 and C6, which tick them at every round, one idle round.
+    const LATE: u64;
+    /// The chip's bits of the timer wake source, as `arm` takes them.
+    const TIMER: u32;
+    /// Every bit `arm` can take, and the wakes the runner reports for them.
+    const ALL_WAKES: (u32, &'static [crate::protocol::Wake]);
+    fn looping() -> Self;
+    fn arm(&mut self, alarm: u64, wakes: u32);
+    /// Turns on the RTC watchdog, which counts through the sleep; `false` on a chip whose
+    /// watchdog esp32sim does not count.
+    fn watch(&mut self) -> bool;
+    /// Leaves a frame in the radio's transmit queue, as a firmware that sleeps right after a send.
+    /// Its descriptor address, 0, is never read: the test does not run the bus after it, and a bus
+    /// that did would read the frame's DMA descriptor from there.
+    fn queue_frame(&mut self);
+    /// Starts what else of the chip would send through the sleep; `false` on a chip without it.
+    fn start_display(&mut self) -> bool {
+        false
+    }
+}
+
+impl SleepyChip for ::esp32s3::Machine {
+    const SLOW_TICK: u64 = esp32s3::SLOW_TICK;
+    const LATE: u64 = 32_768;
+    const TIMER: u32 = 1 << 3;
+    const ALL_WAKES: (u32, &'static [crate::protocol::Wake]) = {
+        use crate::protocol::Wake::*;
+        (0x7fff, &[Ext0, Ext1, Timer, Touch, Ulp])
+    };
+    fn looping() -> Self {
+        let mut m = <Self as Target>::new(4 << 20);
+        m.bus.load_bytes(0x4038_0000, &[0x06, 0xff, 0xff]).unwrap(); // j .
+        m.cores[0].pc = 0x4038_0000;
+        m
+    }
+    fn arm(&mut self, alarm: u64, wakes: u32) {
+        self.bus.flush_ticks();
+        let target = self.bus.periph.rtc.slow_ticks + alarm;
+        for (addr, value) in [
+            (0x6000_8004, target as u32),                   // SLP_TIMER0
+            (0x6000_8008, (target >> 32) as u32 | 1 << 16), // SLP_TIMER1, MAIN_TIMER_ALARM_EN
+            (0x6000_803c, wakes << 15),                     // WAKEUP_STATE: WAKEUP_ENA
+            (0x6000_8090, 1 << 31),                         // DIG_PWC: DG_WRAP_PD_EN
+            (0x6000_8018, 1 << 31),                         // STATE0: SLEEP_EN
+        ] {
+            self.bus.write32(addr, value).unwrap();
+        }
+    }
+    fn watch(&mut self) -> bool {
+        self.bus.write32(0x6000_80b0, 0x50d8_3aa1).unwrap(); // WDTWPROTECT: unlocked
+        self.bus.write32(0x6000_8098, 1 << 31).unwrap(); // WDTCONFIG0: enabled
+        true
+    }
+    fn queue_frame(&mut self) {
+        self.bus.periph.wifi.tx_pending.push((0, 0));
+    }
+    fn start_display(&mut self) -> bool {
+        // LCD_CAM_LCD_USER.LCD_START and LCD_CAM_LCD_CTRL.LCD_RGB_MODE_EN (`LcdCam::lcd_running`)
+        self.bus.periph.lcd_cam.lcd_user |= 1 << 27;
+        self.bus.periph.lcd_cam.lcd_ctrl |= 1 << 31;
+        true
+    }
+}
+
+impl SleepyChip for ::esp32c3::Machine {
+    const SLOW_TICK: u64 = esp32c3::SLOW_TICK;
+    const LATE: u64 = 512;
+    const TIMER: u32 = 1 << 3;
+    const ALL_WAKES: (u32, &'static [crate::protocol::Wake]) = {
+        use crate::protocol::Wake::*;
+        (0x1ffff, &[Gpio, Timer])
+    };
+    fn looping() -> Self {
+        let mut m = <Self as Target>::new(4 << 20);
+        m.bus
+            .load_bytes(0x4038_0000, &0x0000_006fu32.to_le_bytes())
+            .unwrap(); // j .
+        m.cores[0].pc = 0x4038_0000;
+        m
+    }
+    fn arm(&mut self, alarm: u64, wakes: u32) {
+        let target = self.bus.periph.rtc.slow_ticks + alarm;
+        for (addr, value) in [
+            (0x6000_8004, target as u32),                   // SLP_TIMER0
+            (0x6000_8008, (target >> 32) as u32 | 1 << 16), // SLP_TIMER1, MAIN_TIMER_ALARM_EN
+            (0x6000_803c, wakes << 15),                     // WAKEUP_STATE: WAKEUP_ENA
+            (0x6000_8088, 1 << 31),                         // DIG_PWC: DG_WRAP_PD_EN
+            (0x6000_8018, 1 << 31),                         // STATE0: SLEEP_EN
+        ] {
+            self.bus.write32(addr, value).unwrap();
+        }
+    }
+    fn watch(&mut self) -> bool {
+        self.bus.write32(0x6000_80a8, 0x50d8_3aa1).unwrap(); // WDTWPROTECT: unlocked
+        self.bus.write32(0x6000_8090, 1 << 31).unwrap(); // WDTCONFIG0: enabled
+        true
+    }
+    fn queue_frame(&mut self) {
+        self.bus.periph.wifi.tx_pending.push((0, 0));
+    }
+}
+
+impl SleepyChip for ::esp32c6::Machine {
+    const SLOW_TICK: u64 = esp32c6::SLOW_TICK;
+    const LATE: u64 = 512;
+    const TIMER: u32 = 1 << 4;
+    const ALL_WAKES: (u32, &'static [crate::protocol::Wake]) = {
+        use crate::protocol::Wake::*;
+        (0x7fff, &[Ext1, Gpio, Timer, Ulp])
+    };
+    fn looping() -> Self {
+        let mut m = <Self as Target>::new(4 << 20);
+        m.bus
+            .load_bytes(0x4080_0000, &0x0000_006fu32.to_le_bytes())
+            .unwrap(); // j .
+        m.cores[0].pc = 0x4080_0000;
+        m
+    }
+    fn arm(&mut self, alarm: u64, wakes: u32) {
+        let target = self.bus.periph.lpsys.slow_ticks + alarm;
+        for (addr, value) in [
+            (0x600b_0c00, target as u32),                   // LP_TIMER_TAR0_LOW
+            (0x600b_0c04, (target >> 32) as u32 | 1 << 31), // TAR0_HIGH, MAIN_TIMER_TAR_EN0
+            (0x600b_0068, 1 << 31),                         // PMU_HP_SLEEP_DIG_POWER: PD_TOP_PD_EN
+            (0x600b_1024, 1),                               // LP_AON_STORE9: the deep-sleep flag
+            (0x600b_0128, wakes),                           // PMU_SLP_WAKEUP_CNTL2
+            (0x600b_0120, 1 << 31),                         // PMU_SLP_WAKEUP_CNTL0: SLEEP_REQ
+        ] {
+            self.bus.write32(addr, value).unwrap();
+        }
+    }
+    fn watch(&mut self) -> bool {
+        false
+    }
+    fn queue_frame(&mut self) {
+        self.bus.periph.wifi_mac.tx_pending.push((0, 0));
+    }
+}
+
+/// `SleepyChip::looping`, a millisecond into its run, asleep with `alarm` and `wakes` if given.
+fn sleepy<M: SleepyChip>(sleep: Option<(u64, u32)>) -> M {
+    let ms = M::PROFILE.cpu_hz / 1000;
+    let mut m = M::looping();
+    if let Some((alarm, wakes)) = sleep {
+        m.arm(alarm, wakes);
+    }
+    assert!(matches!(Guest::run_until(&mut m, ms), Stop::Halted));
+    m
+}
+
+/// `sleep_until` stops short of the alarm, and the wake that esp32sim's own rounds bring after it
+/// comes where it comes without the skip: at most `LATE` after the alarm's slow tick.
+fn a_skipped_sleep_wakes_at_the_tick_of_its_alarm<M: SleepyChip>() {
+    let second = M::PROFILE.cpu_hz;
+    // 30 s of the slow clock, armed at cycle 0: more than one step of `sleep_until`
+    let alarm = 30 * second / M::SLOW_TICK;
+    let due = alarm * M::SLOW_TICK;
+    assert!(due > 2 * SLEEP_STEP);
+    let within = |cycle: u64| (due..=due + M::LATE + M::SLOW_TICK).contains(&cycle);
+    let mut through = sleepy::<M>(Some((alarm, M::TIMER)));
+    assert!(through.sleeps_through());
+    assert!(matches!(
+        Guest::run_until(&mut through, 31 * second),
+        Stop::SwReset
+    ));
+    assert_eq!(SocBus::reset_cause(&through.machine_ref().bus), 5);
+    let woke = Guest::cycles(&through);
+    assert!(within(woke), "{}: {woke}", M::PROFILE.name);
+
+    let mut skipped = sleepy::<M>(Some((alarm, M::TIMER)));
+    skipped.sleep_until(31 * second);
+    let short = woke - Guest::cycles(&skipped);
+    assert!(
+        short > 0 && short <= (WAKE_MARGIN_TICKS + 1) * M::SLOW_TICK + M::LATE,
+        "{}: {short}",
+        M::PROFILE.name
+    );
+    assert!(skipped.sleeps_through());
+    assert!(matches!(
+        Guest::run_until(&mut skipped, 31 * second),
+        Stop::SwReset
+    ));
+    let skipped_woke = Guest::cycles(&skipped);
+    assert!(within(skipped_woke), "{}: {skipped_woke}", M::PROFILE.name);
+}
+
+/// An awake chip is not skipped, nor one asleep with its RTC watchdog on; one asleep without its
+/// timer armed as a wake source is, to the end it is given.
+fn only_a_deep_sleep_is_skipped<M: SleepyChip>() {
+    let second = M::PROFILE.cpu_hz;
+    let ms = second / 1000;
+    let mut awake = sleepy::<M>(None);
+    assert!(!awake.sleeps_through());
+    assert_eq!(awake.deep_sleep(), None);
+    awake.sleep_until(second);
+    assert_eq!(Guest::cycles(&awake), ms);
+
+    let mut watched = sleepy::<M>(Some((150_000, M::TIMER)));
+    if watched.watch() {
+        assert!(!watched.sleeps_through());
+        assert_eq!(
+            watched.deep_sleep(),
+            Some(vec![crate::protocol::Wake::Timer])
+        );
+        watched.sleep_until(second);
+        assert_eq!(Guest::cycles(&watched), ms);
+    }
+
+    let mut forever = sleepy::<M>(Some((1, 0)));
+    assert!(forever.sleeps_through());
+    assert_eq!(forever.deep_sleep(), Some(vec![]));
+    forever.sleep_until(60 * second);
+    let now = Guest::cycles(&forever);
+    assert!((60 * second..60 * second + 16).contains(&now), "{now}");
+    assert!(forever.sleeps_through());
+}
+
+/// `deep_sleep` names what the chip armed, and still does once the wake has asked for its reset,
+/// until the run loop takes it; the reset is DEEPSLEEP_RESET, and after it the chip is awake.
+fn a_deep_sleep_says_what_it_armed_until_its_wake_s_reset<M: SleepyChip>() {
+    let (all, named) = M::ALL_WAKES;
+    let m = sleepy::<M>(Some((1 << 40, all)));
+    assert_eq!(m.deep_sleep().as_deref(), Some(named));
+    let m = sleepy::<M>(Some((1 << 40, M::TIMER)));
+    assert_eq!(m.deep_sleep(), Some(vec![crate::protocol::Wake::Timer]));
+
+    let second = M::PROFILE.cpu_hz;
+    // a few milliseconds of the slow clock
+    let mut woken = sleepy::<M>(Some((1_000, M::TIMER)));
+    assert!(matches!(
+        Guest::run_until(&mut woken, second),
+        Stop::SwReset
+    ));
+    assert!(!woken.sleeps_through());
+    assert_eq!(woken.deep_sleep(), Some(vec![crate::protocol::Wake::Timer]));
+    assert_eq!(Guest::chip_reset(&mut woken), 5);
+    assert_eq!(woken.deep_sleep(), None);
+    assert!(!woken.sleeps_through());
+}
+
+/// A sleep with something of the chip left to send, a frame in the radio's queue or (on the S3) a
+/// running RGB panel, is not stepped through: esp32sim keeps those running, and a long step would
+/// bring what they send to the peer only at its end. It is a sleep all the same.
+fn a_deep_sleep_with_something_left_to_send_is_not_stepped<M: SleepyChip>() {
+    let second = M::PROFILE.cpu_hz;
+    let ms = second / 1000;
+    let mut sending = sleepy::<M>(Some((150_000, M::TIMER)));
+    assert!(sending.sleeps_through());
+    sending.queue_frame();
+    assert!(!sending.sleeps_through());
+    assert_eq!(
+        sending.deep_sleep(),
+        Some(vec![crate::protocol::Wake::Timer])
+    );
+    sending.sleep_until(second);
+    assert_eq!(Guest::cycles(&sending), ms);
+
+    let mut showing = sleepy::<M>(Some((150_000, M::TIMER)));
+    if showing.start_display() {
+        assert!(!showing.sleeps_through());
+        showing.sleep_until(second);
+        assert_eq!(Guest::cycles(&showing), ms);
+    }
+}
+
+macro_rules! deep_sleep_tests {
+    ($module:ident, $machine:ty) => {
+        mod $module {
+            #[test]
+            fn a_skipped_sleep_wakes_at_the_tick_of_its_alarm() {
+                super::a_skipped_sleep_wakes_at_the_tick_of_its_alarm::<$machine>();
+            }
+            #[test]
+            fn only_a_deep_sleep_is_skipped() {
+                super::only_a_deep_sleep_is_skipped::<$machine>();
+            }
+            #[test]
+            fn a_deep_sleep_with_something_left_to_send_is_not_stepped() {
+                super::a_deep_sleep_with_something_left_to_send_is_not_stepped::<$machine>();
+            }
+            #[test]
+            fn a_deep_sleep_says_what_it_armed_until_its_wake_s_reset() {
+                super::a_deep_sleep_says_what_it_armed_until_its_wake_s_reset::<$machine>();
+            }
+        }
+    };
+}
+deep_sleep_tests!(deep_sleep_on_the_s3, ::esp32s3::Machine);
+deep_sleep_tests!(deep_sleep_on_the_c3, ::esp32c3::Machine);
+deep_sleep_tests!(deep_sleep_on_the_c6, ::esp32c6::Machine);

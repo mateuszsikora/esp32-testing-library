@@ -1294,6 +1294,9 @@ and does not model the application's own reset of it (`systimer_ll_reset_registe
 `esp_timer_impl_early_init`, ESP-IDF v5.x), so on these chips the counter counts from the reset that
 started the boot: `earliest ≤` the `reset`'s `t` `≤ latest`, from the boot's first boundary on. On
 the chip itself the application's reset puts the zero at its early init, as on the classic chip.
+In a deep sleep of the S3, the C3 and the C6 esp32sim parks only the cores, and SYSTIMER counts on
+until the wake's reset (mikroverk/esp32sim#487), so the zero sent holds through the sleep and the
+next `uptime` belongs to the boot of the wake.
 
 **When.** The runner sends `uptime` at the first boundary of a boot that sees the counter count, and
 again when the boot's counter starts anew or is loaded anew: on the classic chip, when a boundary
@@ -1365,17 +1368,17 @@ an event: it carries no `seq` and sets no block point.
 The boot went into deep sleep, on the socket's clock no sooner than `earliest` and no later than
 `latest`, in nanoseconds, `earliest` rounded down and `latest` up as in `uptime` (5.24). `wakes` is
 what the firmware armed to wake it, by ESP-IDF's names for the sources a deep sleep wakes from, in
-this order: `ext0`, `ext1`, `timer`, `touch`, `ulp`; it is empty for a sleep that armed none of
-them. The message belongs to the boot that went to sleep: after the run's `n`-th `reset` (5.5), boot
-`n + 1`. Its wake, if it comes, is the next `reset`, with cause 5, `DEEPSLEEP_RESET`; for a timer
-armed for `d`, that `reset`'s `t` less `latest` is about `d`: no more than `d` plus what the RTC's
-slow clock runs late, and short of `d` by ESP-IDF's fixed `DEEP_SLEEP_TIME_OVERHEAD_US` (400 µs at
-160 MHz), which it takes off the interval it counts from its read of the RTC in
-`esp_deep_sleep_start()`, by the work that function does after the read, its slow clock's
-calibration among it (small on esp32sim), and by up to the 1 ms between the two boundaries. `t` is
-where the runner saw the sleep. It is not an event: it carries no `seq`, sets no block point and
-nothing answers it. The first example is `firmware/timer_wake`'s first sleep; the second a sleep
-that began and ended within one slice, sent at the reset of its wake.
+this order: `ext0`, `ext1`, `gpio`, `timer`, `touch`, `ulp`; it is empty for a sleep that armed none
+of them. Which of them a chip can arm is below. The message belongs to the boot that went to sleep:
+after the run's `n`-th `reset` (5.5), boot `n + 1`. Its wake, if it comes, is the next `reset`, with
+cause 5, `DEEPSLEEP_RESET`; for a timer armed for `d`, that `reset`'s `t` less `latest` is about
+`d`: no more than `d` plus what the RTC's slow clock runs late, and short of `d` by ESP-IDF's fixed
+`DEEP_SLEEP_TIME_OVERHEAD_US` (400 µs at 160 MHz), which it takes off the interval it counts from
+its read of the RTC in `esp_deep_sleep_start()`, by the work that function does after the read, its
+slow clock's calibration among it (small on esp32sim), and by up to the 1 ms between the two
+boundaries. `t` is where the runner saw the sleep. It is not an event: it carries no `seq`, sets no
+block point and nothing answers it. The first example is `firmware/timer_wake`'s first sleep; the
+second a sleep that began and ended within one slice, sent at the reset of its wake.
 
 The harness keeps the sleeping boot numbers in arrival order so that it can index
 `board.sleeps` directly.
@@ -1392,7 +1395,9 @@ sends at most one `sleep` a boot, and the harness takes a second one as the runn
 protocol (`the runner sent a second sleep in boot 3`). The runner sends the timer's due time in no
 field: the wake's `reset` comes at it, within one of esp32sim's rounds (6.1). A sleep with the RTC
 watchdog on is a sleep too, though the runner does not step through it in long steps (6.1);
-`--realtime` (12.1) changes nothing here. While the supply is off the chip does not sleep.
+`--realtime` (12.1) changes nothing here. While the supply is off the chip does not sleep. On the
+S3 the wake's `reset` can come up to 32,768 bus cycles (137 µs) after the alarm's tick: its bus
+checks the alarm when it delivers the device time it defers.
 
 **What the runner reads.** On the classic ESP32 the chip is in deep sleep when `SLEEP_EN` (bit 31 of
 RTC_CNTL_STATE0) and `DG_WRAP_PD_EN` (bit 31 of RTC_CNTL_DIG_PWC) are set, which esp32sim's
@@ -1405,10 +1410,30 @@ bit 11, whose bits ESP-IDF v5.5 names in `components/esp_hw_support/port/esp32/i
 `RTC_TOUCH_TRIG_EN` (8) `touch` and `RTC_ULP_TRIG_EN` (9) `ulp`. Its other bits wake a light sleep
 only and are not sent. esp32sim wakes the chip on the timer and on EXT0 only (`timer_wake`,
 `ext0_wake`); a sleep armed for EXT1, touch or the ULP is sent with what it armed and never wakes on
-it. The other chips send no `sleep`. On the S3, C3 and C6 esp32sim models a deep sleep with an RTC
-timer wake from the pin `dbd421a` on (mikroverk/esp32sim#487), and the wake's `reset` comes as
-from any reset the guest asks for, but the runner does not read the sleep there yet; on the P4 and
-the S31 nothing wakes it.
+it.
+
+On the ESP32-S3 and the ESP32-C3, from the pin `dbd421a` (mikroverk/esp32sim#487), esp32sim's
+`RtcCntl` enters deep sleep when the guest sets `SLEEP_EN` with `DG_WRAP_PD_EN` set
+(RTC_CNTL_DIG_PWC, `0x90` on the S3, `0x88` on the C3), and says so in `RtcCntl::deep_sleep`
+(`esp-periph/src/rtc_cntl.rs`); its `peripheral_event` parks the cores. The runner takes the chip as
+asleep while `deep_sleep` is set and every core waits, and still once its wake has asked for the
+reset, cause 5, until the runner takes it. The wakes are WAKEUP_ENA, RTC_CNTL_WAKEUP_STATE's bits
+31:15. On the S3 ESP-IDF v5.5 names them as on the classic chip
+(`components/esp_hw_support/port/esp32s3/include/soc/rtc.h`): `RTC_EXT0_TRIG_EN` (bit 0) `ext0`,
+`RTC_EXT1_TRIG_EN` (1) `ext1`, `RTC_TIMER_TRIG_EN` (3) `timer`, `RTC_TOUCH_TRIG_EN` (8) `touch`, and
+`RTC_ULP_TRIG_EN` (9), `RTC_COCPU_TRIG_EN` (11) and `RTC_COCPU_TRAP_TRIG_EN` (13), which
+`esp_sleep_enable_ulp_wakeup` sets for the ULP's FSM or its RISC-V core, `ulp`. On the C3
+(`port/esp32c3/include/soc/rtc.h`): `RTC_GPIO_TRIG_EN` (2), which
+`esp_deep_sleep_enable_gpio_wakeup` sets, `gpio`, and `RTC_TIMER_TRIG_EN` (3) `timer`. On the
+ESP32-C6 esp32sim enters deep sleep at PMU_SLP_WAKEUP_CNTL0's `SLEEP_REQ` with
+PMU_HP_SLEEP_DIG_POWER's `PD_TOP_PD_EN` and bit 0 of LP_AON_STORE9 set, keeps PMU_SLP_WAKEUP_CNTL2
+in `LpSys::wake_ena` and says so in
+`LpSys::deep_sleep` (`esp32c6/src/bus.rs`, `pmu_sleep_request`); the wakes are that register's
+bits as `components/esp_hw_support/port/esp32c6/private_include/pmu_bit_defs.h` names them:
+`PMU_EXT1_WAKEUP_EN` (1) `ext1`, `PMU_GPIO_WAKEUP_EN` (2) `gpio`, `PMU_LP_TIMER_WAKEUP_EN` (4)
+`timer` and `PMU_LP_CORE_WAKEUP_EN` (11) `ulp`. The other bits of these registers wake a light sleep
+only and are not sent. On all three esp32sim wakes the chip on its RTC timer, the C6's LP_TIMER,
+only. The P4 and the S31 send no `sleep`: esp32sim models no deep sleep there.
 
 ### 5.27 `i2c_set`, `i2c_set_ack`, `i2c_write` and `i2c_read` *ext* (#378)
 
@@ -1621,11 +1646,19 @@ slice is also at most `latency` long: an event in it sets `B = t + latency`, and
 that records it cannot stop `run`, so a longer slice would carry the guest past that `B`.
 Without `--realtime`, while the chip is in a deep sleep with the RTC watchdog off, neither the
 next millisecond nor `latency` ends a slice: its digital domain is off, so no route changes and
-nothing is recorded, and the only event, the wake, stops `run` at its cycle with the `reset`. The
+nothing is recorded, and the only event, the wake, stops `run` at its cycle with the `reset`. On the
+S3, C3 and C6 esp32sim parks the cores alone and lets the other peripherals run through the sleep.
+Of what the runner sends, only two things come from them without the CPU: the radio's frames, which
+the station sends from its transmit queue, and on the S3 the RGB panel's frames (5.28); `gpio_out`
+comes from the CPU's writes to GPIO_OUT and GPIO_ENABLE, and `uart_tx` from its writes to the TX
+FIFO. So the runner steps through such a sleep only while the radio's transmit queue and the relay
+hold no frame and, on the S3, the RGB panel is not running; otherwise the sleep's slices end as an
+awake chip's do, and what they send comes at its time. The
 runner moves the bus through such a sleep in long steps of its own, which tick the RTC, to two RTC
 slow ticks before the timer's alarm, and esp32sim's idle rounds run the rest and wake the chip at
 the alarm's tick; what the peer sees is the run it would see without the steps, but for a wake up
-to one idle round, 512 CPU cycles, from where it would come. Under `--realtime`, and with the RTC
+to one idle round, 512 CPU cycles, from where it would come (on the S3, up to its 32,768 bus cycles
+of deferred device time). Under `--realtime`, and with the RTC
 watchdog on, a sleep's slices end as an awake chip's do
 ([decision](decisions/runner.md#a-deep-sleep-runs-in-long-steps-of-the-rtc-to-just-short-of-its-alarm)). With a
 `latency` of `0` a slice is one bus cycle until the next event, which is slow: `hello_world`

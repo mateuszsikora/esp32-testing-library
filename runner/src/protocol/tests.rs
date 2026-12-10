@@ -646,9 +646,16 @@ fn sleep_names_the_wakes_in_esp_idf_s_words() {
             5,
             1,
             5,
-            &[Wake::Ext0, Wake::Ext1, Wake::Timer, Wake::Touch, Wake::Ulp]
+            &[
+                Wake::Ext0,
+                Wake::Ext1,
+                Wake::Gpio,
+                Wake::Timer,
+                Wake::Touch,
+                Wake::Ulp
+            ]
         ),
-        r#"{"type":"sleep","t":5,"earliest":1,"latest":5,"wakes":["ext0","ext1","timer","touch","ulp"]}"#
+        r#"{"type":"sleep","t":5,"earliest":1,"latest":5,"wakes":["ext0","ext1","gpio","timer","touch","ulp"]}"#
     );
     assert_eq!(
         sleep(5, 1, 5, &[]),

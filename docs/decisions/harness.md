@@ -4433,6 +4433,12 @@ since no sleep of the boot before it is ever recorded (`UNREPORTED_WAKES` in
 chips, because a test that runs on several chips would have to allow on three what it expects
 everywhere.
 
+Amended with G1: the runner reports the S3's, C3's and C6's sleeps as the classic chip's ([runner
+decision](runner.md#deep-sleep-on-the-s3-c3-and-c6-is-stepped-through-and-reported-as-on-the-classic-chip)),
+so `board.sleeps` and `board.next_sleep()` work there, and `UNREPORTED_WAKES` is gone:
+`board.watch_resets()` takes a `DEEPSLEEP_RESET` as a wake only after a recorded sleep on every
+chip.
+
 ## Boot reasons keep the classic ESP32's names on every chip
 
 Status: decided (#236)

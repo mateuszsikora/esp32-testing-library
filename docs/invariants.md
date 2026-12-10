@@ -479,6 +479,10 @@ that references to its number keep their meaning.
   `runner/src/session/tests.rs::realtime_paces_a_deep_sleep_like_any_other_stretch`,
   `runner/src/session/tests.rs::on_the_emulator_a_skipped_sleep_wakes_at_the_tick_of_its_alarm`,
   `runner/src/session/tests.rs::on_the_emulator_only_a_deep_sleep_is_skipped`,
+  `runner/src/chip/tests.rs::deep_sleep_on_the_s3::a_skipped_sleep_wakes_at_the_tick_of_its_alarm`
+  (and `deep_sleep_on_the_c3`, `deep_sleep_on_the_c6`),
+  `runner/src/chip/tests.rs::deep_sleep_on_the_s3::only_a_deep_sleep_is_skipped` (and on the C3
+  and C6),
   `examples/periodic_wake/tests/test_periodic_wake.py::test_a_day_of_wakes_spends_less_wall_time_asleep_than_booting`
 - **215.** A received byte that finds a UART's 128-byte RX FIFO full is lost: the runner counts and
     warns it as `rxfifo_ovf`, the UART raises `UART_RXFIFO_OVF_INT_RAW`, and the byte never reaches
@@ -2033,8 +2037,10 @@ that references to its number keep their meaning.
      `tests/test_pytest_plugin.py::test_the_board_s_power_and_reset_after_the_run_ended_raise_run_ended_and_log_nothing`
 - **206.** A deep sleep with a timer wake ends in a boot of its own, after `DEEPSLEEP_RESET`, with the
      timer as its wake cause, RTC slow memory kept, and the sleep's length between it and the boot
-     before: a chip that never wakes fails the test instead of halting at the end of the run.
-     `tests/test_timer_wake.py::test_a_timer_wake_boots_the_chip_again_after_its_sleep`
+     before, on the classic ESP32, the S3, the C3 and the C6: a chip that never wakes fails the
+     test instead of halting at the end of the run.
+     `tests/test_timer_wake.py::TestOnESP32::test_a_timer_wake_boots_the_chip_again_after_its_sleep`
+     (and on the S3, C3 and C6)
 - **207.** `board.wait_for_wake` returns the chip's next boot at most 1 ms after it, takes no turn of
      the link in a sleep without events, carries its latency in its own waits only, and fails on a
      boot that is no wake from deep sleep and on a chip that does not boot within its time: a run
@@ -2044,8 +2050,10 @@ that references to its number keep their meaning.
      `tests/test_clock.py::test_the_latency_of_a_wait_for_an_event_lasts_for_that_wait_only`,
      `tests/test_clock.py::test_a_wait_for_an_event_that_never_comes_raises_never_happened_at_its_end`,
      `tests/test_clock.py::test_a_wait_for_an_event_the_run_ends_before_raises_run_ended`,
-     `tests/test_timer_wake.py::test_wait_for_wake_runs_the_board_through_its_sleep_to_the_wake`,
-     `tests/test_timer_wake.py::test_wait_for_wake_raises_never_happened_for_a_board_that_does_not_sleep`,
+     `tests/test_timer_wake.py::TestOnESP32::test_wait_for_wake_runs_the_board_through_its_sleep_to_the_wake`
+     (and on the S3, C3 and C6),
+     `tests/test_timer_wake.py::TestOnESP32::test_wait_for_wake_raises_never_happened_for_a_board_that_does_not_sleep`
+     (and on the S3, C3 and C6),
      `tests/test_timer_wake.py::test_wait_for_wake_fails_on_a_boot_that_is_no_wake`,
      `tests/test_deep_sleep.py::test_the_deep_sleep_example_wakes_on_its_timer_and_says_how_long_it_slept`
 - **250.** `board.next_boot()` is satisfied by the first boot after the call, through any reset, and
@@ -2066,7 +2074,8 @@ that references to its number keep their meaning.
      that may lie before power-on), it sends `null` for both, once, and `uptime_zero` is `None`.
      A counter that stops sends nothing and keeps the zero sent, which a zero read after it is
      compared with: a boot that went to deep sleep keeps the `uptime_zero` it had before the
-     sleep, and the wake's boot gets its own. Never as an event.
+     sleep, and the wake's boot gets its own; on the S3, C3 and C6, whose SYSTIMER esp32sim keeps
+     counting through a deep sleep, the zero holds through it too. Never as an event.
      `tests/test_power.py::test_each_boot_s_uptime_zero_puts_the_firmware_s_uptime_on_the_board_s_clock`,
      `tests/test_chips.py::TestOnESP32S3::test_hello_world_boots_and_restarts_through_the_rom` (and the C3's and C6's),
      `runner/src/session/tests.rs::a_counter_seen_counting_is_placed_between_the_boundary_before_and_the_one_that_saw_it`,
@@ -2074,7 +2083,8 @@ that references to its number keep their meaning.
      `runner/src/session/tests.rs::a_load_that_counts_from_before_power_on_has_no_zero_on_the_classic_chip`,
      `runner/src/session/tests.rs::a_counter_that_stops_keeps_the_zero_sent`,
      `runner/src/session/tests.rs::a_lact_stopped_by_a_deep_sleep_leaves_the_boot_its_zero_until_the_wake`,
-     `tests/test_timer_wake.py::test_a_boot_that_sleeps_keeps_its_uptime_zero_through_the_wake`,
+     `tests/test_timer_wake.py::TestOnESP32::test_a_boot_that_sleeps_keeps_its_uptime_zero_through_the_wake`
+     (and on the S3, C3 and C6),
      `runner/src/chip/tests.rs::the_classic_lact_reads_as_counting_from_its_load_once_enabled_and_a_reset_stops_it`,
      `runner/src/chip/tests.rs::the_s3_systimer_reads_zero_at_its_reset_and_where_it_is_loaded`,
      `tests/test_boardlink.py::test_each_boot_s_uptime_zero_is_the_runner_s_last_word_on_the_boot_it_came_in`
@@ -2088,21 +2098,46 @@ that references to its number keep their meaning.
      `tests/test_condition.py::test_next_boot_with_uptime_zero_and_a_cause_passes_over_a_boot_of_another_cause`,
      `tests/test_condition.py::test_board_uptime_zero_reads_the_boot_s_zero_now`,
      `tests/test_power.py::test_the_boot_next_boot_returns_dates_the_firmware_s_stamps`
-- **293.** Each deep sleep of the classic ESP32 is in `board.sleeps` once, under the boot that went
-     into it, with what the firmware armed to wake it by ESP-IDF's names: the runner sends one
-     `sleep` a boot, never as an event, at the first slice boundary that finds the chip asleep, or
-     at the reset of its wake when the sleep began in that slice, before the `reset`, with the
-     boundary before it as `earliest`; `latest − earliest` is at most 1 ms and the few bus cycles a
-     slice can end past its millisecond. A sleep the RTC watchdog counts through is a sleep too, and
-     an awake chip sends none. On `firmware/timer_wake` the next boot's `at − latest` is the 2 s it
-     armed, within 2 ms short and 1 ms long, and a second `sleep` in one boot is a link error.
-     `tests/test_timer_wake.py::test_each_sleep_is_recorded_with_the_timer_it_armed_and_the_wake_comes_at_its_interval`,
+- **293.** Each deep sleep of the classic ESP32, the S3, the C3 and the C6 is in `board.sleeps`
+     once, under the boot that went into it, with what the firmware armed to wake it by ESP-IDF's
+     names: the runner sends one `sleep` a boot, never as an event, at the first slice boundary that
+     finds the chip asleep, or at the reset of its wake when the sleep began in that slice, before
+     the `reset`, with the boundary before it as `earliest`; `latest − earliest` is at most 1 ms and
+     the few bus cycles a slice can end past its millisecond. A sleep the RTC watchdog counts
+     through is a sleep too, and an awake chip sends none. On `firmware/timer_wake` the next boot's
+     `at − latest` is the 2 s it armed, within 2 ms short and 1 ms long, and a second `sleep` in one
+     boot is a link error.
+     `tests/test_timer_wake.py::TestOnESP32::test_each_sleep_is_recorded_with_the_timer_it_armed_and_the_wake_comes_at_its_interval`
+     (and on the S3, C3 and C6),
      `runner/src/session/tests.rs::each_deep_sleep_is_sent_once_between_the_boundary_before_and_the_one_that_saw_it`,
      `runner/src/session/tests.rs::a_deep_sleep_the_rtc_watchdog_counts_through_is_a_sleep_too`,
      `runner/src/session/tests.rs::on_the_emulator_a_deep_sleep_says_what_it_armed_until_its_wake_s_reset`,
      `tests/test_boardlink.py::test_each_sleep_is_kept_under_the_boot_that_went_into_it`,
      `tests/test_boardlink.py::test_a_runner_that_breaks_the_protocol_is_stopped_at_its_next_turn`,
      `tests/test_condition.py::test_next_sleep_is_the_first_sleep_after_it_and_reads_only_the_new_ones`
+- **337.** On the ESP32-S3, C3 and C6 the runner takes the chip as in deep sleep from esp32sim's
+     public state alone (`RtcCntl::deep_sleep` on the S3 and C3, `LpSys::deep_sleep` on the C6,
+     with every core parked), steps through it as on the classic chip unless a reset is pending or
+     the S3's or C3's RTC watchdog is on, or the radio still has a frame to send, or the S3's RGB
+     panel runs, and wakes it at most 32,768 bus cycles after its alarm's slow tick on the S3, whose
+     bus defers its device time, and within one 512-cycle round on the C3 and C6, with or without
+     the steps, through `DEEPSLEEP_RESET`. The wakes it reports are those
+     a deep sleep of the chip wakes from, in the protocol's order and once each: on the S3 `ext0`,
+     `ext1`, `timer`, `touch` and `ulp` (its FSM's and its RISC-V core's bits alike), on the C3
+     `gpio` and `timer`, on the C6 `ext1`, `gpio`, `timer` and `ulp`; the bits of light-sleep
+     sources are never sent. The firmware reads `DEEPSLEEP_RESET` and the timer as its wake cause.
+     `runner/src/chip/tests.rs::deep_sleep_on_the_s3::a_skipped_sleep_wakes_at_the_tick_of_its_alarm`,
+     `runner/src/chip/tests.rs::deep_sleep_on_the_s3::only_a_deep_sleep_is_skipped`,
+     `runner/src/chip/tests.rs::deep_sleep_on_the_s3::a_deep_sleep_with_something_left_to_send_is_not_stepped`,
+     `runner/src/chip/tests.rs::deep_sleep_on_the_s3::a_deep_sleep_says_what_it_armed_until_its_wake_s_reset`
+     (and the same four in `deep_sleep_on_the_c3` and `deep_sleep_on_the_c6`),
+     `runner/src/protocol/tests.rs::sleep_names_the_wakes_in_esp_idf_s_words`,
+     `tests/test_link_protocol.py::test_every_message_goes_through_the_codec_unchanged`,
+     `tests/test_link_protocol.py::test_what_is_not_a_message_of_version_1_is_refused`,
+     `tests/test_timer_wake.py::TestOnESP32S3::test_a_timer_wake_boots_the_chip_again_after_its_sleep`
+     (and on the C3 and C6),
+     `tests/test_chips.py::TestOnESP32S3::test_each_boot_is_named_as_the_firmware_s_esp_reset_reason`
+     (and on the C3 and C6)
 - **333.** While the test watches resets, a reset the firmware caused that `allow` does not name
      ends the test's wait with `UnexpectedReset` at the first turn after it, before the wait asks
      its condition again: a condition the reboot made true does not hide it. The error names the
@@ -2123,16 +2158,17 @@ that references to its number keep their meaning.
      `tests/test_reset_reasons.py::test_watching_fails_the_wait_at_the_firmware_s_restart`
 - **335.** A reset the test caused, `board.reset()` of every kind or the power-on after its
      `board.power_on()`, and a wake from a deep sleep the runner reported for the boot before it,
-     are never unexpected; a `DEEPSLEEP_RESET` without such a sleep is, except on the S3, the C3
-     and the C6, whose runner reports no sleep, where every `DEEPSLEEP_RESET` is a wake. Without `watch_resets()`
-     and without `esp32tl_watch_resets`, no wait raises `UnexpectedReset`.
+     are never unexpected; a `DEEPSLEEP_RESET` without such a sleep is, on every chip. Without
+     `watch_resets()` and without `esp32tl_watch_resets`, no wait raises `UnexpectedReset`.
      `tests/test_watch_resets.py::test_a_reset_the_test_asks_for_is_expected`,
      `tests/test_watch_resets.py::test_a_power_cycle_is_expected`,
      `tests/test_watch_resets.py::test_a_wake_after_a_recorded_deep_sleep_is_expected`,
      `tests/test_watch_resets.py::test_a_wake_without_a_recorded_sleep_is_unexpected`,
-     `tests/test_watch_resets.py::test_a_wake_where_the_runner_reports_no_sleep_is_expected_by_its_cause`,
+     `tests/test_watch_resets.py::test_a_wake_is_told_by_the_recorded_sleep_on_the_s3_c3_and_c6_too`,
      `tests/test_watch_resets.py::test_without_watching_nothing_changes`,
-     `tests/test_reset_reasons.py::test_watching_with_every_reset_allowed_reaches_the_end_through_the_wake`
+     `tests/test_reset_reasons.py::test_watching_with_every_reset_allowed_reaches_the_end_through_the_wake`,
+     `tests/test_chips.py::TestOnESP32S3::test_watching_with_every_reset_allowed_reaches_the_end_through_the_wake`
+     (and on the C3 and C6)
 
 ## Reading the flash
 
@@ -2706,14 +2742,14 @@ clones, and rejection of serial distributed execution before accessing hardware.
 
 ## The reset reason ESP-IDF reports
 
-- **267.** Each boot's `Boot.idf_reason` is what the firmware's `esp_reset_reason()` reports for
-  it, though the ROM reports `esp_restart()` and a panic alike: on the classic ESP32 for a
-  power-on, `esp_restart()`, a panic, a task watchdog's panic and a wake from deep sleep, and on
-  the S3, C3, C6, P4 and S31 for the first four. The runner sends with every `reset` the
+- **267.** Each boot's `Boot.idf_reason` is what the firmware's `esp_reset_reason()` reports for it,
+  though the ROM reports `esp_restart()` and a panic alike: on the classic ESP32 for a power-on,
+  `esp_restart()`, a panic, a task watchdog's panic and a wake from deep sleep, and so on the S3, C3
+  and C6, and on the P4 and S31 for the first four. The runner sends with every `reset` the
   reset-reason hint register as the guest left it, and 0 after a power-on; on every chip a chip
-  reset keeps the register, through esp32sim or the runner putting it back, and a power-on clears
-  it. A software reset (cause 3 or 12) takes the hint only for `ESP_RST_PANIC`, `ESP_RST_INT_WDT`,
-  `ESP_RST_TASK_WDT` and `ESP_RST_BROWNOUT`, and every other cause ignores it.
+  reset keeps the register, through esp32sim or, on the S31, the runner putting it back, and a
+  power-on clears it. A software reset (cause 3 or 12) takes the hint only for `ESP_RST_PANIC`,
+  `ESP_RST_INT_WDT`, `ESP_RST_TASK_WDT` and `ESP_RST_BROWNOUT`, and every other cause ignores it.
   `tests/test_reset_reasons.py::test_each_boot_is_named_as_the_firmware_s_esp_reset_reason`,
   `tests/test_chips.py::TestOnESP32S3::test_each_boot_is_named_as_the_firmware_s_esp_reset_reason`,
   `tests/test_chips.py::TestOnESP32C3::test_each_boot_is_named_as_the_firmware_s_esp_reset_reason`,
@@ -2729,7 +2765,8 @@ clones, and rejection of serial distributed execution before accessing hardware.
   `runner/src/chip/tests.rs::the_c3_keeps_its_reset_hint`,
   `runner/src/chip/tests.rs::the_c6_keeps_its_reset_hint`,
   `runner/src/chip/tests.rs::the_p4_keeps_its_reset_hint`,
-  `runner/src/chip/tests.rs::the_s31_keeps_its_reset_hint`
+  `runner/src/chip/tests.rs::the_s31_keeps_its_reset_hint`,
+  `runner/src/chip/tests.rs::esp32sim_keeps_the_c3_reset_hint_and_forgets_the_s31_one`
 
 ## Warm resets from the test
 

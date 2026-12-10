@@ -285,17 +285,21 @@ def test_a_wake_without_a_recorded_sleep_is_unexpected(watched: Watched) -> None
 
 
 @pytest.mark.parametrize("name", ["esp32-s3-devkitc", "esp32-c3-devkitm", "esp32-c6-devkitc"])
-def test_a_wake_where_the_runner_reports_no_sleep_is_expected_by_its_cause(
+def test_a_wake_is_told_by_the_recorded_sleep_on_the_s3_c3_and_c6_too(
     watched: Watched, name: str
 ) -> None:
-    # esp32sim wakes the S3, C3 and C6 on their timer, and the runner sends no `sleep` there
-    board = watched(resets=[(2 * S, DEEPSLEEP_RESET, 0), (3 * S, *RESTART)])
+    # the runner reports the S3's, C3's and C6's sleeps as the classic chip's (#229, G1): a wake
+    # after one is expected, and one without it is not
+    board = watched(resets=[(2 * S, DEEPSLEEP_RESET, 0)], sleeping=[1])
     board.profile = profile(name)
     board.watch_resets()
     boot = board.wait_for_wake(within=seconds(5))
-    assert boot.number == 2 and board.sleeps == []
+    assert boot.number == 2 and len(board.sleeps) == 1
+    unreported = watched(resets=[(2 * S, DEEPSLEEP_RESET, 0)])
+    unreported.profile = profile(name)
+    unreported.watch_resets()
     with pytest.raises(UnexpectedReset):
-        board.wait(seconds(5))
+        unreported.wait(seconds(5))
 
 
 def test_wait_for_wake_raises_unexpected_reset_for_a_panic(watched: Watched) -> None:
