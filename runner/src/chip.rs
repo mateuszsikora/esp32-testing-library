@@ -415,13 +415,21 @@ pub(crate) fn tick_bus<B: esp_soc::SocBus + emu_core::Bus>(bus: &mut B, bus_cycl
     );
 }
 
-/// Whether the guest's radio has nothing left to send, for a deep sleep the run loop steps
-/// through on the S3, C3 and C6, whose radio esp32sim keeps running through the sleep: no frame
-/// in the MAC's transmit queue (`tx_pending`, which the bus's next tick sends) and none the relay
-/// holds for the run loop (`StationLink::eth_tx_pending`). A frame sent within a long step would
-/// reach the peer only at the step's end, stamped there.
+/// Whether the guest's radio has nothing left to send or to change, for a deep sleep the run loop
+/// steps through on the S3, C3 and C6, whose radio esp32sim keeps running through the sleep: no
+/// frame in the MAC's transmit queue (`tx_pending`, which the bus's next tick sends), none the
+/// relay holds for the run loop (`StationLink::eth_tx_pending`), and no virtual station of
+/// `--wifi-sta` past `StaLink::Listening`. A frame sent within a long step would reach the peer
+/// only at the step's end, stamped there; a station that has joined the guest's access point acts
+/// on its own time, leaving it 3,072,000 µs after the last beacon (`BEACON_LOSS_US`) and sending
+/// keep-alives and DHCP, so its link change would be seen only at the step's end too. A listening
+/// station's `VirtualSta::step` changes nothing until a beacon comes.
 pub(crate) fn radio_quiet(tx_pending: &[(u8, u32)], link: &esp_soc::wifi::StationLink) -> bool {
-    tx_pending.is_empty() && link.eth_tx_pending() == 0
+    tx_pending.is_empty()
+        && link.eth_tx_pending() == 0
+        && link
+            .station()
+            .is_none_or(|s| s.state == esp_soc::wifi::sta::StaLink::Listening)
 }
 
 /// Deep sleep on the RTC_CNTL that esp32sim's ESP32-S3 and ESP32-C3 share (`esp_periph::RtcCntl`,

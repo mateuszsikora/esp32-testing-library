@@ -2118,8 +2118,8 @@ that references to its number keep their meaning.
 - **337.** On the ESP32-S3, C3 and C6 the runner takes the chip as in deep sleep from esp32sim's
      public state alone (`RtcCntl::deep_sleep` on the S3 and C3, `LpSys::deep_sleep` on the C6,
      with every core parked), steps through it as on the classic chip unless a reset is pending or
-     the S3's or C3's RTC watchdog is on, or the radio still has a frame to send, or the S3's RGB
-     panel runs, and wakes it at most 32,768 bus cycles after its alarm's slow tick on the S3, whose
+     the S3's or C3's RTC watchdog is on, or the radio still has a frame to send, or a virtual
+     station of `--wifi-sta` is past listening, or the S3's RGB panel runs, and wakes it at most 32,768 bus cycles after its alarm's slow tick on the S3, whose
      bus defers its device time, and within one 512-cycle round on the C3 and C6, with or without
      the steps, through `DEEPSLEEP_RESET`. The wakes it reports are those
      a deep sleep of the chip wakes from, in the protocol's order and once each: on the S3 `ext0`,

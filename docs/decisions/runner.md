@@ -1323,11 +1323,16 @@ Because the peripherals run on, a long step could carry what they send past its 
 runner sends, only the radio's frames and the S3's RGB panel frames come from them without the CPU
 (`gpio_out` follows the CPU's GPIO register writes in esp32sim, `uart_tx` its TX FIFO writes), so
 the runner does not step through a sleep while the radio's transmit queue or the relay holds a
-frame (`chip::radio_quiet`), as after a firmware that sends and sleeps at once, or while the S3's
-RGB panel runs (`LcdCam::lcd_running`). Such a sleep runs in esp32sim's rounds, as one with the RTC
-watchdog on does.
+frame (`chip::radio_quiet`), as after a firmware that sends and sleeps at once, while a virtual
+station of `--wifi-sta` has joined or is joining the guest's access point, since it acts on its own
+time and leaves it 3,072,000 µs after the last beacon, or while the S3's RGB panel runs
+(`LcdCam::lcd_running`). Such a sleep runs in esp32sim's rounds, as one with the RTC watchdog on
+does.
 
-**Rejected:** a `Profile` flag for deep sleep, because nothing on the command line asks for it and
+**Rejected:** bounding the steps by the virtual station's next deadline instead of keeping a
+joined station's sleep in rounds, because esp32sim keeps its beacon, DHCP and keep-alive times
+private (`VirtualSta::idle_at` says only whether a step would change nothing) and the rounds last at
+most until it leaves, about 3 s of the board's time; a `Profile` flag for deep sleep, because nothing on the command line asks for it and
 the `Guest`'s defaults already say a chip does not sleep; ending every long step at the bus's next
 device deadline, because the S3's tick budget keeps it under 32,768 bus cycles, which is no faster
 than esp32sim's own rounds; stopping the S3's, C3's and C6's

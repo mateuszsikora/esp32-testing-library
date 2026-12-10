@@ -885,6 +885,18 @@ trait SleepyChip: Target {
     /// Its descriptor address, 0, is never read: the test does not run the bus after it, and a bus
     /// that did would read the frame's DMA descriptor from there.
     fn queue_frame(&mut self);
+    /// Attaches a virtual station (`--wifi-sta`), put in `state` when given.
+    fn attach_station(&mut self, state: Option<esp_soc::wifi::sta::StaLink>) {
+        let mut sta = esp_soc::wifi::sta::VirtualSta::new(
+            esp_soc::wifi::sta::StaConfig::parse("ssid=lab").expect("a station"),
+            false,
+        );
+        if let Some(state) = state {
+            sta.state = state;
+        }
+        self.station_link().attach_station(sta).expect("attached");
+    }
+    fn station_link(&mut self) -> &mut esp_soc::wifi::StationLink;
     /// Starts what else of the chip would send through the sleep; `false` on a chip without it.
     fn start_display(&mut self) -> bool {
         false
@@ -925,6 +937,9 @@ impl SleepyChip for ::esp32s3::Machine {
     }
     fn queue_frame(&mut self) {
         self.bus.periph.wifi.tx_pending.push((0, 0));
+    }
+    fn station_link(&mut self) -> &mut esp_soc::wifi::StationLink {
+        &mut self.bus.periph.wifi.link
     }
     fn start_display(&mut self) -> bool {
         // LCD_CAM_LCD_USER.LCD_START and LCD_CAM_LCD_CTRL.LCD_RGB_MODE_EN (`LcdCam::lcd_running`)
@@ -970,6 +985,9 @@ impl SleepyChip for ::esp32c3::Machine {
     fn queue_frame(&mut self) {
         self.bus.periph.wifi.tx_pending.push((0, 0));
     }
+    fn station_link(&mut self) -> &mut esp_soc::wifi::StationLink {
+        &mut self.bus.periph.wifi.link
+    }
 }
 
 impl SleepyChip for ::esp32c6::Machine {
@@ -1006,6 +1024,9 @@ impl SleepyChip for ::esp32c6::Machine {
     }
     fn queue_frame(&mut self) {
         self.bus.periph.wifi_mac.tx_pending.push((0, 0));
+    }
+    fn station_link(&mut self) -> &mut esp_soc::wifi::StationLink {
+        &mut self.bus.periph.wifi_mac.link
     }
 }
 
@@ -1133,6 +1154,17 @@ fn a_deep_sleep_with_something_left_to_send_is_not_stepped<M: SleepyChip>() {
         showing.sleep_until(second);
         assert_eq!(Guest::cycles(&showing), ms);
     }
+
+    // a virtual station that has joined acts on its own time: it leaves at beacon loss
+    let mut joined = sleepy::<M>(Some((150_000, M::TIMER)));
+    joined.attach_station(Some(esp_soc::wifi::sta::StaLink::Joined));
+    assert!(!joined.sleeps_through());
+    joined.sleep_until(second);
+    assert_eq!(Guest::cycles(&joined), ms);
+    // one still listening for a beacon changes nothing until one comes
+    let mut listening = sleepy::<M>(Some((150_000, M::TIMER)));
+    listening.attach_station(None);
+    assert!(listening.sleeps_through());
 }
 
 macro_rules! deep_sleep_tests {

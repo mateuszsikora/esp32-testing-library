@@ -621,10 +621,15 @@ both set, against `RtcCntl::slow_ticks`, as esp32sim's `timer_wake` checks it. T
 `PD_TOP_PD_EN` and bit 0 of LP_AON_STORE9, and `wake_ena`, PMU_SLP_WAKEUP_CNTL2 as entry kept it;
 its alarm is LP_TIMER_TAR0_LOW/HIGH with MAIN_TIMER_TAR_EN0 and `PMU_LP_TIMER_WAKEUP_EN`, against
 `LpSys::slow_ticks`. The C6's LP watchdog is register RAM in esp32sim, so no watchdog keeps its
-sleep from long steps. On all three, `quiet` is `chip::radio_quiet`, the radio's `tx_pending` empty
-and `StationLink::eth_tx_pending` 0, and on the S3 also `LcdCam::lcd_running` false: what esp32sim
-keeps running through the sleep and would otherwise send within a long step, reaching the peer only
-at its end. A sleep that is not quiet runs in esp32sim's rounds with an awake chip's slices.
+sleep from long steps. On all three, `quiet` is `chip::radio_quiet`, the radio's `tx_pending` empty,
+`StationLink::eth_tx_pending` 0 and the virtual station of `--wifi-sta`, if there is one, at
+`StaLink::Listening`, and on the S3 also `LcdCam::lcd_running` false: what esp32sim keeps running
+through the sleep and would otherwise send within a long step, reaching the peer only at its end. A
+station that has joined the guest's access point acts on its own time through the sleep: it sends
+keep-alives and DHCP, and leaves 3,072,000 µs after the last beacon (`BEACON_LOSS_US` in
+`esp-soc/src/wifi/sta.rs`), which a long step would report as `wifi_link` only at its end; once it
+listens again, its `VirtualSta::step` changes nothing until a beacon comes. A sleep that is not
+quiet runs in esp32sim's rounds with an awake chip's slices.
 
 esp32sim parks only the cores in deep sleep on these three chips: their digital peripherals,
 SYSTIMER among them, run on through the sleep, as upstream's pull request says
@@ -1486,8 +1491,8 @@ against the real binary. The rest:
   the C3 and C6), `only_a_deep_sleep_is_skipped` (an awake chip and, on the S3 and C3, one with the
   RTC watchdog on are not moved; one without the timer armed goes to the end it is given, still
   asleep), `a_deep_sleep_with_something_left_to_send_is_not_stepped` (a frame in the radio's
-  transmit queue, and on the S3 a running RGB panel, keep the sleep from long steps; it is still a
-  sleep) and `a_deep_sleep_says_what_it_armed_until_its_wake_s_reset` (every bit of the wake
+  transmit queue, a joined virtual station, and on the S3 a running RGB panel, keep the sleep from
+  long steps; it is still a sleep; a virtual station still listening does not) and `a_deep_sleep_says_what_it_armed_until_its_wake_s_reset` (every bit of the wake
   register set gives the chip's deep-sleep wakes alone, the timer alone gives `timer`, and the
   wake is `Some` until `chip_reset`, cause 5, and `None` after).
 - The uptime counter: in `runner/src/chip/tests.rs`,
