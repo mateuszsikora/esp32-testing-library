@@ -43,26 +43,26 @@ the containers, and once inside each, which builds. With `IDF_LOCAL=1` it runs o
    `CHIP_IMAGES`: `IMAGE@CHIP` for each of `hello_world`, `console_repl`, `gpio_echo`,
    `nmea_reader`, `nvs_reader` and `http_request` on each of `esp32s3`, `esp32c3` and `esp32c6`,
    then `hello_world_psram@esp32s3`, then `softap` on each of `esp32s3`, `esp32c3` and `esp32c6`
-   (`project_of`: `$PWD/firmware/softap`), then `gatt_server`, `gatt_client` and `gatt_security_server`
-   on `esp32s3`, then the same three on `esp32c3` (`project_of`:
-   `$IDF_PATH/examples/bluetooth/bluedroid/ble/<image>`), then
-   `hello_world_8mb` on each of `esp32s3`, `esp32c3` and `esp32c6`, then
-   `console_repl_usb@esp32s3`, `@esp32c3` and `@esp32c6` (`project_of`:
-   `$PWD/firmware/console_repl_usb`, whose own `sdkconfig.defaults` ESP-IDF reads as the project's),
-   then `hello_world`, `console_repl`, `console_repl_usb`, `gpio_echo`, `nvs_reader` and
-   `hello_world_psram` on each of `esp32p4` and `esp32s31`, then `hello_world_rev1@esp32p4`
+   (`project_of`: `$PWD/firmware/softap`), then `gatt_server`, `gatt_client` and
+   `gatt_security_server` on `esp32s3`, then the same three on `esp32c3` (`project_of`:
+   `$IDF_PATH/examples/bluetooth/bluedroid/ble/<image>`), then `hello_world_8mb` on each of
+   `esp32s3`, `esp32c3` and `esp32c6`, then `console_repl_usb@esp32s3`, `@esp32c3` and `@esp32c6`
+   (`project_of`: `$PWD/firmware/console_repl_usb`, whose own `sdkconfig.defaults` ESP-IDF reads as
+   the project's), then `hello_world`, `console_repl`, `console_repl_usb`, `gpio_echo`, `nvs_reader`
+   and `hello_world_psram` on each of `esp32p4` and `esp32s31`, then `hello_world_rev1@esp32p4`
    (`project_of`: ESP-IDF's `hello_world`), then `reset_reasons` on each of `esp32s3`, `esp32c3`,
    `esp32c6`, `esp32p4` and `esp32s31` (`project_of`: `$PWD/firmware/reset_reasons`), then
-   `i2c_devices` on each of `esp32s3`, `esp32c3` and `esp32c6` (`project_of`:
-   `$PWD/firmware/i2c_devices`), then `sdspi` on each of `esp32s3`, `esp32c3` and `esp32c6`
-   (`project_of`: ESP-IDF's `storage/sd_card/sdspi`), then `rgb_panel@esp32s3`, `rgb_panel_psram@esp32s3` and
-   `rgb_panel_bounce@esp32s3` (`project_of`: `$PWD/firmware/rgb_panel`, the second with
-   `firmware/rgb_panel_psram/sdkconfig.defaults`, the third with
-   `firmware/rgb_panel_bounce/sdkconfig.defaults`), then `persistence@esp32s31` (`project_of`:
-   `$PWD/firmware/persistence`); `gpio_echo@esp32` is unknown there.
+   `timer_wake` on each of `esp32s3`, `esp32c3` and `esp32c6` (`project_of`:
+   `$PWD/firmware/timer_wake`), then `i2c_devices` on each of `esp32s3`, `esp32c3` and `esp32c6`
+   (`project_of`: `$PWD/firmware/i2c_devices`), then `sdspi` on each of `esp32s3`, `esp32c3` and
+   `esp32c6` (`project_of`: ESP-IDF's `storage/sd_card/sdspi`), then `rgb_panel@esp32s3`,
+   `rgb_panel_psram@esp32s3` and `rgb_panel_bounce@esp32s3` (`project_of`:
+   `$PWD/firmware/rgb_panel`, the second with `firmware/rgb_panel_psram/sdkconfig.defaults`, the
+   third with `firmware/rgb_panel_bounce/sdkconfig.defaults`), then `persistence@esp32s31`
+   (`project_of`: `$PWD/firmware/persistence`); `gpio_echo@esp32` is unknown there.
    `--chip CHIP,...` right after `--chips` keeps the entries whose chip it names, in their order
-   (`--chip esp32h2: no images for these chips` when none is left). The family's output tree
-   is `firmware/` for `--chips` as without a family, `examples/` for `--examples`.
+   (`--chip esp32h2: no images for these chips` when none is left). The family's output tree is
+   `firmware/` for `--chips` as without a family, `examples/` for `--examples`.
 2. **Mode**, decided before anything is written:
    - `ESP32TL_CONTAINER` set: the container side. `/.dockerenv`, which Docker creates in every
      container, must exist; without it the variable was left set on the host, and a build that
@@ -517,7 +517,14 @@ What it proves on esp32sim, measured on the runs of `tests/test_timer_wake.py`: 
 `afcfba6` on, each sleep ends in a `reset` with cause 5 (`DEEPSLEEP_RESET`), the boots 2.045 and
 2.046 s apart on the board's clock, and the image reports `rom=5 wake=4` with the count going on.
 On the previous pin, `8c65215`, the chip never wakes, and the test fails with `NeverHappened` on
-the second boot.
+the second boot. The same image built for the S3, the C3 and the C6 wakes the same way from the
+pin `dbd421a` on (mikroverk/esp32sim#487), where on `f788546` the chip slept for ever; the same
+probe of upstream's, on farm boards (an S3 over UART, a C3 and a C6 over USB-Serial/JTAG), printed
+the same three boots, reset reasons and wake causes as esp32sim (mikroverk/esp32sim#487,
+`docs/evidence/deep-sleep-s3-c3-c6`). With ESP-IDF v5.3.6 at the pin `dbd421a`, the boots are
+2.022 s apart on the S3, 2.017 s on the C3 and 2.021 s on the C6 on the board's clock, and each wake
+comes 1.999 to 2.001 s after its sleep's `latest`, which `board.sleeps` puts 17 to 23 ms after the
+boot's start; all within the bounds `tests/test_timer_wake.py` holds the classic chip to.
 
 ## `reset_reasons`
 
@@ -548,7 +555,7 @@ the same boots `tests/test_reset_reasons.py` checks: the resets come at 0.045, 0
 `CONFIG_I2C_DEVICES_SCL_PIN` per target, 21 and 22 on `esp32`, 8 and 9 on `esp32s3`, 1 and 3 on
 `esp32c3`, 2 and 3 on `esp32c6`, the `[i2c.main]` of each devkit profile. `IMAGES` holds it after
 `reset_reasons`, which leaves `bt_spp_ota_v2` four places after `bt_spp_ota`, and `CHIP_IMAGES` its
-three after the `reset_reasons` entries.
+three after the `reset_reasons` entries and the three `timer_wake` ones.
 
 `app_main` makes one master bus with `i2c_new_master_bus` (`i2c_port` -1, the first free one, the
 default clock source, a glitch filter of 7, `flags.enable_internal_pullup`) and adds four devices
@@ -1395,7 +1402,8 @@ access point, `listening on 10.64.0.2 port 80` within 30 s of the board's time, 
 with `Connection: close` answered `200 OK` with `application/json` and `"requests": 1`, the
 connection closed by the device within 5 s, and `GET /status -> 200` on the console.
 
-`tests/test_timer_wake.py` runs the real `timer_wake` in the real runner: the three boots it
+`tests/test_timer_wake.py` runs the real `timer_wake` in the real runner, on the classic ESP32,
+the S3, the C3 and the C6: the three boots it
 prints, with their ROM reset reason and wake cause, `board.boots` with causes 1, 5 and 5, and
 between two boots at least the 2 s sleep and at most 0.1 s more; then the same sleeps through
 `board.wait_for_wake` ([esp32sim backend](esp32sim-backend-technical.md#tests)).

@@ -99,6 +99,41 @@ const SYSTIMER_TICK: u64 = super::clock_divider(
     emu_core::ClockDomain::Systimer,
 );
 
+/// RTC_CNTL_WDTCONFIG0, the RTC watchdog's, enabled with bit 31: at 0x98 of RTC_CNTL on the S3
+/// (ESP-IDF v5.5 `components/soc/esp32s3/register/soc/rtc_cntl_reg.h`; esp32sim's `RtcCntl::new`).
+const RTC_WDTCONFIG0: u32 = 0x98;
+
+/// Bus cycles in one RTC slow tick, `ClockDomain::RtcSlow` of esp32sim's clock tree: 1600, for
+/// 150 kHz.
+pub(crate) const SLOW_TICK: u64 = super::clock_divider(
+    &esp32s3::periph::Peripherals::CLOCKS,
+    emu_core::ClockDomain::RtcSlow,
+);
+
+/// WAKEUP_ENA's bits for the sources an S3's deep sleep wakes from, as ESP-IDF v5.5 names them in
+/// `components/esp_hw_support/port/esp32s3/include/soc/rtc.h:675-689`: RTC_EXT0_TRIG_EN,
+/// RTC_EXT1_TRIG_EN, RTC_TIMER_TRIG_EN, RTC_TOUCH_TRIG_EN, and for the ULP RTC_ULP_TRIG_EN (its
+/// FSM) or RTC_COCPU_TRIG_EN and RTC_COCPU_TRAP_TRIG_EN (its RISC-V core), which
+/// `esp_sleep_enable_ulp_wakeup` sets. Its others, GPIO, SDIO, Wi-Fi, the UARTs, Bluetooth and
+/// USB, wake a light sleep only.
+const WAKES: [(u32, crate::protocol::Wake); 7] = {
+    use crate::protocol::Wake;
+    [
+        (1 << 0, Wake::Ext0),
+        (1 << 1, Wake::Ext1),
+        (1 << 3, Wake::Timer),
+        (1 << 8, Wake::Touch),
+        (1 << 9, Wake::Ulp),
+        (1 << 11, Wake::Ulp),
+        (1 << 13, Wake::Ulp),
+    ]
+};
+
+/// Whether both cores are parked, as esp32sim's `peripheral_event` leaves them in deep sleep.
+fn cores_parked(m: &esp32s3::Machine) -> bool {
+    m.cores.iter().all(|c| c.waiting && c.intenable == 0)
+}
+
 impl Guest for esp32s3::Machine {
     super::follow_app!(restore);
     fn cycles(&self) -> u64 {
@@ -265,5 +300,30 @@ impl Guest for esp32s3::Machine {
         esp_soc::SocBus::write_flash(&mut self.bus, offset, data)?;
         super::under_trampoline(&mut self.bus.ble.original_flash, offset, data);
         Ok(())
+    }
+    // `run_until` and each step of `sleep_until` flush the devices' time, so the RTC's state read
+    // here is current.
+    fn sleeps_through(&self) -> bool {
+        // esp32sim keeps the S3's peripherals running in deep sleep: a frame of the radio, or an
+        // RGB panel's refresh, would reach the peer only at the end of a long step
+        let p = &self.bus.periph;
+        let quiet =
+            super::radio_quiet(&p.wifi.tx_pending, &p.wifi.link) && !p.lcd_cam.lcd_running();
+        super::rtc_cntl::sleeps_through(&p.rtc, cores_parked(self), RTC_WDTCONFIG0, quiet)
+    }
+    fn deep_sleep(&self) -> Option<Vec<crate::protocol::Wake>> {
+        super::rtc_cntl::deep_sleep(&self.bus.periph.rtc, cores_parked(self), &WAKES)
+    }
+    fn sleep_until(&mut self, cycle: u64) {
+        super::sleep_until(
+            self,
+            cycle,
+            SLOW_TICK,
+            |m| super::rtc_cntl::alarm_ticks_left(&m.bus.periph.rtc),
+            |m, step| {
+                super::tick_bus(&mut m.bus, step);
+                m.bus.flush_ticks();
+            },
+        );
     }
 }

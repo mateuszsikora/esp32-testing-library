@@ -177,14 +177,6 @@ pub(crate) mod lact {
     }
 }
 
-/// How many RTC slow ticks before the alarm `sleep_until` stops: esp32sim's clock tree carries a
-/// phase between bus cycles and slow ticks that the runner cannot read, so the last ticks go
-/// through esp32sim's own idle rounds, which wake the chip at the tick its alarm is due.
-pub(crate) const WAKE_MARGIN_TICKS: u64 = 2;
-/// The longest step of `sleep_until`, in bus cycles, about 9 s: `Bus::tick` takes a `u32` of CPU
-/// cycles, and the CPU's clock is at most the bus's.
-pub(crate) const SLEEP_STEP: u64 = 1 << 31;
-
 /// Whether the classic chip is in deep sleep: what esp32sim's `enter_deep_sleep` asks of the RTC
 /// registers, SLEEP_EN set with the digital domain powered down, and what its `peripheral_event`
 /// does to the cores then (`esp32/src/soc.rs`).
@@ -340,39 +332,25 @@ impl Guest for esp32::Machine {
         if !in_deep_sleep(self) && !woken {
             return None;
         }
-        let armed = rtc.ram.read(rtc::WAKEUP_ENA);
-        Some(
-            rtc::WAKES
-                .iter()
-                .filter(|&&(bit, _)| armed & bit != 0)
-                .map(|&(_, wake)| wake)
-                .collect(),
-        )
+        Some(super::armed(rtc.ram.read(rtc::WAKEUP_ENA), &rtc::WAKES))
     }
     fn sleep_until(&mut self, cycle: u64) {
-        use emu_core::Bus;
-        while self.sleeps_through() {
-            let rtc = &self.bus.periph.rtc.0;
-            let mut stop = cycle;
-            if rtc.ram.read(rtc::WAKEUP_ENA) & rtc::TIMER_TRIG_EN != 0 {
+        super::sleep_until(
+            self,
+            cycle,
+            rtc::SLOW_TICK,
+            |m| {
+                let rtc = &m.bus.periph.rtc.0;
+                if rtc.ram.read(rtc::WAKEUP_ENA) & rtc::TIMER_TRIG_EN == 0 {
+                    return None;
+                }
                 let target = u64::from(rtc.ram.read(rtc::SLP_TIMER1) & 0xffff) << 32
                     | u64::from(rtc.ram.read(rtc::SLP_TIMER0));
                 // a target of 0 was never written, and wakes nothing (`sleep_ticks_left`)
-                if target != 0 {
-                    let left = target.saturating_sub(rtc.slow_ticks);
-                    if left <= WAKE_MARGIN_TICKS {
-                        return;
-                    }
-                    stop = stop.min(self.bus.cycles + (left - WAKE_MARGIN_TICKS) * rtc::SLOW_TICK);
-                }
-            }
-            if self.bus.cycles >= stop {
-                return;
-            }
-            let step = (stop - self.bus.cycles).min(SLEEP_STEP);
-            let cpu = SocBus::cpu_cycles_for_bus(&self.bus, step);
-            Bus::tick(&mut self.bus, cpu as u32);
-        }
+                (target != 0).then(|| target.saturating_sub(rtc.slow_ticks))
+            },
+            |m, step| super::tick_bus(&mut m.bus, step),
+        );
     }
     fn bt_controller_inits(&self) -> u64 {
         // the stub of `--no-bt` is the only one the runner puts in

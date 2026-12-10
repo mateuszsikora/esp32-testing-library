@@ -234,34 +234,42 @@ chip resets as after its own panic, watchdog or brownout, keeping SRAM, the RTC 
 RTC registers, with the peer's cause for the ROM and its reset-reason hint for ESP-IDF
 ([protocol 5.18](../protocol.md#518-chip_reset-ext-105)).
 
-A classic ESP32 in deep sleep runs nothing either, and its RTC goes on: the runner moves the RTC through the
-sleep in long steps, up to just before the alarm of a timer wake, and the chip wakes at the alarm's
-tick through a `reset` with cause 5. A 15-minute sleep takes a few microseconds of wall time on an
-M2 Pro, so a day of 15-minute wakes takes about 7 s, nearly all of it in the boots. Under
-`--realtime` the sleep follows wall time like the rest of the run
-([protocol 6.1](../protocol.md#61-how-the-runner-meets-the-block-point)). A sleep with the RTC
-watchdog on is not stepped through: it runs in esp32sim's idle rounds, at what they cost a sleep
-without the steps (about 3.7 s of wall time for 15 minutes on an M2 Pro, measured with the
-watchdog off), and the watchdog counts through it, so a stage that resets before the timer's
-alarm ends the sleep in that reset
+A chip in deep sleep runs nothing either, and its RTC goes on: on the classic ESP32, the S3, the C3
+and the C6 the runner moves the RTC through the sleep in long steps, up to just before the alarm of
+a timer wake, and the chip wakes at the alarm's tick through a `reset` with cause 5 (on the S3 up to
+137 µs after it, when esp32sim's bus next checks its deferred device time). On the S3, C3 and C6
+esp32sim parks only the cores: their other peripherals, the SYSTIMER behind `esp_timer` among them,
+run on through the sleep, so while the radio still has a frame to send, or the S3's RGB panel runs,
+the runner does not step through the sleep, and what they send comes at its time. A 15-minute sleep
+takes a few microseconds of wall time on an M2 Pro, so a day of 15-minute wakes takes about 7 s,
+nearly all of it in the boots. Under `--realtime` the sleep follows wall time like the rest of the
+run ([protocol 6.1](../protocol.md#61-how-the-runner-meets-the-block-point)). A sleep with the RTC
+watchdog on (the C6's is not modelled) is not stepped through: it runs in esp32sim's idle rounds, at
+what they cost a sleep without the steps (about 3.7 s of wall time for 15 minutes on an M2 Pro,
+measured with the watchdog off), and the watchdog counts through it, so a stage that resets before
+the timer's alarm ends the sleep in that reset
 ([decision](../decisions/runner.md#a-deep-sleep-runs-in-long-steps-of-the-rtc-to-just-short-of-its-alarm)).
-The S3, C3 and C6 sleep in esp32sim's idle rounds too, whatever their watchdog does, and wake at
-the RTC timer's alarm through a `reset` with cause 5 (section [Chips](#chips)). A 15-minute sleep
-there takes about 6 s of wall time on the S3, 88 s on the C6 and 150 s on the C3 on an M2 Pro
-([waking from deep sleep](pytest-plugin-user.md#waking-from-deep-sleep)).
+On the S3, C3 and C6 a sleep the runner does not step through (the RTC watchdog on, a frame left to
+send, the S3's RGB panel running) costs what esp32sim's idle rounds cost: a 15-minute sleep took
+about 6 s of wall time on the S3, 88 s on the C6 and 150 s on the C3 on an M2 Pro, measured before
+the runner stepped through these chips' sleeps ([waking from deep
+sleep](pytest-plugin-user.md#waking-from-deep-sleep)).
 
 The peer also learns when each sleep began and what the firmware armed to wake it, without asking:
-on the classic ESP32 the first slice boundary that finds the chip in deep sleep sends `sleep`, with
-that boundary and the one before it, a millisecond apart at most and a few nanoseconds more, as the
-earliest and the latest time the sleep can have begun, and the wake sources the firmware armed by
-ESP-IDF's names, `ext0`, `ext1`, `timer`, `touch` and `ulp`. A sleep that its wake ends within the
+on the classic ESP32, the S3, the C3 and the C6 the first slice boundary that finds the chip in deep
+sleep sends `sleep`, with that boundary and the one before it, a millisecond apart at most and a few
+nanoseconds more, as the earliest and the latest time the sleep can have begun, and the wake
+sources the firmware armed that a deep sleep of the chip wakes from, by ESP-IDF's names: `ext0`,
+`ext1`, `timer`, `touch` and `ulp` on the classic ESP32 and the S3, `gpio` and `timer` on the C3,
+`ext1`, `gpio`, `timer` and `ulp` on the C6. A sleep that its wake ends within the
 same slice is sent at the wake's `reset`, just before it. A sleep with the RTC watchdog on is sent
 as well, and so is one under `--realtime`. The wake's `reset` gives the rest: for a timer wake, its
 time less the sleep's latest is the interval the firmware armed, to within about a millisecond and a
 half: ESP-IDF counts it from `esp_deep_sleep_start()` less a fixed 400 µs at 160 MHz, the sleep
 begins up to 1 ms before `latest`, and the RTC's slow clock runs a little late on esp32sim. esp32sim
-wakes the chip on the timer and on EXT0 only, so a sleep armed for EXT1, touch or the ULP alone
-never wakes; the `sleep` still says what was armed. On the other chips the runner sends no `sleep`.
+wakes the classic chip on the timer and on EXT0 only, and the S3, C3 and C6 on the timer only, so a
+sleep armed for any other source alone never wakes; the `sleep` still says what was armed. On the
+P4 and the S31 the runner sends no `sleep`.
 [The protocol](../protocol.md#526-sleep-ext-308) says what the runner reads.
 
 The peer also learns where each boot's `esp_timer` counts zero on the run's clock, without asking:
@@ -822,7 +830,7 @@ tracks each gap.
 | `--chip` | esp32sim's machine | Bus clock | GPIOs | UARTs | ROM ELF | Not modelled |
 |---|---|---|---|---|---|---|
 | `esp32` | `esp32` (two LX6 cores) | 240 MHz | 0 to 39 but 24 and 28 to 31; 34 to 39 input only | 3 | `esp32_rev300_rom.elf` | |
-| `esp32s3` | `esp32s3` (two LX7 cores) | 240 MHz | 0 to 21 and 26 to 48 | 3 | `esp32s3_rev0_rom.elf` | a deep sleep's wakes but its RTC timer's, and the `sleep` message |
+| `esp32s3` | `esp32s3` (two LX7 cores) | 240 MHz | 0 to 21 and 26 to 48 | 3 | `esp32s3_rev0_rom.elf` | the digital peripherals' power-down in deep sleep, and wakes other than the timer |
 | `esp32c3` | `esp32c3` (one RISC-V core) | 160 MHz | 0 to 21 | 2 | `esp32c3_rev3_rom.elf` | as the S3, and PSRAM |
 | `esp32c6` | `esp32c6` (one RISC-V core) | 160 MHz | 0 to 30 | 2 | `esp32c6_rev0_rom.elf` | as the C3; `--bt` needs an image built with ESP-IDF v5.5.x, which esp32sim checks |
 | `esp32p4` | `esp32p4`, rev < 3 or rev ≥ 3 as the images are built (two RISC-V cores) | 360 MHz | 0 to 54 | 2 | `esp32p4_rev300_rom.elf` for rev ≥ 3, `esp32p4_rev0_rom.elf` for rev < 3 | deep sleep; the pins of every UART, so no UART route, and UART0's console without its pins; `--sd-spi`; the pins of its I2C controller, so `--i2c-device`; `--wifi`, `--wifi-sta` and `--bt`: the chip has no radio |
@@ -838,14 +846,19 @@ tracks each gap.
   controllers each find the device when the guest routes them to its pins, and on the C3 and the
   C6, with one controller. esp32sim's P4 and S31 set no pins on their I2C controllers, so a device
   on pins never answers there, and the runner refuses the flag.
-- **Deep sleep.** On the S3, C3 and C6, `esp_deep_sleep_start()` with a timer wake sleeps until
-  the RTC timer's alarm and boots again with cause 5, `DEEPSLEEP_RESET`, from the esp32sim pin
-  `dbd421a` on (mikroverk/esp32sim#487); the run loop runs the sleep in esp32sim's own rounds, not
-  in long steps as on the classic chip, and the runner sends no `sleep` (protocol 5.26). On the P4
-  and the S31, `esp_deep_sleep_start()` puts the guest to sleep and nothing wakes it: the run goes
-  on to its end without another boot, and the runner sends no `sleep`: there
-  `firmware/reset_reasons` with a 100 ms timer wake had no other boot in the 3 s after its sleep,
-  measured in a run without a peer at the esp32sim pin `357b0e5`.
+- **Deep sleep.** On the S3, C3 and C6, from the pin `dbd421a` (mikroverk/esp32sim#487), a deep
+  sleep with a timer wake wakes on its RTC timer, through `DEEPSLEEP_RESET` and the timer as the
+  wake cause the firmware reads, and the runner steps through it and sends `sleep` as on the
+  classic chip. esp32sim parks only the cores: the digital peripherals (SYSTIMER, the timer
+  groups, LEDC, the UARTs, the radio, the GPIO outputs a board sees) run on through the sleep,
+  where on silicon the digital domain is off; and a light sleep, or a wake on GPIO, EXT1, touch or
+  the ULP, is not modelled. On the P4 and the S31, `esp_deep_sleep_start()` puts the guest to sleep
+  and nothing wakes it: the run goes on to its end without another boot, and the runner sends no
+  `sleep` (protocol 5.26); `firmware/reset_reasons` with a 100 ms timer wake had no other boot in
+  the 3 s after its sleep, measured in a run without a peer at the esp32sim pin `357b0e5`.
+- **The console's input.** esp32sim starts IO_MUX at each pad's reset value on the classic ESP32,
+  the S3, the C3 and the C6, at power-on and after every reset, so U0RXD (GPIO 3, 44, 20 and 17)
+  takes the console's input from the start; what the firmware writes there afterwards stays.
 - **UART0 without pins on the P4 and the S31.** esp32sim tells the board nothing these chips'
   UARTs send or receive, so no UART has a route the peer can watch: `uart_cfg` never comes, and a
   `uart_rx` finds no UART. With `--console-port uart0`, the default, the console is what the guest

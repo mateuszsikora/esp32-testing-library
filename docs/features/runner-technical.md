@@ -136,21 +136,24 @@ or `esp32s31_rev0_rom.elf`.
 
 ## Chips
 
-`chip::Profile` is what the protocol and the run loop need to know of a chip: `name` (`--chip`
-and `chip` in `hello`), `title` (in messages), `cpu_hz`, `gpios` and `input_only` (masks),
-`uarts`, `uart_pins` (whether esp32sim tells the board UART bytes and routes), and what esp32sim
-models on it that a flag asks for (`sd_spi`, `wifi_station`, `wifi`, `bt`, `usb_serial_jtag`,
-`psram_mb`), with `no_wifi`, why a chip without `wifi` refuses `--wifi` and `--wifi-sta`. Deep sleep is no flag: a chip whose `Guest` does not step through it
-(`sleeps_through`, `false` by default) has it as esp32sim does, which on the S3, C3 and C6 wakes
-on the RTC timer alone and on the P4 and S31 never wakes. `chip::ALL` lists the six. One process runs one chip, so `main` selects its profile
-once (`chip::select`, a `OnceLock`) before anything reads it, and `chip::selected()` is the
-classic chip's until then, as in the unit tests: `protocol::ns`, `protocol::cycles` and
+`chip::Profile` is what the protocol and the run loop need to know of a chip: `name` (`--chip` and
+`chip` in `hello`), `title` (in messages), `cpu_hz`, `gpios` and `input_only` (masks), `uarts`,
+`uart_pins` (whether esp32sim tells the board UART bytes and routes), and what esp32sim models on it
+that a flag asks for (`sd_spi`, `wifi_station`, `wifi`, `bt`, `usb_serial_jtag`, `psram_mb`), with
+`no_wifi`, why a chip without `wifi` refuses `--wifi` and `--wifi-sta`. Deep sleep is no flag: a
+chip whose `Guest` does not step through it (`sleeps_through`, `false` by default) has it as
+esp32sim does, which on the P4 and the S31 never wakes; the classic ESP32, the S3, the C3 and the C6
+step through it and report it ([below](#deep-sleep-on-each-chip)). `chip::ALL` lists the six. One
+process runs one chip, so `main` selects its profile once (`chip::select`, a `OnceLock`) before
+anything reads it, and `chip::selected()` is the classic chip's until then, as in the unit tests:
+`protocol::ns`, `protocol::cycles` and
 `protocol::hello` read the selected chip's clock and name, and the session checks the peer's
 `hello` and `watch` against it.
 
-`chip::Target` is the setup of a chip's machine, implemented for each esp32sim `Machine` type:
-`new` (the MAC esp32sim's CLI gives the chip, the flash size), `set_psram_size`, `install_board`,
-`attach_wifi`, `forward_bt`, `wifi_report` and `after_reset`; `machine()` reaches the
+`chip::Target` is the setup of a chip's machine, implemented for each esp32sim `Machine` type: `new`
+(the MAC esp32sim's CLI gives the chip, the flash size), `set_psram_size`, `install_board`,
+`attach_wifi`, `forward_bt`, `wifi_report` and `after_reset` (which only the S31 implements);
+`machine()` reaches the
 `esp_soc::Machine` the chips share (`load_rom`, `write_flash`, `boot_rom`, `run`, `reboot`,
 `console`, `max_cycles`). `Guest`, for the run loop, is implemented for each machine type too.
 `chip::ap_on_air`, `chip::ap_leave` and `chip::flash_without_trampoline` hold what the four chips
@@ -166,8 +169,10 @@ dump in `runner/src/session/tests.rs` cover the code the others run.
 | What `power_on_reset` zeroes | DRAM, IRAM, cache RAM, RTC fast and slow | `DRAM_LOW..DRAM_HIGH`, `IRAM_LOW..IRAM_HIGH`, RTC fast and slow (`esp32s3::bus`) | DRAM, IRAM, RTC memory (`esp32c3::bus`) | `SRAM_LOW..SRAM_HIGH`, `LP_SRAM_LOW..LP_SRAM_HIGH` (`esp32c6::bus`) |
 | Its RTC registers after `power_on_reset` | a new `ClassicRtc` | a new `RtcCntl`, keeping the board's analog inputs; then `Peripherals::route_usb_phy`, which gives the internal USB PHY back to USB-Serial/JTAG, as the new RTC_CNTL_USB_CONF says, where esp32sim's `reboot` had routed it by the old one | a new `RtcCntl`, keeping the board's analog inputs | a new `LpSys` |
 | The reset-reason hint (`RESET_HINT`, [below](#the-reset-reason-hint)) | `0x3ff4_80b8`, kept by `reboot` | `0x6000_80c8`, kept | `0x6000_80c0`, kept | `0x600b_1018`, kept |
-| Deep sleep stepped through | yes | no: esp32sim's rounds run it to the RTC timer's wake | the same | the same |
-| `deep_sleep()` | `WAKEUP_ENA`'s deep-sleep bits (`chip::esp32::rtc::WAKES`) while `in_deep_sleep`, or while the wake's reset is pending | `None`, the trait's default | the same | the same |
+| Deep sleep: what says the chip is in it | RTC_CNTL's `SLEEP_EN` and `DG_WRAP_PD_EN`, both cores parked (`chip::esp32::in_deep_sleep`) | `RtcCntl::deep_sleep`, both cores parked (`chip::rtc_cntl`) | `RtcCntl::deep_sleep`, the core parked | `LpSys::deep_sleep`, the core parked |
+| Deep sleep: what keeps it from long steps | RTC_CNTL_WDTCONFIG0 (`0x8c`) | RTC_CNTL_WDTCONFIG0 (`0x98`), a frame in the radio's queue or the relay, a running RGB panel | RTC_CNTL_WDTCONFIG0 (`0x90`), a frame in the radio's queue or the relay | a frame in the radio's queue or the relay; esp32sim's LP watchdog counts nothing |
+| Deep sleep: the alarm `sleep_until` stops short of | SLP_TIMER0/1 with `RTC_TIMER_TRIG_EN` in WAKEUP_ENA, a target of 0 never written | SLP_TIMER0/1 with MAIN_TIMER_ALARM_EN and `RTC_TIMER_TRIG_EN` | the same | LP_TIMER_TAR0_LOW/HIGH with MAIN_TIMER_TAR_EN0 and `PMU_LP_TIMER_WAKEUP_EN` in `LpSys::wake_ena` |
+| `deep_sleep()`: the wakes | WAKEUP_ENA, `chip::esp32::rtc::WAKES`: `ext0`, `ext1`, `timer`, `touch`, `ulp` | WAKEUP_ENA, `chip::esp32s3::WAKES`: `ext0`, `ext1`, `timer`, `touch`, `ulp` (ULP FSM or RISC-V) | WAKEUP_ENA, `chip::esp32c3::WAKES`: `gpio`, `timer` | PMU_SLP_WAKEUP_CNTL2 as entry kept it (`LpSys::wake_ena`), `chip::esp32c6::WAKES`: `ext1`, `gpio`, `timer`, `ulp` (LP core) |
 | `flash()` without the trampoline | yes | yes | yes | no: the runner does not read esp32sim's `flash_patch`, which gives the C6's `ble.original_flash` from the pin `f788546` on |
 | `uptime()` | TIMG0's LACTCONFIG and LACTLOAD through `Device::read` on `periph.timg[0]` (`chip::esp32::lact`): `Counting`, LACTLOAD's 64 bits and a tick of LACT_DIVIDER times `lact::apb_tick`, 3 or 6 bus cycles | `chip::systimer_uptime` on `periph.systimer`, 15 bus cycles a tick | the same, 10 a tick | the same, 10 a tick |
 
@@ -588,8 +593,50 @@ sets `sent` and puts `Item::Sleep { cycle: now, since, wakes }` on `pending`, wh
 `process_pending` sends as `protocol::sleep`, with no `seq`, `earliest` through `protocol::ns` and
 `latest` through `protocol::ns_up` ([protocol 5.26](../protocol.md#526-sleep-ext-308)). At a
 `Stop::SwReset` the item comes before the `Item::Reset`, at the same cycle. `protocol::Wake` is a
-wake source by ESP-IDF's name, `Ext0`, `Ext1`, `Timer`, `Touch` or `Ulp`, whose `name()` is what the
-message says.
+wake source by ESP-IDF's name, `Ext0`, `Ext1`, `Gpio`, `Timer`, `Touch` or `Ulp`, whose `name()` is
+what the message says; `chip::armed` gives the wakes of a chip's table whose bits a register has,
+sorted in that order and once each.
+
+#### Deep sleep on each chip
+
+Each chip that esp32sim puts into deep sleep implements `Guest::sleeps_through`, `deep_sleep` and
+`sleep_until`; the P4 and the S31 keep the trait's defaults, a chip that never sleeps. The loop of
+`sleep_until` is `chip::sleep_until`, shared: while `sleeps_through`, it moves the bus's clock on
+towards the slice's end in steps of at most `chip::SLEEP_STEP` bus cycles (2³¹) and stops
+`chip::WAKE_MARGIN_TICKS` (2) RTC slow ticks short of the alarm that the chip's closure finds
+armed; each chip's step is `chip::tick_bus`, `Bus::tick` with the CPU cycles of the step, and on
+the S3 also `flush_ticks`, since its bus defers its devices' time and the next step reads the RTC.
+The table in [Chips](#chips) says what each chip reads.
+
+The S3 and the C3 share esp32sim's `RtcCntl` (`esp-periph/src/rtc_cntl.rs`, from
+mikroverk/esp32sim#487): `SLEEP_EN` written with `DG_WRAP_PD_EN` set enters deep sleep, and
+`RtcCntl::deep_sleep` says so until the reset of its wake makes the peripherals anew;
+`chip::rtc_cntl` reads it, with every core waiting (and on the S3 with `intenable` 0), as
+`asleep`. `sleeps_through` adds no reset pending, the chip's RTC watchdog off and `quiet`;
+`deep_sleep` is `Some` while `asleep`, or while `sw_reset` is set with `reset_cause` 5, and its
+wakes are WAKEUP_ENA, RTC_CNTL_WAKEUP_STATE's bits 31:15, through the chip's `WAKES`. The alarm is
+SLP_TIMER0/1 with MAIN_TIMER_ALARM_EN (SLP_TIMER1 bit 16) and RTC_TIMER_TRIG_EN (WAKEUP_ENA bit 3)
+both set, against `RtcCntl::slow_ticks`, as esp32sim's `timer_wake` checks it. The C6 reads
+`LpSys` (`esp32c6/src/periph.rs`): `deep_sleep`, set by `pmu_sleep_request` at SLEEP_REQ with
+`PD_TOP_PD_EN` and bit 0 of LP_AON_STORE9, and `wake_ena`, PMU_SLP_WAKEUP_CNTL2 as entry kept it;
+its alarm is LP_TIMER_TAR0_LOW/HIGH with MAIN_TIMER_TAR_EN0 and `PMU_LP_TIMER_WAKEUP_EN`, against
+`LpSys::slow_ticks`. The C6's LP watchdog is register RAM in esp32sim, so no watchdog keeps its
+sleep from long steps. On all three, `quiet` is `chip::radio_quiet`, the radio's `tx_pending` empty,
+`StationLink::eth_tx_pending` 0 and the virtual station of `--wifi-sta`, if there is one, at
+`StaLink::Listening`, and on the S3 also `LcdCam::lcd_running` false: what esp32sim keeps running
+through the sleep and would otherwise send within a long step, reaching the peer only at its end. A
+station that has joined the guest's access point acts on its own time through the sleep: it sends
+keep-alives and DHCP, and leaves 3,072,000 µs after the last beacon (`BEACON_LOSS_US` in
+`esp-soc/src/wifi/sta.rs`), which a long step would report as `wifi_link` only at its end; once it
+listens again, its `VirtualSta::step` changes nothing until a beacon comes. A sleep that is not
+quiet runs in esp32sim's rounds with an awake chip's slices.
+
+esp32sim parks only the cores in deep sleep on these three chips: their digital peripherals,
+SYSTIMER among them, run on through the sleep, as upstream's pull request says
+(mikroverk/esp32sim#487, "Not covered"), and `uptime` reads SYSTIMER counting through it. The S3's
+wake can come up to `QUIET_TICK_DEFER` (32,768 bus cycles, 137 µs) after its alarm's tick, since
+its bus checks the alarm when it delivers its deferred device time; the C3's and the C6's within
+one of esp32sim's idle rounds.
 
 For `esp32::Machine`, `in_deep_sleep` is what `sleeps_through` reads of the chip, `SLEEP_EN` and
 `DG_WRAP_PD_EN` set, every core waiting with `intenable` 0, without its two other clauses, no reset
@@ -1249,15 +1296,18 @@ the `fstat` of `--parent-fd`'s descriptor before the runner takes it: std's `met
 JSON crate.
 
 **The esp32sim pin.** esp32sim is not on crates.io, so `runner/Cargo.toml` takes the chip crates
-`esp32`, `esp32s3`, `esp32c3`, `esp32c6`, `esp32p4` and `esp32s31`, `esp-soc` (and `emu-core`, for the `Bus` trait whose `tick` runs a deep sleep in long steps and for
+`esp32`, `esp32s3`, `esp32c3`, `esp32c6`, `esp32p4` and `esp32s31`, `esp-soc` (and `emu-core`, for
+the `Bus` trait whose `tick` runs a deep sleep in long steps and for
 `Stop::CostModelLifecycle` in a test) from
 `https://github.com/mikroverk/esp32sim`, with `esp-periph` for the SD card's image store, each at
 `rev = "dbd421aef19322325c9a2def1774826ffce27e1b"`: the merge of mikroverk/esp32sim#482, past
 mikroverk/esp32sim#472, which starts IO_MUX at its reset values on the classic ESP32, the S3, the
 C3 and the C6, so that the console has its RX route after every reset without the runner
 ([UART0 RX reset state](#uart0-rx-reset-state)), and mikroverk/esp32sim#487, which wakes the S3,
-C3 and C6 from deep sleep on their RTC timer and keeps the C3's RTC_CNTL, the reset-reason hint
-with it, through a reset ([the reset-reason hint](#the-reset-reason-hint)). It retains
+C3 and C6 from deep sleep on their RTC timer, which the runner steps through and reports as on
+the classic chip ([deep sleep on each chip](#deep-sleep-on-each-chip)), and keeps the C3's
+RTC_CNTL, the reset-reason hint with it, through a reset
+([the reset-reason hint](#the-reset-reason-hint)). It retains
 mikroverk/esp32sim#471, whose S31 `read_flash` reads the flash the guest wrote since its last
 reset ([the session](#the-session)), and mikroverk/esp32sim#462, which
 puts GP-SPI MISO received by DMA into GDMA on the ESP32-S3, C3 and C6, so that ESP-IDF's SD SPI
@@ -1431,7 +1481,20 @@ against the real binary. The rest:
   into the RX FIFO at once; `the_*_keeps_its_reset_hint` that the reset-reason hint the guest wrote
   is what `reset_hint` reads before and after `chip_reset`, and 0 after `power_on_reset`, and
   `esp32sim_keeps_the_c3_reset_hint_but_not_the_s31_one` that `reboot` alone keeps it on the C3
-  and zeroes it on the S31.
+  and zeroes it on the S31. Deep sleep on the S3, the C3 and the C6, in the modules
+  `deep_sleep_on_the_s3`, `deep_sleep_on_the_c3` and `deep_sleep_on_the_c6`, on a core running
+  `j .` with the registers written as ESP-IDF's entry writes them (the `SleepyChip` trait):
+  `a_skipped_sleep_wakes_at_the_tick_of_its_alarm` (a 30 s alarm, more than two steps of
+  `sleep_until`, which stops short of the wake by at most three slow ticks and the chip's lateness,
+  and both wakes, with and without the skip, come with `DEEPSLEEP_RESET` within the chip's
+  lateness and a slow tick of the alarm's tick: 32,768 bus cycles on the S3, a 512-cycle round on
+  the C3 and C6), `only_a_deep_sleep_is_skipped` (an awake chip and, on the S3 and C3, one with the
+  RTC watchdog on are not moved; one without the timer armed goes to the end it is given, still
+  asleep), `a_deep_sleep_with_something_left_to_send_is_not_stepped` (a frame in the radio's
+  transmit queue, a joined virtual station, and on the S3 a running RGB panel, keep the sleep from
+  long steps; it is still a sleep; a virtual station still listening does not) and `a_deep_sleep_says_what_it_armed_until_its_wake_s_reset` (every bit of the wake
+  register set gives the chip's deep-sleep wakes alone, the timer alone gives `timer`, and the
+  wake is `Some` until `chip_reset`, cause 5, and `None` after).
 - The uptime counter: in `runner/src/chip/tests.rs`,
   `the_classic_lact_reads_as_counting_from_its_load_once_enabled_and_a_reset_stops_it` and
   `the_s3_systimer_reads_zero_at_its_reset_and_where_it_is_loaded`, with the C3's and the C6's,

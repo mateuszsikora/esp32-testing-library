@@ -1010,23 +1010,22 @@ pytester, `esp32tl_watch_resets` and the teardown. `tests/test_reset_reasons.py`
 `firmware/reset_reasons` on the emulator: its `esp_restart()`, then its `abort()` with the restart
 allowed, and the whole run through the deep-sleep wake with every reset of its own allowed.
 
-`tests/test_power.py` runs `firmware/persistence` through `esp_restart` and `board.reset()`
-without a card, through `board.reset()` with one, and through a power cycle with one: the reset
-causes, NVS, RTC and RAM counts and the card's
-lines the firmware prints, `boots`, `now` across the power-off, every `BoardOff` and the `utc`
-refusal, `utc_at` under a given `utc`, ahead of `now`, across a power-off and its refusals, and
-that the build's flash files are unchanged.
+`tests/test_power.py` runs `firmware/persistence` through `esp_restart` and `board.reset()` without
+a card, through `board.reset()` with one, and through a power cycle with one: the reset causes, NVS,
+RTC and RAM counts and the card's lines the firmware prints, `boots`, `now` across the power-off,
+every `BoardOff` and the `utc` refusal, `utc_at` under a given `utc`, ahead of `now`, across a
+power-off and its refusals, and that the build's flash files are unchanged.
 `tests/test_timer_wake.py` runs `firmware/timer_wake` through its two sleeps with
-`board.wait_for_wake`: the boot it returns, the board's time at most 1 ms after it, at most two
-turns of the link per sleep, `NeverHappened` once the firmware sleeps no more, the `BoardOff` and
-`TypeError` refusals; and `hello_world`, whose `esp_restart()` gives the `AssertionError`.
+`board.wait_for_wake`, on the classic ESP32, the S3, the C3 and the C6 (`on_chip`, one class per
+chip on its devkit profile): the boot it returns, the board's time at most 1 ms after it, at most
+two turns of the link per sleep, `NeverHappened` once the firmware sleeps no more, the `BoardOff`
+and `TypeError` refusals; and `hello_world`, whose `esp_restart()` gives the `AssertionError`.
 `tests/test_deep_sleep.py` runs ESP-IDF's `system/deep_sleep` example through two of its 20 s
-sleeps, each in at most two turns of the link.
-`examples/periodic_wake/tests/test_periodic_wake.py` runs a day of 15-minute sleeps through
-`wait_for_wake` in under 60 s of wall time
-([examples](examples-technical.md#periodic-wake-implementation)).
-`tests/test_flash_snapshot.py` reads what the same firmware wrote, with `board.flash()`, after a
-reset, after a power-off and after the end of the run.
+sleeps, each in at most two turns of the link. `examples/periodic_wake/tests/test_periodic_wake.py`
+runs a day of 15-minute sleeps through `wait_for_wake` in under 60 s of wall time
+([examples](examples-technical.md#periodic-wake-implementation)). `tests/test_flash_snapshot.py`
+reads what the same firmware wrote, with `board.flash()`, after a reset, after a power-off and after
+the end of the run.
 `tests/test_modem_fixture.py::test_the_modem_keeps_its_power_through_a_reset_and_loses_it_with_the_board`,
 `tests/test_nmea_reader_model.py::test_the_receiver_loses_its_power_with_the_board_and_keeps_its_fix`
 and `tests/test_http_request.py::test_joins_again_after_a_reset_or_a_power_cycle` check what the

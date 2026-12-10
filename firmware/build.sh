@@ -78,6 +78,10 @@ CHIP_IMAGES="$CHIP_IMAGES hello_world_rev1@esp32p4"
 for chip in esp32s3 esp32c3 esp32c6 esp32p4 esp32s31; do
 	CHIP_IMAGES="$CHIP_IMAGES reset_reasons@$chip"
 done
+# Deep sleep and its timer wake, on the chips whose deep sleep esp32sim models.
+for chip in esp32s3 esp32c3 esp32c6; do
+	CHIP_IMAGES="$CHIP_IMAGES timer_wake@$chip"
+done
 # The board's I2C devices, on the chips whose I2C controllers esp32sim matches devices to by pins.
 for chip in esp32s3 esp32c3 esp32c6; do
 	CHIP_IMAGES="$CHIP_IMAGES i2c_devices@$chip"

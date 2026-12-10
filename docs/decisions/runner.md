@@ -70,6 +70,11 @@ because the next bump would then audit #487, #478 and #482 anyway, and #487 chan
 the runner relies on; keeping `reset_console_rx` as harmless, because it would write a second copy
 of the pad's reset value over esp32sim's and hide a regression of upstream's reset model.
 
+Amended with G1: the runner now steps through the S3's, C3's and C6's deep sleep and reports it as
+on the classic chip, and `board.watch_resets()` takes a wake there only after a recorded sleep, as
+everywhere ([deep sleep on the S3, C3 and
+C6](#deep-sleep-on-the-s3-c3-and-c6-is-stepped-through-and-reported-as-on-the-classic-chip)).
+
 ## esp32sim is pinned past the S31's flash read while the guest runs
 
 Status: superseded (#229)
@@ -1286,6 +1291,56 @@ copy of its own; pinning a fork of esp32sim, which would hold the runner off ups
 building the firmware without the option, which would test another image than the one a user
 ships.
 
+## Deep sleep on the S3, C3 and C6 is stepped through and reported as on the classic chip
+
+Status: decided (#229, G1)
+
+From the pin `dbd421a` (mikroverk/esp32sim#487) esp32sim puts the ESP32-S3, C3 and C6 into deep
+sleep and wakes them on their RTC timer. Until this change the runner ran those sleeps in esp32sim's
+idle rounds and reported none, and `board.watch_resets()` took a `DEEPSLEEP_RESET` there as a wake
+by its cause alone (`UNREPORTED_WAKES`); both are gone. The runner implements `sleeps_through`,
+`deep_sleep` and `sleep_until` for them as for the classic chip ([long
+steps](#a-deep-sleep-runs-in-long-steps-of-the-rtc-to-just-short-of-its-alarm), protocol 5.26), from
+esp32sim's public state alone: `RtcCntl::deep_sleep` on the S3 and C3,
+`LpSys::deep_sleep` and `wake_ena` on the C6, with every core parked. The loop of `sleep_until`
+is one function, `chip::sleep_until`, which the classic chip uses too; each chip gives it its
+alarm and its step. A sleep with the RTC watchdog on is not stepped through on the S3 and the C3,
+as on the classic chip; the C6's LP watchdog counts nothing in esp32sim, so its sleeps always
+are. The wakes the runner reports are those a deep sleep of the chip can wake from, by ESP-IDF's
+names: the S3's are the classic chip's (its ULP's RISC-V core counts as `ulp`); the C3 and the C6
+wake on GPIO in deep sleep, so the protocol's `wakes` gains `gpio`, at version 2, since a harness
+that does not know it only sees it from a C3 or C6 that arms it. The tests that ran on the classic
+chip alone run on the three too: `firmware/timer_wake` and `reset_reasons` to its end, with
+`board.sleeps`, `board.wait_for_wake`, the uptime zero and `board.watch_resets()` through the wake.
+
+Two things differ from the classic chip, both esp32sim's: it parks only the cores, so the digital
+peripherals, SYSTIMER among them, run on through the sleep (the boot's uptime zero holds, where the
+classic chip's LACT stops); and the S3's bus checks the alarm when it delivers its deferred device
+time, so its wake can come up to `QUIET_TICK_DEFER`, 32,768 bus cycles (137 µs), after the alarm's
+tick, with or without the steps.
+
+Because the peripherals run on, a long step could carry what they send past its time. Of what the
+runner sends, only the radio's frames and the S3's RGB panel frames come from them without the CPU
+(`gpio_out` follows the CPU's GPIO register writes in esp32sim, `uart_tx` its TX FIFO writes), so
+the runner does not step through a sleep while the radio's transmit queue or the relay holds a
+frame (`chip::radio_quiet`), as after a firmware that sends and sleeps at once, while a virtual
+station of `--wifi-sta` has joined or is joining the guest's access point, since it acts on its own
+time and leaves it 3,072,000 µs after the last beacon, or while the S3's RGB panel runs
+(`LcdCam::lcd_running`). Such a sleep runs in esp32sim's rounds, as one with the RTC watchdog on
+does.
+
+**Rejected:** bounding the steps by the virtual station's next deadline instead of keeping a
+joined station's sleep in rounds, because esp32sim keeps its beacon, DHCP and keep-alive times
+private (`VirtualSta::idle_at` says only whether a step would change nothing) and the rounds last at
+most until it leaves, about 3 s of the board's time; a `Profile` flag for deep sleep, because nothing on the command line asks for it and
+the `Guest`'s defaults already say a chip does not sleep; ending every long step at the bus's next
+device deadline, because the S3's tick budget keeps it under 32,768 bus cycles, which is no faster
+than esp32sim's own rounds; stopping the S3's, C3's and C6's
+peripherals in the runner at the sleep's start, as esp32sim's classic `enter_deep_sleep` does,
+because that is esp32sim's model to change and would make the runner write esp32sim's private
+state; sending only the classic chip's five wake names, because a C3 or C6 that arms its GPIO wake
+would then report a sleep that nothing armed.
+
 ## The runner restores U0RXD's input-enabled reset state
 
 Status: superseded (#229)
@@ -1388,6 +1443,10 @@ esp32sim's access point and station but not the relay.
 Amended with the pin `2601f2a`: esp32sim's S3, C3 and C6 model GP-SPI RX DMA
 (mikroverk/esp32sim#462), so an SD card behind `--sd-spi` answers ESP-IDF's SD SPI driver there too
 (#229, G2). Deep sleep on these chips is still the only gap no flag can be refused for.
+
+Amended with the pin `dbd421a`: esp32sim's S3, C3 and C6 model deep sleep and its timer wake
+(mikroverk/esp32sim#487, #229 G1). On the P4 and the S31 deep sleep is still a gap no flag can be
+refused for: the guest decides at run time, and it never wakes.
 
 ## The runner restores U0RXD's reset state on every chip
 

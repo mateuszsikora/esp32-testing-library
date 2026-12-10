@@ -108,6 +108,7 @@ CHIP_IMAGES += [
 CHIP_IMAGES += [
     ("reset_reasons", chip) for chip in ("esp32s3", "esp32c3", "esp32c6", "esp32p4", "esp32s31")
 ]
+CHIP_IMAGES += [("timer_wake", chip) for chip in ("esp32s3", "esp32c3", "esp32c6")]
 CHIP_IMAGES += [("i2c_devices", chip) for chip in ("esp32s3", "esp32c3", "esp32c6")]
 CHIP_IMAGES += [
     (image, "esp32s3") for image in ("rgb_panel", "rgb_panel_psram", "rgb_panel_bounce")

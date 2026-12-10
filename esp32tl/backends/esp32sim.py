@@ -155,12 +155,6 @@ POWER_ON_UTC = DEFAULT_UTC
 # 6.1), and a sleep without events takes no turn at all.
 WAKE_LATENCY_NS = 1_000_000
 
-# The chips esp32sim wakes from deep sleep, on their RTC timer, with no `sleep` (protocol 5.26)
-# from the runner before the wake: `watch_resets()` takes a `DEEPSLEEP_RESET` there as a wake by
-# its cause. The runner reports sleeps on the classic ESP32 alone; once it reports them on these
-# chips too (#229, G1), this set goes, and `test_chips.py`'s `board.sleeps == []` fails to say so.
-UNREPORTED_WAKES = frozenset({"esp32s3", "esp32c3", "esp32c6"})
-
 # How long the forwarder of the runner's log sleeps, in wall seconds, when it finds nothing new in
 # the file. pytest-embedded's own forwarder reads it again at once, and every empty read is a round
 # trip to the process that holds `msg_queue`: the two of them took more CPU than the runner.
@@ -1349,11 +1343,7 @@ class Esp32Sim(Board):
         return False
 
     def _woke(self, boot: Boot) -> bool:
-        """Whether `boot` is the wake from a deep sleep of the boot before it: one in `sleeps`,
-        or on a chip of `UNREPORTED_WAKES`, where the wake comes with no sleep before it, a
-        `DEEPSLEEP_RESET`."""
-        if self.profile.chip in UNREPORTED_WAKES:
-            return boot.cause == DEEPSLEEP_RESET
+        """Whether `boot` is the wake from a deep sleep of the boot before it, in `sleeps`."""
         wake = boot.cause == DEEPSLEEP_RESET or boot.idf_reason == "ESP_RST_DEEPSLEEP"
         return wake and boot.number - 1 in self.link.sleeps
 

@@ -88,6 +88,32 @@ const SYSTIMER_TICK: u64 = super::clock_divider(
     emu_core::ClockDomain::Systimer,
 );
 
+/// RTC_CNTL_WDTCONFIG0, the RTC watchdog's, enabled with bit 31: at 0x90 of RTC_CNTL on the C3
+/// (ESP-IDF v5.5 `components/soc/esp32c3/register/soc/rtc_cntl_reg.h`; esp32sim's
+/// `RtcCntl::new_c3`).
+const RTC_WDTCONFIG0: u32 = 0x90;
+
+/// Bus cycles in one RTC slow tick, `ClockDomain::RtcSlow` of esp32sim's clock tree: 1067, for
+/// about 150 kHz.
+pub(crate) const SLOW_TICK: u64 = super::clock_divider(
+    &esp32c3::periph::Peripherals::CLOCKS,
+    emu_core::ClockDomain::RtcSlow,
+);
+
+/// WAKEUP_ENA's bits for the sources a C3's deep sleep wakes from, as ESP-IDF v5.5 names them in
+/// `components/esp_hw_support/port/esp32c3/include/soc/rtc.h:664-672`: RTC_GPIO_TRIG_EN, which
+/// `esp_deep_sleep_enable_gpio_wakeup` sets, and RTC_TIMER_TRIG_EN. Its others wake a light sleep
+/// only.
+const WAKES: [(u32, crate::protocol::Wake); 2] = {
+    use crate::protocol::Wake;
+    [(1 << 2, Wake::Gpio), (1 << 3, Wake::Timer)]
+};
+
+/// Whether the core is parked, as esp32sim's `peripheral_event` leaves it in deep sleep.
+fn cores_parked(m: &esp32c3::Machine) -> bool {
+    m.cores.iter().all(|c| c.waiting)
+}
+
 impl Guest for esp32c3::Machine {
     super::follow_app!(restore);
     fn cycles(&self) -> u64 {
@@ -234,5 +260,23 @@ impl Guest for esp32c3::Machine {
         esp_soc::SocBus::write_flash(&mut self.bus, offset, data)?;
         super::under_trampoline(&mut self.bus.ble.original_flash, offset, data);
         Ok(())
+    }
+    fn sleeps_through(&self) -> bool {
+        // esp32sim keeps the C3's radio running in deep sleep (`chip::radio_quiet`)
+        let p = &self.bus.periph;
+        let quiet = super::radio_quiet(&p.wifi.tx_pending, &p.wifi.link);
+        super::rtc_cntl::sleeps_through(&p.rtc, cores_parked(self), RTC_WDTCONFIG0, quiet)
+    }
+    fn deep_sleep(&self) -> Option<Vec<crate::protocol::Wake>> {
+        super::rtc_cntl::deep_sleep(&self.bus.periph.rtc, cores_parked(self), &WAKES)
+    }
+    fn sleep_until(&mut self, cycle: u64) {
+        super::sleep_until(
+            self,
+            cycle,
+            SLOW_TICK,
+            |m| super::rtc_cntl::alarm_ticks_left(&m.bus.periph.rtc),
+            |m, step| super::tick_bus(&mut m.bus, step),
+        );
     }
 }
