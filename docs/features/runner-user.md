@@ -880,9 +880,9 @@ tracks each gap.
   software reset they make in an RTC register the chip keeps through the reset,
   `RTC_RESET_CAUSE_REG`, where the next boot's `esp_reset_reason()` reads it: `ESP_RST_PANIC`
   rather than `ESP_RST_SW` after a panic, whose ROM cause, 12, is `esp_restart()`'s. esp32sim
-  keeps the register on the classic ESP32, the S3, the C6 and the P4, and zeroes it at a reset
-  on the C3 and the S31; there the runner writes it back, so that the firmware reads what it
-  would on the chip. The peer gets it in every `reset` message, as `hint`
+  keeps the register on the classic ESP32, the S3, the C3, the C6 and the P4, and zeroes it at a
+  reset on the S31; there the runner writes it back, so that the firmware reads what it would on
+  the chip. The peer gets it in every `reset` message, as `hint`
   ([protocol 5.5](../protocol.md#55-reset)).
 - **Timer-group watchdogs on the classic ESP32.** esp32sim's timer groups have no watchdog
   (`esp-periph/src/timg.rs`): ESP-IDF's task watchdog and interrupt watchdog never fire, and a

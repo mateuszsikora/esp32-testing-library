@@ -545,9 +545,10 @@ cannot yet scan for the firmware or connect to it:
 names the chip's reset cause with the classic ESP32's names (`boot N: SW_CPU_RESET, ESP_RST_SW
 (reset cause 12)`): the numbers 1, 3, 5 and 12 mean the same on every chip, a power-on, a software system
 reset, a wake from deep sleep and `esp_restart()`. Its `idf_reason` follows the chip's own ESP-IDF
-table ([pytest plugin](pytest-plugin-user.md#resets-and-power-cycles)), and on the C3 and the S31
-too it is what the firmware's `esp_reset_reason()` reads: esp32sim forgets the hint register at a
-reset there, and the runner puts it back ([runner](runner-user.md#chips)).
+table ([pytest plugin](pytest-plugin-user.md#resets-and-power-cycles)), and on every chip it is
+what the firmware's `esp_reset_reason()` reads: esp32sim keeps the hint register through a reset,
+the C3's included, except on the S31, where it forgets it and the runner puts it back
+([runner](runner-user.md#chips)).
 
 ### The display
 

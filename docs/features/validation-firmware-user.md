@@ -103,9 +103,13 @@ profile:
 | `persistence` | `esp32s31` | Its RTC and RAM counts start again at 1 after `esp_restart()`, because esp32sim's S31 reset makes the chip's SRAM and LP memory anew; the `esp32-s31-module` profile has no SD card slot, so `sd` is -1. `tests/test_flash_snapshot.py` reads its `boots` from the flash while it runs ([below](#persistence)) |
 | `hello_world_rev1` | `esp32p4` | ESP-IDF's `hello_world` with `firmware/hello_world_rev1/sdkconfig.defaults`: `CONFIG_ESP32P4_SELECTS_REV_LESS_V3=y` and `CONFIG_ESP32P4_REV_MIN_100=y`, for P4 revisions below v3.0 (v0.x, v1.x), which the runner runs on esp32sim's rev < 3 model |
 
-The images that need what esp32sim does not model on these chips, a wake from deep sleep
-(`timer_wake`, `deep_sleep`) or Bluetooth Classic
-(`bt_spp_initiator`), are not built for them, nor `sd_remount`, whose SD card `sdspi` covers on
+The images that need what esp32sim does not model on these chips, Bluetooth Classic
+(`bt_spp_initiator`), are not built for them, nor `timer_wake` and `deep_sleep`. The S3, C3 and
+C6 wake from a timer, but the runner does not report their sleeps yet, which `timer_wake`'s tests
+read from `board.sleeps`, and `deep_sleep`'s margins (the RTC's rate, the turns of the link) are
+measured on the classic chip only; both wait for
+[issue #229](https://github.com/mateuszsikora/esp32-testing-library/issues/229)'s G1. The P4 and
+the S31 do not wake. Nor `sd_remount`, whose SD card `sdspi` covers on
 these chips, nor, for the P4 and the S31, an SD card (`sdspi`), I2C devices
 (`i2c_devices`) and those that need a UART
 route (`nmea_reader`), Wi-Fi (`http_request`) or Bluetooth (`gatt_server`, `gatt_client`,

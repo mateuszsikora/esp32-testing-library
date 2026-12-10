@@ -653,8 +653,8 @@ calls `Session::warm_reset`: `collect` and `count_wifi_drops`, as before any res
 the board's reset button, which sets the chip's `sw_reset` and its reset cause; `reboot`, through
 `chip_reset`, takes that cause (`rtc.reset_cause`, `lpsys.reset_cause`, `lp.reset_cause`, the
 S31's `reset_cause`) and clears `sw_reset` with the peripherals it makes again, so the guest does
-not stop at the next round. On the C3 and the S31, `chip_reset` reads the peer's hint before
-`reboot` and writes it back after, as it does the guest's.
+not stop at the next round. On the S31, `chip_reset` reads the peer's hint before `reboot` and
+writes it back after, as it does the guest's.
 
 The reset keeps what `reboot` keeps: SRAM, the RTC memories and the RTC registers on the classic
 chip, the S3, the C3, the C6 and the P4. On the S31 esp32sim's `reboot` makes `S31Bus` again,
