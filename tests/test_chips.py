@@ -1,7 +1,7 @@
 """The validation images built for the ESP32-S3, ESP32-C3, ESP32-C6, ESP32-P4 and ESP32-S31
 (`firmware/build.sh --chips`), unmodified, each on its chip's devkit profile: what esp32sim models
 on these chips works through the runner and the harness as it does on the classic ESP32. What it
-does not model (deep sleep, an SD card over SPI; on the P4 and the S31 UART
+does not model (an SD card over SPI; on the P4 and the S31 deep sleep, UART
 routes, Wi-Fi and Bluetooth) is skipped or left out; issue #229 lists it. Needs `make firmware`
 (the `--chips` images)."""
 
@@ -15,7 +15,7 @@ from esp32tl.backends.esp32sim import Esp32Sim
 from esp32tl.flash import Namespaces, i8, i16, i32, i64, u8, u16, u32, u64
 from esp32tl.interfaces import NeverHappened
 from esp32tl.interfaces.bluetooth import Bluetooth
-from esp32tl.interfaces.board import POWERON_RESET
+from esp32tl.interfaces.board import DEEPSLEEP_RESET, POWERON_RESET
 from esp32tl.interfaces.console import Console
 from esp32tl.interfaces.gnss import Gnss
 from esp32tl.interfaces.lines import Lines
@@ -52,8 +52,8 @@ NVS_CONFIG: Namespaces = {
 def check_reset_reasons(board: Esp32Sim, console: Console) -> None:
     """`firmware/reset_reasons` to its deep sleep: each boot's `Boot.idf_reason` is the
     firmware's `esp_reset_reason()`, the panic's and the task watchdog's hint kept through the chip
-    reset by esp32sim or put back by the runner (C3, S31). Which chips wake from the sleep is the
-    runner's to say, not this test's."""
+    reset by esp32sim or put back by the runner (S31). Whether the sleep wakes is the caller's to
+    check: on the S3, C3 and C6 it does, on the P4 and the S31 nothing wakes it."""
     board.power_on()
     software = REASONS[:4]
     printed = printed_reasons(console, len(software), timeout=2)
@@ -96,13 +96,23 @@ def on_chip(chip: str, profile: str, banner: str) -> type:
         def test_each_boot_is_named_as_the_firmware_s_esp_reset_reason(
             self, board: Esp32Sim, console: Console
         ) -> None:
+            # the software resets allowed: the wake, with no `sleep` from the runner on these
+            # chips, is expected by its cause alone
+            board.watch_resets(allow=["SW_CPU_RESET"])
             check_reset_reasons(board, console)
+            # esp32sim wakes the deep sleep on its RTC timer (mikroverk/esp32sim#487)
+            wake = board.wait_for_wake(within=seconds(1))
+            assert wake.cause == DEEPSLEEP_RESET and board.sleeps == []
+            assert printed_reasons(console, 1, timeout=1) == [("ESP_RST_DEEPSLEEP", 5)]
+            console.expect_exact("reset_reasons: done", timeout=1)
+            assert [boot.cause for boot in board.boots] == [POWERON_RESET, 12, 12, 12, 5]
+            assert board.boots[-1].idf_reason == "ESP_RST_DEEPSLEEP"
 
         @image("reset_reasons")
         def test_each_warm_reset_boots_with_the_reason_its_event_leaves(
             self, board: Esp32Sim, console: Console
         ) -> None:
-            # from the deep sleep nothing wakes on these chips, and back to it or to done
+            # from the sleep, before its wake, and back to the sleep or to done
             check_reset_reasons(board, console)
             check_warm_resets(board, console, rb"reset_reasons: (done|sleeping 100 ms)")
 

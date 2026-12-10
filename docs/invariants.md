@@ -2123,12 +2123,14 @@ that references to its number keep their meaning.
      `tests/test_reset_reasons.py::test_watching_fails_the_wait_at_the_firmware_s_restart`
 - **335.** A reset the test caused, `board.reset()` of every kind or the power-on after its
      `board.power_on()`, and a wake from a deep sleep the runner reported for the boot before it,
-     are never unexpected; a `DEEPSLEEP_RESET` without such a sleep is. Without `watch_resets()`
+     are never unexpected; a `DEEPSLEEP_RESET` without such a sleep is, except on the S3, the C3
+     and the C6, whose runner reports no sleep, where every `DEEPSLEEP_RESET` is a wake. Without `watch_resets()`
      and without `esp32tl_watch_resets`, no wait raises `UnexpectedReset`.
      `tests/test_watch_resets.py::test_a_reset_the_test_asks_for_is_expected`,
      `tests/test_watch_resets.py::test_a_power_cycle_is_expected`,
      `tests/test_watch_resets.py::test_a_wake_after_a_recorded_deep_sleep_is_expected`,
      `tests/test_watch_resets.py::test_a_wake_without_a_recorded_sleep_is_unexpected`,
+     `tests/test_watch_resets.py::test_a_wake_where_the_runner_reports_no_sleep_is_expected_by_its_cause`,
      `tests/test_watch_resets.py::test_without_watching_nothing_changes`,
      `tests/test_reset_reasons.py::test_watching_with_every_reset_allowed_reaches_the_end_through_the_wake`
 
@@ -2243,9 +2245,14 @@ that references to its number keep their meaning.
      A full UART0 RX FIFO loses arriving bytes and reports `rxfifo_ovf`, like other UARTs.
      `tests/test_console_writes.py::test_console_writes_keep_the_instant_and_host_baud`,
      `tests/test_console_input.py::test_console_fifo_overflow`
-- **237.** U0RXD starts with its input and pull-up enabled after reset; subsequent firmware
-     writes may disable or reroute it.
-     `runner/src/session/tests.rs::console_rx_reset_restores_native_input_but_firmware_can_disable_or_reroute_it`
+- **237.** U0RXD starts with its input and pull-up enabled after every reset, on the classic
+     ESP32, the S3, the C3 and the C6, as esp32sim's reset leaves it; subsequent firmware writes
+     may disable or reroute it.
+     `runner/src/chip/tests.rs::the_classic_console_receives_on_gpio_3`,
+     `runner/src/chip/tests.rs::the_s3_console_receives_on_gpio_44`,
+     `runner/src/chip/tests.rs::the_c3_console_receives_on_gpio_20`,
+     `runner/src/chip/tests.rs::the_c6_console_receives_on_gpio_17`,
+     `runner/src/session/tests.rs::the_console_rx_route_follows_what_the_firmware_writes_to_u0rxd`
 
 ## Measured pytest shard assignments
 

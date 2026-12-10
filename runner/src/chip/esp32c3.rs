@@ -74,27 +74,12 @@ impl Target for esp32c3::Machine {
     fn wifi_report(&self) -> String {
         self.bus.periph.wifi.link.report()
     }
-    fn after_reset(&mut self) {
-        reset_console_rx(self);
-    }
 }
 
 /// RTC_CNTL_STORE6, `RTC_RESET_CAUSE_REG` of ESP-IDF's `esp_rom/esp32c3/include/esp32c3/rom/rtc.h`:
-/// `DR_REG_RTCCNTL_BASE + 0xc0` (v5.3.6 `soc/esp32c3/include/soc/rtc_cntl_reg.h`). esp32sim f788546's
-/// reset makes RTC_CNTL anew, its registers zero (`esp32c3/src/soc.rs`, `reboot`), where the chip
-/// keeps them: `chip_reset` puts this one back.
+/// `DR_REG_RTCCNTL_BASE + 0xc0` (v5.3.6 `soc/esp32c3/include/soc/rtc_cntl_reg.h`). esp32sim's
+/// reset keeps it with the rest of RTC_CNTL (`esp32c3/src/soc.rs`, `reboot`).
 pub(crate) const RESET_HINT: u32 = 0x6000_80c0;
-
-/// Work around esp32sim f788546's zeroed IO_MUX reset state on U0RXD, GPIO 20, as on the
-/// classic chip (`chip::esp32::reset_console_rx`): the ESP32-C3 TRM, table 5.13-1, gives it function 0, U0RXD, input and
-/// pull-up enabled, drive strength 2. Set only at reset; what the firmware writes afterwards stays.
-pub(crate) fn reset_console_rx(machine: &mut esp32c3::Machine) {
-    use emu_core::Bus;
-    machine
-        .bus
-        .write32(0x6000_9000 + 4 + 4 * 20, (2 << 10) | (1 << 9) | (1 << 8))
-        .expect("U0RXD IO_MUX is mapped");
-}
 
 /// Bus cycles in one tick of the 16 MHz SYSTIMER, `ClockDomain::Systimer` of esp32sim's clock
 /// tree.
@@ -113,11 +98,7 @@ impl Guest for esp32c3::Machine {
         self.run(u64::MAX)
     }
     fn chip_reset(&mut self) -> u32 {
-        let hint = self.reset_hint();
-        let cause = self.reboot();
-        reset_console_rx(self);
-        super::write_reset_hint(&mut self.bus, RESET_HINT, hint);
-        cause
+        self.reboot()
     }
     fn reset_hint(&mut self) -> u32 {
         super::read_reset_hint(&mut self.bus, RESET_HINT)
@@ -129,7 +110,6 @@ impl Guest for esp32c3::Machine {
     fn power_on_reset(&mut self, rom: &[u8]) -> u32 {
         use esp32c3::bus::*;
         self.reboot();
-        reset_console_rx(self);
         // SRAM and the RTC memory, through the bus, so that the code decoded from them is decoded
         // again
         for (low, high) in [

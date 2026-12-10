@@ -337,9 +337,9 @@ skipped in that chip's job with the reason
 ([chips other than the classic ESP32](esp32sim-backend-user.md#chips-other-than-the-classic-esp32)),
 and runs in the jobs whose chip esp32sim models it on, the S3's alone for a display. `-ra`, in `addopts` above, lists each job's skips with their reasons, so
 a job's skip list is its chip's. Two gaps that table names fail instead of skipping, since nothing
-asks for them before the firmware reaches them: deep sleep on the S3, C3 and C6, where
-`board.wait_for_wake` raises when its time is up, and Bluetooth on the C6 with an image built with
-ESP-IDF v5.3.6, which fails at `board.power_on()`.
+asks for them before the firmware reaches them: the deep sleep the runner does not report on the
+S3, C3 and C6, where `board.next_sleep()` never happens, and Bluetooth on the C6 with an image
+built with ESP-IDF v5.3.6, which fails at `board.power_on()`.
 
 On your machine, the same with a shell loop, which fails when any chip's session fails:
 
@@ -936,6 +936,8 @@ esp32tl.interfaces.board.UnexpectedReset: boot 2 at 10.812 s is SW_CPU_RESET, ES
 - Never unexpected, without `allow`: a boot from the test's own `board.reset()`, of any `kind`;
   the power-on reset after the test's `board.power_on()` that follows a `power_off()`; and a wake
   from deep sleep (`DEEPSLEEP_RESET`) after a sleep `board.sleeps` holds for the boot before it.
+  On the S3, the C3 and the C6, where the runner reports no sleep and `board.sleeps` stays empty,
+  every `DEEPSLEEP_RESET` is taken as a wake.
 - `allow` names the resets the test expects of its firmware, by what `esp_reset_reason()` reports,
   matched against [`boot.idf_reason`](#resets-and-power-cycles): `"ESP_RST_SW"` for
   `esp_restart()`, `"ESP_RST_PANIC"`, `"ESP_RST_TASK_WDT"`, `"ESP_RST_INT_WDT"`, `"ESP_RST_WDT"`,
@@ -1840,11 +1842,17 @@ def test_reports_after_its_sleep(board: Board):
   still to come, and the test expects it on the console as usual.
 - It takes no 100 ms steps, as `board.wait_until` does: nothing happens in a deep sleep, so the
   board runs to the wake in one stretch, and an hour's sleep costs no more of the test's turns
-  than a second's, and on esp32sim next to no more wall time, with the RTC watchdog off: a day of
-  15-minute sleeps takes about 7 s, the boots' time
+  than a second's, and on esp32sim's classic ESP32 next to no more wall time, with the RTC
+  watchdog off: a day of 15-minute sleeps takes about 7 s, the boots' time
   ([periodic wake example](examples-user.md#periodic-wake)); with it on, the sleep is not stepped
   through, and the watchdog counts through it
-  ([esp32sim backend](esp32sim-backend-user.md#how-a-run-goes)). It works
+  ([esp32sim backend](esp32sim-backend-user.md#how-a-run-goes)). The S3, C3 and C6 do not step
+  through a sleep either, so its wall time grows with its length, as on the classic chip with the
+  watchdog on (about 3.7 s for 15 minutes on an M2 Pro there), and on two of them for much
+  longer: a 15-minute sleep of the [periodic wake example](examples-user.md#periodic-wake), built
+  for each chip with ESP-IDF v5.5.5, took 5.8 to 6.8 s of wall time on the S3, 88 to 89 s on the
+  C6 and 147 to 152 s on the C3, three sleeps each on an M2 Pro, so a day of such sleeps takes
+  about 10 minutes on the S3 and hours on the C3 and C6. It works
   the same when the firmware is still awake at the call: the wait goes on through whatever comes
   before the sleep, with a turn of the link at most 1 ms after each event on it (a level on a
   line of the profile, a byte on a watched UART, a frame of the station), where `wait_until`
@@ -1906,7 +1914,8 @@ def test_sleeps_for_the_two_seconds_it_armed(board: Board):
   the same `Sleep` each time it is asked. A timeout names it: `NeverHappened: the next deep sleep
   did not happen within 2 s: waited from …`.
 - Before the first `power_on()` both raise `BoardOff` as `board.boots` does. Only the classic
-  ESP32's sleeps are recorded on esp32sim: the other chips sleep, nothing wakes them, and
+  ESP32's sleeps are recorded on esp32sim: on the S3, C3 and C6 a timer wake wakes the chip, which
+  `board.wait_for_wake` sees, on the P4 and the S31 nothing wakes it, and on all five
   `board.sleeps` stays empty ([esp32sim
   backend](esp32sim-backend-user.md#chips-other-than-the-classic-esp32)). Serial skips both: the
   backend does not see the chip's deep sleeps.

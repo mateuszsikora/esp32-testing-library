@@ -22,7 +22,7 @@ Each module's unit tests are in a `tests.rs` of its own: `runner/src/tests.rs` f
 `HciController` of `esp_soc::ble`, and the JSON parser
 `esp_soc::json` the protocol module reads with), and takes the
 SD card's image store from a third, `esp-periph` (`esp_periph::sdmmc::{SdStore, FileStore}`). esp32sim lines below are at
-its pin, `f788546`.
+its pin, `dbd421a`.
 
 ## Data flow
 
@@ -104,8 +104,8 @@ its pin, `f788546`.
 4. **Run.** Without `--board`, `chip::run_free`: the wall clock starts here, after setup. `m.run(u64::MAX)`
    runs until a `Stop`; `m.drain_console()` then flushes what the guest printed, so it comes out
    before the runner's own line. On `Stop::SwReset` the runner calls `Guest::chip_reset`, which
-   is `m.reboot()` and what the chip's reset leaves wrong in esp32sim put right (the console's RX
-   pad, the [reset-reason hint](#the-reset-reason-hint)), prints the `chip reset` line with the
+   is `m.reboot()` and what the chip's reset leaves wrong in esp32sim put right (the S31's
+   [reset-reason hint](#the-reset-reason-hint)), prints the `chip reset` line with the
    cause `reboot()` returns, and runs again, from the reset vector as
    the chip would. Any other `Stop` returns. `Stop::Halted` is what `Machine::run` returns once
    `bus.cycles() >= max_cycles` (`esp-soc/src/machine.rs`).
@@ -141,8 +141,8 @@ and `chip` in `hello`), `title` (in messages), `cpu_hz`, `gpios` and `input_only
 `uarts`, `uart_pins` (whether esp32sim tells the board UART bytes and routes), and what esp32sim
 models on it that a flag asks for (`sd_spi`, `wifi_station`, `wifi`, `bt`, `usb_serial_jtag`,
 `psram_mb`), with `no_wifi`, why a chip without `wifi` refuses `--wifi` and `--wifi-sta`. Deep sleep is no flag: a chip whose `Guest` does not step through it
-(`sleeps_through`, `false` by default) has it as esp32sim does, which on the S3, C3, C6, P4 and
-S31 never wakes. `chip::ALL` lists the six. One process runs one chip, so `main` selects its profile
+(`sleeps_through`, `false` by default) has it as esp32sim does, which on the S3, C3 and C6 wakes
+on the RTC timer alone and on the P4 and S31 never wakes. `chip::ALL` lists the six. One process runs one chip, so `main` selects its profile
 once (`chip::select`, a `OnceLock`) before anything reads it, and `chip::selected()` is the
 classic chip's until then, as in the unit tests: `protocol::ns`, `protocol::cycles` and
 `protocol::hello` read the selected chip's clock and name, and the session checks the peer's
@@ -163,11 +163,10 @@ dump in `runner/src/session/tests.rs` cover the code the others run.
 | MAC (`Target::new`) | `24:6f:28:00:11:22` | `44:1b:f6:75:dc:e0` | `60:55:f9:00:11:22` | `dc:1e:d5:6e:8c:dc` |
 | UART type | `ClassicUart` around esp_periph's `Uart` | esp_periph's `Uart` × 3 | `Uart` × 2 | `Uart` × 2 |
 | Wi-Fi link | `periph.wifi.link` | `periph.wifi.link` | `periph.wifi.link` | `periph.wifi_mac.link` |
-| U0RXD's IO_MUX register (`reset_console_rx`) | `0x3ff4_9084` (GPIO 3) | `0x6000_9004 + 4 × 44` | `0x6000_9004 + 4 × 20` | `0x6009_0004 + 4 × 17` |
 | What `power_on_reset` zeroes | DRAM, IRAM, cache RAM, RTC fast and slow | `DRAM_LOW..DRAM_HIGH`, `IRAM_LOW..IRAM_HIGH`, RTC fast and slow (`esp32s3::bus`) | DRAM, IRAM, RTC memory (`esp32c3::bus`) | `SRAM_LOW..SRAM_HIGH`, `LP_SRAM_LOW..LP_SRAM_HIGH` (`esp32c6::bus`) |
 | Its RTC registers after `power_on_reset` | a new `ClassicRtc` | a new `RtcCntl`, keeping the board's analog inputs; then `Peripherals::route_usb_phy`, which gives the internal USB PHY back to USB-Serial/JTAG, as the new RTC_CNTL_USB_CONF says, where esp32sim's `reboot` had routed it by the old one | a new `RtcCntl`, keeping the board's analog inputs | a new `LpSys` |
-| The reset-reason hint (`RESET_HINT`, [below](#the-reset-reason-hint)) | `0x3ff4_80b8`, kept by `reboot` | `0x6000_80c8`, kept | `0x6000_80c0`, zeroed by `reboot`: `chip_reset` writes it back | `0x600b_1018`, kept |
-| Deep sleep stepped through | yes | no: not modelled | no | no |
+| The reset-reason hint (`RESET_HINT`, [below](#the-reset-reason-hint)) | `0x3ff4_80b8`, kept by `reboot` | `0x6000_80c8`, kept | `0x6000_80c0`, kept | `0x600b_1018`, kept |
+| Deep sleep stepped through | yes | no: esp32sim's rounds run it to the RTC timer's wake | the same | the same |
 | `deep_sleep()` | `WAKEUP_ENA`'s deep-sleep bits (`chip::esp32::rtc::WAKES`) while `in_deep_sleep`, or while the wake's reset is pending | `None`, the trait's default | the same | the same |
 | `flash()` without the trampoline | yes | yes | yes | no: the runner does not read esp32sim's `flash_patch`, which gives the C6's `ble.original_flash` from the pin `f788546` on |
 | `uptime()` | TIMG0's LACTCONFIG and LACTLOAD through `Device::read` on `periph.timg[0]` (`chip::esp32::lact`): `Counting`, LACTLOAD's 64 bits and a tick of LACT_DIVIDER times `lact::apb_tick`, 3 or 6 bus cycles | `chip::systimer_uptime` on `periph.systimer`, 15 bus cycles a tick | the same, 10 a tick | the same, 10 a tick |
@@ -223,7 +222,7 @@ MOSI bytes are known, from the W registers or the DMA out-link, `run_gp_spi`
 `uses_spi_pins` is true, and puts the bytes it returns into the W registers or the DMA in-link.
 `SpiPins` carries the routes at that moment: the pads the master's SCLK and MOSI signals drive,
 the pad its MISO signal is read from, and as `cs` every low, enabled output among GPIO 0 to 33,
-which is how a software CS, a GPIO the driver sets low, shows (`esp32/src/periph.rs:433-446`).
+which is how a software CS, a GPIO the driver sets low, shows (`esp32/src/periph.rs:458-471`).
 `SocketBoard` and `CardBoard` answer `uses_spi_pins` with true when they hold a slot and pass the
 transaction to `Slot::transfer`, which hands it to `SdCard::transfer` when the slot holds a card
 and returns 0xff for every byte when it is empty. With `uses_spi_pins` false, esp32sim's default
@@ -390,8 +389,8 @@ so the device is the same whichever controller the guest routes to its pins, and
 reset. Before it returns them, `i2c_devices` ends the transfers under way, as a reset does.
 
 A proxy's `pins` is `Some((sda, scl))`. esp32sim's controller sets its own pins from the GPIO matrix
-when a command list starts (`esp32/src/periph.rs:1054`, `esp32s3/src/periph.rs:499`,
-`esp32c3/src/periph.rs:346`, `esp32c6/src/periph.rs:509`), and offers the address byte only to the
+when a command list starts (`esp32/src/periph.rs:1080`, `esp32s3/src/periph.rs:519`,
+`esp32c3/src/periph.rs:358`, `esp32c6/src/periph.rs:543`), and offers the address byte only to the
 devices whose pins are its own (`esp-periph/src/i2c.rs:225-240`): `start_address` of each of them,
 which the proxy overrides. A START addressed elsewhere ends the device's transfer under way, as a
 STOP would: a repeated START to another address reaches every device but never calls `stop` on the
@@ -628,16 +627,15 @@ the chip's power-on, and the runner's, makes the RTC registers anew. Each chip's
 so that the classic chip's `ClassicRtc`, which keeps its registers at other offsets than the bus's
 (`esp32/src/periph.rs`, `ClassicRtc::off`), answers as the guest reads it.
 
-The chip keeps the register through every reset but a power-on. esp32sim f788546's `reboot`
-keeps it on the classic chip, the S3 (RTC_CNTL's `ram`), the C6 (`lpsys`) and the P4 (`lp`), and
-makes it anew, zero, on the C3, whose `reboot` makes a new `RtcCntl` and keeps only its
-`reset_cause`, and on the S31, whose `reboot` makes a new `S31Bus`, its `lp_store` with it. Their
-`chip_reset` reads the register before `reboot` and writes it back after, with
-`chip::write_reset_hint`, so that the firmware's `esp_reset_reason()` reads what it would on the
-chip; nothing else of RTC_CNTL or LP_SYS is put back. `chip::run_free`, the run without a peer,
-resets the chip through `Guest::chip_reset` too. `chip::tests` checks each chip's register before
-and after a chip reset and after a power-on, and that esp32sim alone forgets it on the C3 and the
-S31.
+The chip keeps the register through every reset but a power-on. esp32sim dbd421a's `reboot`
+keeps it on the classic chip, the S3 and the C3 (RTC_CNTL's `ram`, which the C3's keeps from
+mikroverk/esp32sim#487 on), the C6 (`lpsys`) and the P4 (`lp`), and makes it anew, zero, on the
+S31, whose `reboot` makes a new `S31Bus`, its `lp_store` with it. The S31's `chip_reset` reads
+the register before `reboot` and writes it back after, with `chip::write_reset_hint`, so that the
+firmware's `esp_reset_reason()` reads what it would on the chip; nothing else of LP_SYS is put
+back. `chip::run_free`, the run without a peer, resets the chip through `Guest::chip_reset` too.
+`chip::tests` checks each chip's register before and after a chip reset and after a power-on, and
+that esp32sim alone keeps it on the C3 and forgets it on the S31.
 
 #### A warm reset from the peer
 
@@ -655,8 +653,8 @@ calls `Session::warm_reset`: `collect` and `count_wifi_drops`, as before any res
 the board's reset button, which sets the chip's `sw_reset` and its reset cause; `reboot`, through
 `chip_reset`, takes that cause (`rtc.reset_cause`, `lpsys.reset_cause`, `lp.reset_cause`, the
 S31's `reset_cause`) and clears `sw_reset` with the peripherals it makes again, so the guest does
-not stop at the next round. On the C3 and the S31, `chip_reset` reads the peer's hint before
-`reboot` and writes it back after, as it does the guest's.
+not stop at the next round. On the S31, `chip_reset` reads the peer's hint before `reboot` and
+writes it back after, as it does the guest's.
 
 The reset keeps what `reboot` keeps: SRAM, the RTC memories and the RTC registers on the classic
 chip, the S3, the C3, the C6 and the P4. On the S31 esp32sim's `reboot` makes `S31Bus` again,
@@ -680,15 +678,15 @@ nothing.
 
 The run loop goes to each port itself, so that it counts a drop before it hands the byte over, and
 it does not go through `ClassicUart`. esp32sim's own call,
-`esp32::periph::Peripherals::uart_pin_input` (`esp32/src/periph.rs:967-977`), hands a byte to
-`ClassicUart::wire_input` (`:613-617`), which drops what does not fit as the chip does, but puts
-it behind any host bytes still queued; `ClassicUart::host_input` (`:607-612`) queues what does not
+`esp32::periph::Peripherals::uart_pin_input` (`esp32/src/periph.rs:993-1003`), hands a byte to
+`ClassicUart::wire_input` (`:638-642`), which drops what does not fit as the chip does, but puts
+it behind any host bytes still queued; `ClassicUart::host_input` (`:632-637`) queues what does not
 fit, up to 64 KiB, and releases it at the baud rate as the guest reads (`Uart::host_input_queued` and
-`Uart::advance`, `esp-periph/src/uart.rs:63-120`), for esptool's download mode, whose host waits on
+`Uart::advance`, `esp-periph/src/uart.rs:66-123`), for esptool's download mode, whose host waits on
 the line. Both count each byte as nine autobaud edges while `UART_AUTOBAUD_EN` is set. A peer's
 line does not wait. So the runner calls the `host_input` of the shared `Uart` that `ClassicUart`
 wraps, its public field `.0`: it drops a byte that finds the FIFO full and raises
-`UART_RXFIFO_OVF_INT_RAW` (bit 4), as the chip does (`esp-periph/src/uart.rs:54-62`), queues
+`UART_RXFIFO_OVF_INT_RAW` (bit 4), as the chip does (`esp-periph/src/uart.rs:57-65`), queues
 nothing, and counts no autobaud edge on the classic chip, whose `UartLayout` has none
 (`autobaud_en: 0`); `irq_dirty` makes the core see the line. ESP-IDF's driver takes
 that interrupt as `UART_FIFO_OVF`: it resets the RX FIFO and posts the event
@@ -931,7 +929,7 @@ The lines, at the pin, are `BLE controller init does not match the guest calling
 controller init crosses a noncontiguous flash mapping` and `BLE cannot read trampoline memory`
 (`install`'s refusals, `:184`, `:188`, `:194`), the errors of `install`'s three `load_bytes`
 (`:198-200`), `load: address {a:#010x} not mapped` (`esp32/src/bus.rs:631`,
-`esp32s3/src/bus.rs:715`, `esp32c3/src/bus.rs:516`) or, into the classic chip's PSRAM, `load:
+`esp32s3/src/bus.rs:715`, `esp32c3/src/bus.rs:537`) or, into the classic chip's PSRAM, `load:
 address {a:#010x}: {fault:?}` (`esp32/src/bus.rs:626`), which no other `[ble]` line begins as,
 `controller task creation failed: {arg:#x}` (the `Created` hook, `:259`, `arg` the result of
 `xTaskCreatePinnedToCore`, which an app running with the hooks of another build's ELF can get), and
@@ -1201,7 +1199,7 @@ The command line and the usage text: [runner-user.md](runner-user.md#run-an-imag
 The flag names copy esp32sim's ([plan, 4.2](../implementation-plan.md#42-runner-crate)), so that a
 run reads the same in both. A switch to `esp32sim --board socket:` would not be a rename:
 mikroverk/esp32sim#388 landed that board with a protocol of its own, for the UARTs and, at the pin
-`f788546`, the GPIOs, on the classic ESP32, the S3 and the C6
+`dbd421a`, the GPIOs, on the classic ESP32, the S3 and the C6
 ([protocol §10](../protocol.md#10-relation-to-mikroverkesp32sim325)).
 
 ## Configuration
@@ -1254,9 +1252,14 @@ JSON crate.
 `esp32`, `esp32s3`, `esp32c3`, `esp32c6`, `esp32p4` and `esp32s31`, `esp-soc` (and `emu-core`, for the `Bus` trait whose `tick` runs a deep sleep in long steps and for
 `Stop::CostModelLifecycle` in a test) from
 `https://github.com/mikroverk/esp32sim`, with `esp-periph` for the SD card's image store, each at
-`rev = "f788546f9e2a301c03c9cfb1d58c08893f4aa45b"`: the merge of mikroverk/esp32sim#471, whose
-S31 `read_flash` reads the flash the guest wrote since its last reset
-([the session](#the-session)). It retains mikroverk/esp32sim#462, which
+`rev = "dbd421aef19322325c9a2def1774826ffce27e1b"`: the merge of mikroverk/esp32sim#482, past
+mikroverk/esp32sim#472, which starts IO_MUX at its reset values on the classic ESP32, the S3, the
+C3 and the C6, so that the console has its RX route after every reset without the runner
+([UART0 RX reset state](#uart0-rx-reset-state)), and mikroverk/esp32sim#487, which wakes the S3,
+C3 and C6 from deep sleep on their RTC timer and keeps the C3's RTC_CNTL, the reset-reason hint
+with it, through a reset ([the reset-reason hint](#the-reset-reason-hint)). It retains
+mikroverk/esp32sim#471, whose S31 `read_flash` reads the flash the guest wrote since its last
+reset ([the session](#the-session)), and mikroverk/esp32sim#462, which
 puts GP-SPI MISO received by DMA into GDMA on the ESP32-S3, C3 and C6, so that ESP-IDF's SD SPI
 driver reads the card of `--sd-spi` there. It bounds the host input its USB-Serial/JTAG controller
 and its queued UARTs hold (mikroverk/esp32sim#406, #417), which the run loop paces
@@ -1273,7 +1276,7 @@ mikroverk/esp32sim#322 on
 Since mikroverk/esp32sim#344 the classic UART queues host bytes that do not fit the RX FIFO; the
 run loop hands each byte to the `Uart` inside it, which drops it ([the session](#the-session)).
 Why this revision:
-[decisions](../decisions/runner.md#esp32sim-is-pinned-past-the-s31s-flash-read-while-the-guest-runs).
+[decisions](../decisions/runner.md#esp32sim-is-pinned-past-the-io_mux-reset-state).
 Every esp32sim crate is pinned to the same revision, and `runner/Cargo.lock` resolves all of them
 from that one source; the Makefile builds with `--locked`. This revision is the project's esp32sim
 pin: changing it here changes it everywhere.
@@ -1418,15 +1421,17 @@ against the real binary. The rest:
 - `runner/src/chip/tests.rs`: each chip's machine on the emulator itself.
   `every_chip_is_found_by_its_name_in_any_case` and `the_profiles_say_what_esp32sim_models` check
   `chip::ALL` and the profiles against esp32sim's own pin tables; for the S3, the C3 and the C6,
-  `the_*_console_receives_on_gpio_*` checks that esp32sim leaves U0RXD without its input and that
-  `after_reset`, `chip_reset` and `power_on_reset` give it back; `on_the_*_a_power_on_reset_clears_*`
+  `the_*_console_receives_on_gpio_*` checks, on the classic chip too, that esp32sim gives U0RXD
+  its input at the start and that `chip_reset`, a warm reset and `power_on_reset` give it back
+  after the pad's register was cleared; `on_the_*_a_power_on_reset_clears_*`
   that a power-on reset zeroes SRAM and the RTC or LP memories, keeps the flash and the clock, and
   leaves POWERON as the cause; `the_c3_has_no_uart2` and `the_c6_has_no_uart2` that UART2 is a route
   without pins and takes nothing; `the_s3_has_the_psram_the_board_has` and
   `the_c3_and_the_c6_have_no_psram` the PSRAM sizes; `*_takes_a_byte_into_its_fifo` that a byte goes
   into the RX FIFO at once; `the_*_keeps_its_reset_hint` that the reset-reason hint the guest wrote
   is what `reset_hint` reads before and after `chip_reset`, and 0 after `power_on_reset`, and
-  `esp32sim_forgets_the_c3_and_s31_reset_hint` that `reboot` alone zeroes it on the C3 and the S31.
+  `esp32sim_keeps_the_c3_reset_hint_but_not_the_s31_one` that `reboot` alone keeps it on the C3
+  and zeroes it on the S31.
 - The uptime counter: in `runner/src/chip/tests.rs`,
   `the_classic_lact_reads_as_counting_from_its_load_once_enabled_and_a_reset_stops_it` and
   `the_s3_systimer_reads_zero_at_its_reset_and_where_it_is_loaded`, with the C3's and the C6's,
@@ -1754,17 +1759,17 @@ covered.
 
 ### UART0 RX reset state
 
-At esp32sim revision `f788546`, as at `2601f2a`, `cecd69c` and `357b0e5`, the classic GPIO adapter initializes U0RXD's IO_MUX register to
-zero. Consequently GPIO 3 has no enabled input, and `uart_rx` reports `unrouted_rx` after a
-normal boot, including ESP-IDF's default REPL (which leaves pins unchanged).
-`session::reset_console_rx` restores U0RXD at `0x3ff49084` to function 0, input enabled,
-pull-up enabled and drive strength 2, on initial boot and after software, EN and supply resets.
-This implements GPIO 3's reset configuration 3 in the
-[ESP32 TRM, table 6.10-1](https://documentation.espressif.com/esp32_technical_reference_manual_en.pdf).
-It is a scoped workaround for the pinned emulator, not an unconditional UART0 route:
-firmware can still disable input or change its native/matrix route. No wire message changes.
-`runner/src/session/tests.rs` checks native routing, input disable, reset and matrix rerouting;
-`tests/test_console_input.py` exercises post-boot FIFO overflow and the ESP-IDF UART driver.
+From esp32sim revision `dbd421a` on (mikroverk/esp32sim#472), each chip builds IO_MUX at its reset
+values at power-up and at every chip reset (`IO_MUX_RESET` and `PIN_CTRL_RESET` in
+`esp32/src/periph.rs:214-220`, `esp32s3/src/periph.rs:388-399`, `esp32c3/src/periph.rs:272-277`,
+`esp32c6/src/periph.rs:478-484`). U0RXD has function 0, input and pull-up enabled and drive
+strength 2 there: GPIO 3 on the classic chip, 44 on the S3, 20 on the C3, 17 on the C6. The console's
+`uart_rx` reaches UART0 after a boot that leaves the pins as they are, ESP-IDF's default REPL
+among them, and the runner writes nothing to the pad: what the firmware writes there, an input
+disabled or a route through the GPIO matrix, is what UART0 has. `chip::tests` checks the route
+after every kind of reset on the four chips, `runner/src/session/tests.rs` the firmware's
+disabling and rerouting on the classic chip, and `tests/test_console_input.py` the post-boot FIFO
+overflow and the ESP-IDF UART driver.
 
 ## Virtual station relay
 

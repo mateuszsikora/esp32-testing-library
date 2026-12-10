@@ -213,14 +213,14 @@ pub(crate) fn ap_leave(link: &mut esp_soc::wifi::StationLink, now_us: u64) -> bo
 }
 
 /// How esp32sim's `[ble]` lines begin when it could not start the guest's Bluetooth controller,
-/// at the pin, `f788546`: a line that begins with one of these ends a run under `--bt`
+/// at the pin, `dbd421a`: a line that begins with one of these ends a run under `--bt`
 /// (`Guest::take_bt_line`, protocol §9). The guest's `esp_bt_controller_init` has had an error
 /// then, and goes on with no controller.
 ///
 /// The classic ESP32, the S3 and the C3, `esp-soc/src/ble/vhci.rs`: `install`'s three refusals
 /// (`:184`, `:188`, `:194`) and the errors of its three `load_bytes` (`:198-200`), the bus's
 /// `load: address {a:#010x} not mapped` (`esp32/src/bus.rs:631`, `esp32s3/src/bus.rs:715`,
-/// `esp32c3/src/bus.rs:516`) or on the classic chip's PSRAM `load: address {a:#010x}: {fault:?}`
+/// `esp32c3/src/bus.rs:537`) or on the classic chip's PSRAM `load: address {a:#010x}: {fault:?}`
 /// (`esp32/src/bus.rs:626`), all of which the `Init` hook notes (`:246-249`); and the `Created`
 /// hook's `controller task creation failed: {arg:#x}` (`:259`). The C6's native controller,
 /// `esp32c6/src/ble.rs`: `install`'s two refusals (`:199`, `:201`), which the `Init` hook notes
