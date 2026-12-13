@@ -213,7 +213,7 @@ pub(crate) fn ap_leave(link: &mut esp_soc::wifi::StationLink, now_us: u64) -> bo
 }
 
 /// How esp32sim's `[ble]` lines begin when it could not start the guest's Bluetooth controller,
-/// at the pin, `dbd421a`: a line that begins with one of these ends a run under `--bt`
+/// at the pin, `b6d2b84`: a line that begins with one of these ends a run under `--bt`
 /// (`Guest::take_bt_line`, protocol §9). The guest's `esp_bt_controller_init` has had an error
 /// then, and goes on with no controller.
 ///
@@ -222,11 +222,13 @@ pub(crate) fn ap_leave(link: &mut esp_soc::wifi::StationLink, now_us: u64) -> bo
 /// `load: address {a:#010x} not mapped` (`esp32/src/bus.rs:631`, `esp32s3/src/bus.rs:715`,
 /// `esp32c3/src/bus.rs:537`) or on the classic chip's PSRAM `load: address {a:#010x}: {fault:?}`
 /// (`esp32/src/bus.rs:626`), all of which the `Init` hook notes (`:246-249`); and the `Created`
-/// hook's `controller task creation failed: {arg:#x}` (`:259`). The C6's native controller,
-/// `esp32c6/src/ble.rs`: `install`'s two refusals (`:199`, `:201`), which the `Init` hook notes
-/// (`:356-358`), and `init_next`'s `native initialization step {step} failed: {result:#x}`
-/// (`:212`) and `native initialization step {step} returned invalid result {result:#x}`
-/// (`:244`). Other `[ble]` lines, the LE-only note of mode 2 or a refused packet, do not end it.
+/// hook's `controller task creation failed: {arg:#x}` (`:259`). The C6, `esp32c6/src/ble.rs`:
+/// `install`'s two refusals (`:240`, `:242`), which the `Init` hook notes (`:456-458`), and
+/// `init_next`'s `native initialization step {step} failed: {result:#x}` (`:260`), and for a
+/// Bluedroid host through VHCI (mikroverk/esp32sim#492) `VHCI initialization reached step {step},
+/// which it does not run` (`:255`); its `{adapter} initialization step {step} returned invalid
+/// result {result:#x}` (`:295`) begins with `native` or `VHCI`. Other `[ble]` lines, the LE-only
+/// note of mode 2 or a refused packet, do not end it.
 pub const BT_CONTROLLER_FAILURES: &[&str] = &[
     "BLE controller init does not match the guest calling convention",
     "BLE controller init crosses a noncontiguous flash mapping",
@@ -237,6 +239,8 @@ pub const BT_CONTROLLER_FAILURES: &[&str] = &[
     "BLE init is not mapped to flash",
     "BLE init crosses a noncontiguous flash mapping",
     "native initialization step ",
+    // both of the C6's VHCI initialization failures; its other VHCI lines begin otherwise
+    "VHCI initialization ",
 ];
 
 /// Whether `line`, one of esp32sim's `[ble]` lines without the prefix, says it could not start
@@ -454,7 +458,9 @@ pub(crate) mod rtc_cntl {
     const TIMER_TRIG_EN: u32 = 1 << 3;
 
     /// Whether the chip is in deep sleep: entered, with every core parked as esp32sim's
-    /// `peripheral_event` leaves them (`esp32s3/src/soc.rs`, `esp32c3/src/soc.rs`).
+    /// `peripheral_event` leaves them (`esp32s3/src/soc.rs`, `esp32c3/src/soc.rs`). The classic
+    /// chip's `ClassicRtc` wraps the same `RtcCntl`, whose `deep_sleep` its own `enter_deep_sleep`
+    /// sets from mikroverk/esp32sim#491 on (`esp32::in_deep_sleep`).
     pub fn asleep(rtc: &RtcCntl, cores_parked: bool) -> bool {
         rtc.deep_sleep && cores_parked
     }

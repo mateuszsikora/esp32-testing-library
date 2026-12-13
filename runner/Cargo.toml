@@ -10,13 +10,19 @@ publish = false
 rust-version = "1.95"
 
 # esp32sim is not on crates.io, so its crates come from git, every one at the
-# same revision: dbd421a, the merge of mikroverk/esp32sim#482 and upstream's
-# newest when the pin moved. It is past #472: IO_MUX starts at its reset values
-# on the ESP32, S3, C3 and C6, so U0RXD has its input and the console its RX
-# route after every reset without the runner writing the pad. It adds #487: the
-# S3, C3 and C6 wake from deep sleep on their RTC timer, which the runner steps
-# through and reports as on the classic chip, and the C3's reset keeps
-# RTC_CNTL, the reset-reason hint with it.
+# same revision: b6d2b84, the merge of mikroverk/esp32sim#492 and upstream's
+# newest when the pin moved. It is past #491: the classic chip's RTC watchdog
+# resets during deep sleep as two ESP32-D0WDQ6 boards do, its CPU and system
+# reset stages resetting nothing there, WDT_PAUSE_IN_SLP holding it, and its
+# RTC reset (cause 16) returning RTC_CNTL and the slow-clock counter to their
+# power-on values. It adds #489: the classic chip's idle rounds skip to the
+# bus's next deadline, still within the run loop's slice.
+# It retains #472: IO_MUX starts at its reset values on the ESP32, S3, C3 and
+# C6, so U0RXD has its input and the console its RX route after every reset
+# without the runner writing the pad, and #487: the S3, C3 and C6 wake from
+# deep sleep on their RTC timer, which the runner steps through and reports as
+# on the classic chip, and the C3's reset keeps RTC_CNTL, the reset-reason hint
+# with it.
 # It retains #471: the S31's read_flash reads the flash the guest wrote since
 # its last reset, and its write_flash keeps it (#470 added read_flash to every
 # chip), and #462: GP-SPI MISO by DMA on the S3, C3 and C6, which ESP-IDF's SD
@@ -37,19 +43,19 @@ rust-version = "1.95"
 # `Uart` inside it, which drops it. This revision is the project's esp32sim pin;
 # changing it here changes it everywhere.
 [dependencies]
-esp32 = { git = "https://github.com/mikroverk/esp32sim", rev = "dbd421aef19322325c9a2def1774826ffce27e1b" }
-esp32s3 = { git = "https://github.com/mikroverk/esp32sim", rev = "dbd421aef19322325c9a2def1774826ffce27e1b" }
-esp32c3 = { git = "https://github.com/mikroverk/esp32sim", rev = "dbd421aef19322325c9a2def1774826ffce27e1b" }
-esp32c6 = { git = "https://github.com/mikroverk/esp32sim", rev = "dbd421aef19322325c9a2def1774826ffce27e1b" }
-esp32p4 = { git = "https://github.com/mikroverk/esp32sim", rev = "dbd421aef19322325c9a2def1774826ffce27e1b" }
-esp32s31 = { git = "https://github.com/mikroverk/esp32sim", rev = "dbd421aef19322325c9a2def1774826ffce27e1b" }
-esp-soc = { git = "https://github.com/mikroverk/esp32sim", rev = "dbd421aef19322325c9a2def1774826ffce27e1b" }
+esp32 = { git = "https://github.com/mikroverk/esp32sim", rev = "b6d2b8430d8d1ebff5c8bc51b3b368835c73c0db" }
+esp32s3 = { git = "https://github.com/mikroverk/esp32sim", rev = "b6d2b8430d8d1ebff5c8bc51b3b368835c73c0db" }
+esp32c3 = { git = "https://github.com/mikroverk/esp32sim", rev = "b6d2b8430d8d1ebff5c8bc51b3b368835c73c0db" }
+esp32c6 = { git = "https://github.com/mikroverk/esp32sim", rev = "b6d2b8430d8d1ebff5c8bc51b3b368835c73c0db" }
+esp32p4 = { git = "https://github.com/mikroverk/esp32sim", rev = "b6d2b8430d8d1ebff5c8bc51b3b368835c73c0db" }
+esp32s31 = { git = "https://github.com/mikroverk/esp32sim", rev = "b6d2b8430d8d1ebff5c8bc51b3b368835c73c0db" }
+esp-soc = { git = "https://github.com/mikroverk/esp32sim", rev = "b6d2b8430d8d1ebff5c8bc51b3b368835c73c0db" }
 # For the SD card's image: esp32sim's `SdStore` and its write-through `FileStore`.
-esp-periph = { git = "https://github.com/mikroverk/esp32sim", rev = "dbd421aef19322325c9a2def1774826ffce27e1b" }
+esp-periph = { git = "https://github.com/mikroverk/esp32sim", rev = "b6d2b8430d8d1ebff5c8bc51b3b368835c73c0db" }
 # For its `Bus` trait, whose `tick` moves a sleeping chip's clock on in long
 # steps, and `Stop::CostModelLifecycle` in a test; neither crate above
 # re-exports them.
-emu-core = { git = "https://github.com/mikroverk/esp32sim", rev = "dbd421aef19322325c9a2def1774826ffce27e1b" }
+emu-core = { git = "https://github.com/mikroverk/esp32sim", rev = "b6d2b8430d8d1ebff5c8bc51b3b368835c73c0db" }
 # SIGTERM and SIGINT end a run with `stats` (docs/protocol.md, section 9); std
 # has no way to handle a signal.
 signal-hook = { version = "0.4.5", default-features = false }

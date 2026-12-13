@@ -244,10 +244,13 @@ the runner does not step through the sleep, and what they send comes at its time
 takes a few microseconds of wall time on an M2 Pro, so a day of 15-minute wakes takes about 7 s,
 nearly all of it in the boots. Under `--realtime` the sleep follows wall time like the rest of the
 run ([protocol 6.1](../protocol.md#61-how-the-runner-meets-the-block-point)). A sleep with the RTC
-watchdog on (the C6's is not modelled) is not stepped through: it runs in esp32sim's idle rounds, at
-what they cost a sleep without the steps (about 3.7 s of wall time for 15 minutes on an M2 Pro,
-measured with the watchdog off), and the watchdog counts through it, so a stage that resets before
-the timer's alarm ends the sleep in that reset
+watchdog on (the C6's is not modelled) is not stepped through, unless on the classic ESP32
+`WDT_PAUSE_IN_SLP` holds it through the sleep: it runs in esp32sim's idle rounds, at what they cost
+a sleep without the steps (about 3.7 s of wall time for 15 minutes on an M2 Pro, measured with the
+watchdog off), and the watchdog counts through it, so a stage that resets before the timer's alarm
+ends the sleep in that reset; on the classic ESP32, as on the chip, only a stage set to reset the
+RTC domain does (cause 16), and one set to reset the CPU or the system resets nothing in the
+sleep
 ([decision](../decisions/runner.md#a-deep-sleep-runs-in-long-steps-of-the-rtc-to-just-short-of-its-alarm)).
 On the S3, C3 and C6 a sleep the runner does not step through (the RTC watchdog on, a frame left to
 send, the S3's RGB panel running) costs what esp32sim's idle rounds cost: a 15-minute sleep took
@@ -262,8 +265,8 @@ nanoseconds more, as the earliest and the latest time the sleep can have begun, 
 sources the firmware armed that a deep sleep of the chip wakes from, by ESP-IDF's names: `ext0`,
 `ext1`, `timer`, `touch` and `ulp` on the classic ESP32 and the S3, `gpio` and `timer` on the C3,
 `ext1`, `gpio`, `timer` and `ulp` on the C6. A sleep that its wake ends within the
-same slice is sent at the wake's `reset`, just before it. A sleep with the RTC watchdog on is sent
-as well, and so is one under `--realtime`. The wake's `reset` gives the rest: for a timer wake, its
+same slice is sent at the wake's `reset`, just before it. A sleep the RTC watchdog counts through
+is sent as well, and so is one under `--realtime`. The wake's `reset` gives the rest: for a timer wake, its
 time less the sleep's latest is the interval the firmware armed, to within about a millisecond and a
 half: ESP-IDF counts it from `esp_deep_sleep_start()` less a fixed 400 µs at 160 MHz, the sleep
 begins up to 1 ms before `latest`, and the RTC's slow clock runs a little late on esp32sim. esp32sim
@@ -569,6 +572,8 @@ and on the ESP32-C6:
 - `BLE init crosses a noncontiguous flash mapping`
 - `native initialization step N failed: RESULT`
 - `native initialization step N returned invalid result RESULT`
+- `VHCI initialization reached step N, which it does not run` and `VHCI initialization step N
+  returned invalid result RESULT`, for a Bluedroid host, which esp32sim's C6 serves through VHCI
 
 Every other `[ble]` line goes to stderr and ends nothing: the LE-only note above, `rejected invalid
 VHCI packet pointer, length or controller state`, `rejected oversized or unmapped controller

@@ -221,6 +221,8 @@ fn the_lines_of_a_controller_esp32sim_cannot_start_are_known_by_their_start() {
         "BLE init crosses a noncontiguous flash mapping",
         "native initialization step 3 failed: 0x101",
         "native initialization step 11 returned invalid result 0x0",
+        "VHCI initialization reached step 3, which it does not run",
+        "VHCI initialization step 11 returned invalid result 0x0",
     ] {
         assert!(chip::bt_controller_failed(line), "{line}");
     }
@@ -230,6 +232,8 @@ fn the_lines_of_a_controller_esp32sim_cannot_start_are_known_by_their_start() {
         "rejected oversized or unmapped controller packet",
         "native packet exceeds 260 bytes; dropping",
         "native ACL append failed: 1",
+        "VHCI receive callback failed: 1",
+        "VHCI packet exceeds 261 bytes; dropping",
         "native event allocation failed; retrying",
         "native receive callback failed: 1",
         // the C6's packet refusals begin as its init refusals do

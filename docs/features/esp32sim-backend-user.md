@@ -127,11 +127,13 @@ wake, where `wait_until` takes 200 turns and returns at its next 100 ms step. Th
 sleep costs next to nothing: the [periodic wake example](examples-user.md#periodic-wake) runs a
 day of 15-minute sleeps, 96 boots, in about 7 s on an M2 Pro, nearly all of it in the boots
 ([decision](../decisions/runner.md#a-deep-sleep-runs-in-long-steps-of-the-rtc-to-just-short-of-its-alarm)).
-A sleep with the RTC watchdog on is not stepped through: it runs in esp32sim's idle rounds, at
-what they cost a sleep without the steps (about 3.7 s of wall time for 15 minutes on an M2 Pro,
-measured with the watchdog off), and the watchdog counts through it, so a stage that resets before
-the timer's alarm ends the sleep in that reset, which `wait_for_wake` fails as no wake from deep
-sleep ([waking from deep sleep](pytest-plugin-user.md#waking-from-deep-sleep)). Under a
+A sleep the RTC watchdog counts through is not stepped through: it runs in esp32sim's idle rounds,
+at what they cost a sleep without the steps (about 3.7 s of wall time for 15 minutes on an M2 Pro,
+measured with the watchdog off). On the classic ESP32, as on the chip, a stage set to reset the CPU
+or the system resets nothing there, and a stage set to reset the RTC domain ends the sleep with
+cause 16, which `wait_for_wake` fails as no wake from deep sleep; a watchdog held by
+`WDT_PAUSE_IN_SLP`, which ESP-IDF's `wdt_hal_init` sets, counts nothing in the sleep, which is then
+stepped through ([waking from deep sleep](pytest-plugin-user.md#waking-from-deep-sleep)). Under a
 [real source](real-source-user.md) the run follows wall time, the sleep's included.
 `board.sleeps` says when each sleep began, to within the millisecond between two of the runner's
 slices, and what the firmware armed to wake it, from the runner's `sleep` messages
@@ -439,7 +441,7 @@ failure, or for every test with `-rA`:
 ----------------------- Captured esp32sim link teardown ------------------------
 build: /home/me/esp32-testing-library/firmware/hello_world/build (ESP-IDF for esp32); app_sha256 9a1f…
 board esp32-devkitc, watching GPIO 4, GPIO 5
-runner: protocol version 2, esp32sim dbd421aef19322325c9a2def1774826ffce27e1b, clock emulated-fifo-write; 2 turns taken by the harness
+runner: protocol version 2, esp32sim b6d2b8430d8d1ebff5c8bc51b3b368835c73c0db, clock emulated-fifo-write; 2 turns taken by the harness
 stats: the run ended at 0.100000000 s (stop); 2 turns, 0 resets
   unrouted_rx_bytes 0, inputs_on_output 0, inputs_not_applied 0, rx_bytes_not_paced 0
 routes:

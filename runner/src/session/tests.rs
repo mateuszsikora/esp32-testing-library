@@ -2723,6 +2723,122 @@ fn on_the_emulator_a_deep_sleep_says_what_it_armed_until_its_wake_s_reset() {
     assert_eq!(woken.deep_sleep(), None);
 }
 
+/// Arms the classic chip's RTC watchdog: stage 0 with `action` after `ticks` RTC slow ticks, stage
+/// 1 off, and WDT_PAUSE_IN_SLP as `pause_in_sleep` (WDTCONFIG0 and WDTCONFIG1, ESP-IDF v5.5.5
+/// `soc/esp32/register/soc/rtc_cntl_reg.h`; the stage actions are `RTC_WDT_STG_SEL_*`: 3
+/// RESET_SYSTEM, 4 RESET_RTC).
+fn arm_rtc_watchdog(m: &mut esp32::Machine, action: u32, ticks: u32, pause_in_sleep: bool) {
+    use emu_core::Bus;
+    m.bus.write32(0x3ff4_80a4, 0x50d8_3aa1).unwrap(); // WDTWPROTECT: unlocked
+    m.bus.write32(0x3ff4_8090, ticks).unwrap(); // WDTCONFIG1: stage 0's timeout
+    let pause = if pause_in_sleep {
+        rtc::WDT_PAUSE_IN_SLP
+    } else {
+        0
+    };
+    m.bus
+        .write32(0x3ff4_808c, rtc::WDT_EN | action << 28 | pause)
+        .unwrap(); // WDTCONFIG0
+}
+
+/// SLEEP_EN (STATE0, bit 31) and DG_WRAP_PD_EN (DIG_PWC, bit 31), as the guest reads them.
+fn sleep_bits(m: &mut esp32::Machine) -> (bool, bool) {
+    use emu_core::Bus;
+    (
+        m.bus.read32(0x3ff4_8018).unwrap() >> 31 == 1,
+        m.bus.read32(0x3ff4_8084).unwrap() >> 31 == 1,
+    )
+}
+
+/// On the emulator, from mikroverk/esp32sim#491 on: the classic chip's RTC watchdog with
+/// WDT_PAUSE_IN_SLP set is held through a deep sleep, as on the chip, so such a sleep is stepped
+/// through, and a RESET_RTC stage that would come long before the alarm does not: the timer wakes
+/// the chip, DEEPSLEEP_RESET.
+#[test]
+fn on_the_emulator_a_sleep_whose_rtc_watchdog_pauses_is_stepped_through_to_the_timer_wake() {
+    // 20 s of the slow clock: more than one step of `sleep_until`
+    let alarm = 3_000_000;
+    let mut m = waiting_machine(Some(alarm));
+    arm_rtc_watchdog(&mut m, 4, 1_000, true);
+    assert!(m.sleeps_through());
+    m.sleep_until(21 * SECOND);
+    let short = alarm * rtc::SLOW_TICK - m.bus.cycles;
+    assert!(
+        short > 0 && short <= (WAKE_MARGIN_TICKS + 1) * rtc::SLOW_TICK,
+        "{short}"
+    );
+    assert!(matches!(
+        Guest::run_until(&mut m, 21 * SECOND),
+        Stop::SwReset
+    ));
+    assert_eq!(m.bus.periph.rtc.0.reset_cause, 5);
+}
+
+/// On the emulator, from mikroverk/esp32sim#491 on, as two ESP32-D0WDQ6 v1.0 boards measured it:
+/// a RESET_SYSTEM stage of the RTC watchdog that comes in a deep sleep resets nothing, and the
+/// timer wakes the chip at its alarm, DEEPSLEEP_RESET. The watchdog counts, so the sleep is not
+/// stepped through, but it is a sleep all along.
+#[test]
+fn on_the_emulator_the_rtc_watchdog_s_system_reset_stage_does_not_end_a_deep_sleep() {
+    // 1 s of the slow clock; the stage comes after 0.1 s
+    let alarm = 150_000;
+    let mut m = waiting_machine(Some(alarm));
+    arm_rtc_watchdog(&mut m, 3, 15_000, false);
+    assert!(!m.sleeps_through());
+    assert_eq!(m.deep_sleep(), Some(vec![protocol::Wake::Timer]));
+    assert!(matches!(
+        Guest::run_until(&mut m, 2 * SECOND),
+        Stop::SwReset
+    ));
+    assert_eq!(m.bus.periph.rtc.0.reset_cause, 5);
+    let due = alarm * rtc::SLOW_TICK;
+    assert!(
+        (due..due + 512 * 6).contains(&m.bus.cycles),
+        "{}",
+        m.bus.cycles
+    );
+}
+
+/// On the emulator, from mikroverk/esp32sim#491 on: a RESET_RTC stage in a deep sleep ends it,
+/// RTCWDT_RTC_RESET (16), and returns RTC_CNTL to its power-on values, so the next boot finds
+/// SLEEP_EN and DG_WRAP_PD_EN clear, as the boards do, and is no sleep.
+#[test]
+fn on_the_emulator_the_rtc_watchdog_s_rtc_reset_ends_a_deep_sleep_and_clears_its_bits() {
+    let mut m = waiting_machine(Some(150_000));
+    arm_rtc_watchdog(&mut m, 4, 15_000, false);
+    assert_eq!(sleep_bits(&mut m), (true, true));
+    assert!(matches!(
+        Guest::run_until(&mut m, 2 * SECOND),
+        Stop::SwReset
+    ));
+    let at = m.bus.cycles;
+    assert!(at < 150_000 * rtc::SLOW_TICK / 2, "before the alarm: {at}");
+    assert_eq!(Guest::chip_reset(&mut m), 16);
+    assert_eq!(sleep_bits(&mut m), (false, false));
+    assert_eq!(m.deep_sleep(), None);
+    assert!(!m.sleeps_through());
+}
+
+/// On the emulator: a warm reset from the peer in the middle of a deep sleep keeps RTC_CNTL, as
+/// every reset but the wake's own clearing of SLEEP_EN and the RTC watchdog's RTC reset does, so
+/// the next boot starts with SLEEP_EN and DG_WRAP_PD_EN set; esp32sim's own `deep_sleep`, which
+/// `reboot` clears, is what says that boot is awake, even with both cores waiting with every
+/// interrupt off, as a firmware's own halt could leave them.
+#[test]
+fn on_the_emulator_a_warm_reset_in_a_deep_sleep_keeps_its_bits_and_ends_it() {
+    let mut m = waiting_machine(Some(0));
+    assert!(m.deep_sleep().is_some());
+    Guest::request_reset(&mut m, 12, 0x8004_0004);
+    assert_eq!(Guest::chip_reset(&mut m), 12);
+    assert_eq!(sleep_bits(&mut m), (true, true));
+    for core in &mut m.cores {
+        core.waiting = true;
+        core.intenable = 0;
+    }
+    assert_eq!(m.deep_sleep(), None);
+    assert!(!m.sleeps_through());
+}
+
 /// A guest with a Wi-Fi station: it sends the scripted Ethernet frames at their cycles into the
 /// relay, and its link takes at most `room` frames between two slices, as esp32sim's queue of 64
 /// does, handing one to the station per slice.
@@ -3473,6 +3589,42 @@ fn an_access_point_switched_with_the_supply_off_is_as_the_peer_left_it_at_power_
         ]
     );
     assert_eq!(guest.asked_to_leave, 0);
+}
+
+/// On the emulator, from mikroverk/esp32sim#491 on: the peer's `"rtc_wdt"` reset, cause 16,
+/// returns the classic chip's RTC_CNTL, its STORE registers and the RTC slow-clock counter to
+/// their power-on values, as the chip's RTC watchdog reset does, and keeps RTC slow memory; a
+/// panic's, cause 12, keeps all three.
+#[test]
+fn on_the_emulator_the_rtc_watchdog_s_warm_reset_returns_the_rtc_registers_to_power_on() {
+    use emu_core::Bus;
+    const STORE0: u32 = 0x3ff4_804c;
+    let mut m = esp32::machine([0x24, 0x6f, 0x28, 0x00, 0x11, 0x22], 4 << 20);
+    let power_on = m.bus.read32(STORE0).unwrap();
+    let keep = |m: &mut esp32::Machine| {
+        m.bus.write32(STORE0, 0x5e55_10f1).unwrap();
+        m.bus
+            .load_bytes(crate::chip::esp32::RTC_SLOW, &[0xa5; 4])
+            .unwrap();
+        m.bus.periph.rtc.0.slow_ticks = 123_456;
+    };
+    keep(&mut m);
+    Guest::request_reset(&mut m, 12, 0x8004_0004);
+    assert_eq!(Guest::chip_reset(&mut m), 12);
+    assert_eq!(m.bus.read32(STORE0).unwrap(), 0x5e55_10f1);
+    assert_eq!(m.bus.periph.rtc.0.slow_ticks, 123_456);
+
+    keep(&mut m);
+    Guest::request_reset(&mut m, 16, 0);
+    assert_eq!(Guest::chip_reset(&mut m), 16);
+    assert_eq!(m.bus.read32(STORE0).unwrap(), power_on);
+    assert_eq!(m.bus.periph.rtc.0.slow_ticks, 0);
+    assert_eq!(Guest::reset_hint(&mut m), 0);
+    assert_eq!(
+        m.bus.read32(crate::chip::esp32::RTC_SLOW).unwrap(),
+        0xa5a5_a5a5,
+        "RTC slow memory is kept"
+    );
 }
 
 /// On the emulator itself: what `power_on_reset` leaves of the chip. A ROM without segments is
@@ -4977,7 +5129,7 @@ fn under_no_bt_a_guest_that_never_starts_its_controller_runs_to_the_end() {
 
 /// One line of each kind esp32sim notes when it cannot start the guest's controller
 /// (`chip::BT_CONTROLLER_FAILURES`), as it notes them.
-const BT_FAILURES: [&str; 9] = [
+const BT_FAILURES: [&str; 11] = [
     "BLE controller init does not match the guest calling convention",
     "BLE controller init crosses a noncontiguous flash mapping",
     "BLE cannot read trampoline memory",
@@ -4987,6 +5139,8 @@ const BT_FAILURES: [&str; 9] = [
     "BLE init crosses a noncontiguous flash mapping",
     "native initialization step 9 failed: 0x101",
     "native initialization step 11 returned invalid result 0x0",
+    "VHCI initialization reached step 3, which it does not run",
+    "VHCI initialization step 11 returned invalid result 0x0",
 ];
 
 #[test]

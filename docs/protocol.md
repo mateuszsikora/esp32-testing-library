@@ -4,7 +4,7 @@ The contract between `esp32tl-runner` (the Rust crate in `runner/`, which runs t
 esp32sim) and the harness (`esp32tl/link/`, `BoardLink`), or any other peer that takes the
 runner's board slot. Protocol version 2. It writes down section 4.1 of the
 [implementation plan](implementation-plan.md) and the parts of 4.2 a peer needs, checked against
-esp32sim at the project's pin, `dbd421a`. Where this document and the plan differ, this document
+esp32sim at the project's pin, `b6d2b84`. Where this document and the plan differ, this document
 holds; section 11 lists the differences and why.
 
 The protocol grew from the `SocketBoard` proposed in mikroverk/esp32sim#325. Upstream's own socket
@@ -272,7 +272,7 @@ is one counter over all seven, starting at 1 and growing by 1. `sync`, `console`
 
 ```json
 {"type": "hello", "version": 2, "chip": "esp32", "clock": "emulated-fifo-write",
- "esp32sim": "dbd421aef19322325c9a2def1774826ffce27e1b"}
+ "esp32sim": "b6d2b8430d8d1ebff5c8bc51b3b368835c73c0db"}
 {"type": "hello", "version": 2, "chip": "esp32", "board": "esp32-devkitc", "watch": [4, 5]}
 ```
 
@@ -304,7 +304,7 @@ The first line is the runner's, the second the harness's.
   count them (`esp32tl/boards`): on the S3 GPIO 0 to 21 and 26 to 48, on the C3 0 to 21, on the
   C6 0 to 30, which are esp32sim's own pin tables (`esp-soc/src/pins.rs`); on the classic chip
   GPIO 0 to 39 but 24 and 28 to 31. esp32sim's
-  `gpio_state` also leaves out GPIO 20, which only some packages bond (`esp32/src/soc.rs:231`),
+  `gpio_state` also leaves out GPIO 20, which only some packages bond (`esp32/src/soc.rs:249`),
   but takes a level on it, so it counts. Any other pin is a protocol error at the handshake: on
   40 and above esp32sim would drop a level without a word (`esp32/src/periph.rs:411-414`).
 
@@ -352,7 +352,7 @@ tap) join the bytes of one route and find requests by their protocol's terminato
  "baud": 9600}
 ```
 
-A route's configuration, read with `bus.periph.uart_route(port)` (`esp32/src/periph.rs:990`). The
+A route's configuration, read with `bus.periph.uart_route(port)` (`esp32/src/periph.rs:993`). The
 runner compares the routes at every slice boundary (section 6.1, at most one emulated millisecond
 apart while the chip runs) and in every `uart_tx` callback, which carries the route. It sends
 `uart_cfg` when a port's route differs from the last one it sent for that port and either of the
@@ -427,15 +427,18 @@ before the reset and reads back as for the guest's own.
 | ESP32-P4 | `LP_SYSTEM_REG_LP_STORE6_REG` | `0x50110044` |
 | ESP32-S31 | `LP_SYSTEM_REG_LP_STORE6_REG` | `0x20700044` |
 
-The chip keeps the register through every reset but a power-on, and so does esp32sim on four of
-the six chips. On the ESP32-C3 and the ESP32-S31 esp32sim's reset makes it anew, zero, and the
+The chip keeps the register through every reset but a power-on and the RTC watchdog's RTC reset
+(cause 16), which returns the RTC domain to its power-on values; ESP-IDF reads no hint after cause
+16. esp32sim keeps it on five of the six chips, and clears it at cause 16 on the classic ESP32 alone
+(mikroverk/esp32sim#491); on the S3, the C3, the C6 and the P4 it keeps it at cause 16 too, where
+the peer's hint for `"rtc_wdt"` is 0. On the ESP32-S31 esp32sim's reset makes it anew, zero, and the
 runner writes the value it read back after `reboot()`, so that the firmware's
 `esp_reset_reason()` reads it as on the chip
 ([runner technical documentation](features/runner-technical.md#the-reset-reason-hint)).
 
 The board persists across a reset, as on a real board where a firmware restart does not reset the
 modem (the supply going off is another matter, 5.17): levels the peer drives stay driven, queued inputs stay queued, and paced bytes keep coming.
-The chip does not: `reboot()` replaces the peripherals (`esp32/src/soc.rs:172`), so the RX FIFOs
+The chip does not: `reboot()` replaces the peripherals (`esp32/src/soc.rs:181`), so the RX FIFOs
 are empty, and bytes that arrive before the firmware routes its UART again are dropped as
 `unrouted_rx`. Right after `reset` the runner sends `uart_cfg` for every watched route that
 changed and, from M3, a `gpio_out` with the watched pins' state as read from the bus after
@@ -515,7 +518,7 @@ The runner decides the drops itself, in its run loop where it has the bus: the r
 `matches_baud` before it delivers a byte, the FIFO's `rx_pending()` against its 128 bytes. A byte
 is delivered at a slice boundary `T` at or after its paced time `dₖ` (6.1), and the drop's `t` is
 `T`, where the runner saw it, as for `uart_cfg`. A byte goes to every UART whose RX pin it is, as
-esp32sim's `uart_pin_input` hands it (`esp32/src/periph.rs:993-1003`), each port on its own, so with
+esp32sim's `uart_pin_input` hands it (`esp32/src/periph.rs:996-1006`), each port on its own, so with
 two ports on one pin there is one `warn` per port. A lost byte is lost for good, as on the chip:
 the UART raises `UART_RXFIFO_OVF_INT` for a full FIFO and `UART_FRM_ERR_INT` for the baud, as the
 chip does, and a firmware's driver sees them (ESP-IDF's resets the FIFO on the first and reports
@@ -652,7 +655,7 @@ output still wins over it, as the pad's level is the guest's wherever it drives 
 (`pad_level`, `:353`).
 
 What the peer drives survives a guest reset (5.5): `reboot()` keeps the chip's external levels
-(`esp32/src/soc.rs:175`), and the board reports them again through `BoardModel::input_levels`
+(`esp32/src/soc.rs:184`), and the board reports them again through `BoardModel::input_levels`
 when it is attached anew.
 
 ### 5.12 `adc` *ext* (M3)
@@ -663,7 +666,7 @@ when it is attached anew.
 
 From `t` the pad sees `volts`, held until the next `adc` on that pin. Applied through the
 machine's analog source (`SocBus::analog_set(pin, AnalogSource::Const(volts))`,
-`esp32/src/soc.rs:257`), not through the board, because the trait has no analog method (plan,
+`esp32/src/soc.rs:275`), not through the board, because the trait has no analog method (plan,
 finding 10). The voltage is at the pad, before the ADC's attenuator.
 
 ### 5.13 `wait`
@@ -751,7 +754,7 @@ total length. An `eth_rx` outside the range is a protocol error, as is `eth_rx` 
 
 `eth_tx`: a frame the station sent. It is an event: it carries `seq`, sets the block point, and an
 answer stamped `t + latency` is on time (rule 2). esp32sim's relay hands over frames without their
-time (`StationLink::take_relay_frames`, `esp-soc/src/wifi.rs:1069-1071`), so `t` is the slice
+time (`StationLink::take_relay_frames`, `esp-soc/src/wifi.rs:1079-1081`), so `t` is the slice
 boundary at which the runner took them (6.1): at most one emulated millisecond after the station
 sent them, or at most `latency` while no event is unacknowledged. The runner also takes them right
 before a chip reset, so they go out before its `reset`, and at the end of the run. Frames taken at
@@ -761,11 +764,11 @@ which `stats.wifi.eth_tx_dropped` counts (5.9).
 
 `eth_rx`: from `t` the frame is for the station. It goes into the input queue (section 8) and,
 when it comes due, the runner hands it to the station's link, whose queue holds 64 frames
-(`StationLink::receive_relay_frame`, `esp-soc/src/wifi.rs:1074-1081`). Frames the link does not take
+(`StationLink::receive_relay_frame`, `esp-soc/src/wifi.rs:1084-1091`). Frames the link does not take
 wait in the runner, in order, and are offered again at every slice boundary, at most one emulated
 millisecond apart. esp32sim then puts one frame on the air for the station at most every 400 µs,
 and only when the access point has nothing of its own due: its answers and beacons go first
-(`StationLink::next_rx`, `esp-soc/src/wifi.rs:950-1003`). The access point wraps a frame for the
+(`StationLink::next_rx`, `esp-soc/src/wifi.rs:960-1013`). The access point wraps a frame for the
 air only while the station is associated with it (`VirtualAp::data_from_ds`,
 `esp-soc/src/wifi.rs:539-540`); one the link takes before then is lost there, and still counts in
 `stats.wifi.eth_rx`. A frame that comes due while the access point is off the air (5.16) is
@@ -902,10 +905,13 @@ S31):
 
 A warm reset runs none of the guest's code: whatever the firmware's own handler would print or do
 before the reset, a backtrace or `Rebooting...`, does not happen. Nor does the runner model what a
-cause changes beyond the cause and the hint: every cause is the same chip reset, which keeps the RTC
-domain, so cause 16 (`RTCWDT_RTC_RESET`), which resets the RTC domain on the chip, keeps its
-registers and its timer here, and cause 5 (`DEEPSLEEP_RESET`) has the ROM take the wake path with
-whatever the wake-stub registers hold. On the ESP32-S31 esp32sim's chip reset makes SRAM and the LP
+cause changes beyond the cause and the hint: esp32sim's chip reset does what it does for that
+cause. On the classic ESP32 cause 16 (`RTCWDT_RTC_RESET`) returns RTC_CNTL, its STORE registers and
+the RTC slow-clock counter to their power-on values and keeps RTC memory, as the chip does
+(mikroverk/esp32sim#491); on the S3, the C3, the C6 and the P4 every cause keeps the RTC or LP
+domain, so there cause 16, which resets that domain on the chip, keeps its registers and its timer.
+Cause 5
+(`DEEPSLEEP_RESET`) has the ROM take the wake path with whatever the wake-stub registers hold. On the ESP32-S31 esp32sim's chip reset makes SRAM and the LP
 memory again, at every reset of the chip, the guest's own included ([runner technical
 documentation](features/runner-technical.md#chips)).
 
@@ -1087,8 +1093,8 @@ the block point is already there, though its `uart_tx` or `console` goes out aft
 
 On the ESP32-S31 esp32sim keeps what the guest programs and erases in its cache's own copy of the
 NOR array, and copies it into its outer flash only at a chip reset (`reboot`,
-`esp32s31/src/soc.rs:767-768`). The runner reads the flash through esp32sim's `read_flash`, which
-on the S31 reads the cache's array (`esp32s31/src/soc.rs:689-695`), so `PATH` there too has what
+`esp32s31/src/soc.rs:768-769`). The runner reads the flash through esp32sim's `read_flash`, which
+on the S31 reads the cache's array (`esp32s31/src/soc.rs:690-696`), so `PATH` there too has what
 the guest wrote since its last reset, with the supply on or off, and reading it resets nothing.
 
 **At the end of the run** the runner writes `PATH` on its own, however the run ended, exit codes 1,
@@ -1179,7 +1185,7 @@ Under `--bt` esp32sim keeps its `[ble]` lines for the runner (`BleLog::keep`,
 `esp-soc/src/ble/log.rs:16`), which prints each on its stderr at the end of the slice it came in.
 Nothing of them goes on the socket, but one: a line that says esp32sim could not start the guest's
 controller (its trampoline refused or not written, `install`, `esp-soc/src/ble/vhci.rs:184-200`;
-its task not created, `:259`; on the C6, `esp32c6/src/ble.rs:199-244`) ends the run at the end of
+its task not created, `:259`; on the C6, `esp32c6/src/ble.rs:240-296`) ends the run at the end of
 that slice, with `stats` `end: bt_controller_failed` and the line as `detail` (§9). The guest's
 `esp_bt_controller_init` has returned an error by then, and the guest would go on with no
 controller.
@@ -1197,7 +1203,7 @@ controller has no pins and no line rate, so its input is not `uart_rx`: `console
 bytes a USB host sends the guest, the example's `help\n`. Its output is `console` (5.7).
 
 From `t` the bytes are the host's. The message goes into the input queue (section 8), and when it
-comes due the runner hands `data` to esp32sim's `serial_input` (`esp-soc/src/soc.rs:218`), with no
+comes due the runner hands `data` to esp32sim's `serial_input` (`esp-soc/src/soc.rs:224`), with no
 pacing, since USB has no character time the guest could see. esp32sim cuts it into USB packets of
 64 bytes and puts the next one in the controller's RX FIFO, with its interrupt, once the guest has
 read the one before (`UsbSerialJtag::host_input`), as Arduino's HWCDC driver needs. It holds at
@@ -1393,16 +1399,19 @@ sleep that the reset of its wake ends before the next boundary is sent at that r
 `reset`, with the reset as `latest`. A boot sleeps once, since its wake is a reset, so the runner
 sends at most one `sleep` a boot, and the harness takes a second one as the runner breaking the
 protocol (`the runner sent a second sleep in boot 3`). The runner sends the timer's due time in no
-field: the wake's `reset` comes at it, within one of esp32sim's rounds (6.1). A sleep with the RTC
-watchdog on is a sleep too, though the runner does not step through it in long steps (6.1);
+field: the wake's `reset` comes at it, within one of esp32sim's rounds (6.1). A sleep the RTC
+watchdog counts through is a sleep too, though the runner does not step through it in long steps
+(6.1);
 `--realtime` (12.1) changes nothing here. While the supply is off the chip does not sleep. On the
 S3 the wake's `reset` can come up to 32,768 bus cycles (137 µs) after the alarm's tick: its bus
 checks the alarm when it delivers the device time it defers.
 
-**What the runner reads.** On the classic ESP32 the chip is in deep sleep when `SLEEP_EN` (bit 31 of
-RTC_CNTL_STATE0) and `DG_WRAP_PD_EN` (bit 31 of RTC_CNTL_DIG_PWC) are set, which esp32sim's
-`enter_deep_sleep` asks to enter one, and both cores wait with no interrupt enabled, as its
-`peripheral_event` leaves them (`esp32/src/sleep.rs`, `esp32/src/soc.rs`). Once esp32sim's wake has
+**What the runner reads.** On the classic ESP32 the chip is in deep sleep when esp32sim's
+`RtcCntl::deep_sleep` is set, which its `enter_deep_sleep` sets when the guest writes `SLEEP_EN`
+(bit 31 of RTC_CNTL_STATE0) with `DG_WRAP_PD_EN` (bit 31 of RTC_CNTL_DIG_PWC) set, from
+mikroverk/esp32sim#491 on, and which every reset clears, and both cores wait with no interrupt
+enabled, as its `peripheral_event` leaves them (`esp32/src/sleep.rs`, `esp32/src/soc.rs`). The two
+bits themselves outlive a warm reset in the middle of a sleep, and the boot after it is awake. Once esp32sim's wake has
 cleared `SLEEP_EN` and asked for the reset, which the runner takes after the slice, the chip still
 counts as asleep until it does. The wakes are WAKEUP_ENA, the field of RTC_CNTL_WAKEUP_STATE from
 bit 11, whose bits ESP-IDF v5.5 names in `components/esp_hw_support/port/esp32/include/soc/rtc.h`:
@@ -1644,7 +1653,8 @@ cycles (section 3); while the board's supply is off the guest does not run, and 
 millisecond is left out (5.17). While no event is unacknowledged, so that `B` has no `latency` term yet, a
 slice is also at most `latency` long: an event in it sets `B = t + latency`, and the callback
 that records it cannot stop `run`, so a longer slice would carry the guest past that `B`.
-Without `--realtime`, while the chip is in a deep sleep with the RTC watchdog off, neither the
+Without `--realtime`, while the chip is in a deep sleep the RTC watchdog does not count through
+(off, or on the classic ESP32 held by `WDT_PAUSE_IN_SLP`), neither the
 next millisecond nor `latency` ends a slice: its digital domain is off, so no route changes and
 nothing is recorded, and the only event, the wake, stops `run` at its cycle with the `reset`. On the
 S3, C3 and C6 esp32sim parks the cores alone and lets the other peripherals run through the sleep.
@@ -1659,7 +1669,7 @@ slow ticks before the timer's alarm, and esp32sim's idle rounds run the rest and
 the alarm's tick; what the peer sees is the run it would see without the steps, but for a wake up
 to one idle round, 512 CPU cycles, from where it would come (on the S3, up to its 32,768 bus cycles
 of deferred device time). Under `--realtime`, and with the RTC
-watchdog on, a sleep's slices end as an awake chip's do
+watchdog counting through the sleep, a sleep's slices end as an awake chip's do
 ([decision](decisions/runner.md#a-deep-sleep-runs-in-long-steps-of-the-rtc-to-just-short-of-its-alarm)). With a
 `latency` of `0` a slice is one bus cycle until the next event, which is slow: `hello_world`
 runs at about 30 wall seconds per emulated second on an M2 Pro, against 0.3 with a `latency` of
@@ -1687,7 +1697,7 @@ round is counted in CPU cycles and rounded up into bus cycles (`cpu_cycles_for_b
 `esp32/src/soc.rs:120-122`), so the runner gets control at some `T ≥ B` less than one CPU cycle
 later. A CPU cycle is 1 bus cycle at 240 MHz, 1.5 at 160 MHz (ESP-IDF's default for the ESP32),
 3 at 80 MHz and 6 at the 40 MHz XTAL the chip boots from (`cpu_scale_half`,
-`esp32/src/periph.rs:1202-1205`), so `T` is in the bus cycle of `B` itself at 240 MHz and up to 1, 2
+`esp32/src/periph.rs:1205-1208`), so `T` is in the bus cycle of `B` itself at 240 MHz and up to 1, 2
 or 5 bus cycles after it at the others. In nanoseconds `T − B` also holds the rounding of `B` up
 to a whole bus cycle (section 3), under 4.2 ns, so it stays below 25 ns. Three consequences, all
 hidden from the peer:
@@ -1701,7 +1711,7 @@ hidden from the peer:
 - an input stamped after `T` takes effect where the slice that ends at its cycle stops, by the
   same bound.
 
-`Machine::run_until_cycle` (`esp-soc/src/machine.rs:1056-1068`) stops exactly and would look like the
+`Machine::run_until_cycle` (`esp-soc/src/machine.rs:1064-1076`) stops exactly and would look like the
 better tool, but it schedules core 0 only, and the classic ESP32 has two cores.
 
 The slices also replace `BoardModel::next_deadline` as the way to stop for `B` while the guest
@@ -1753,7 +1763,7 @@ the runner at or before its `t` (rule 1).
 | `SIGTERM` or `SIGINT` | ends the slice in progress (at most one emulated millisecond, or the rest of a deep sleep, a few wall microseconds), or at once if it is waiting for the peer's turn or, under `--realtime`, for wall time on its own clock (12.2). A sleep inside esp32sim's pacing comes to its end first, which is about 2 ms at most but for the board kept off from power-on (12.2); sends the events and `warn`s not yet sent, `stats` with `end: signal`, closes | 0 |
 | any other `Stop` (`esp-soc/src/soc.rs:9`: `MaxInsns`, `Breakpoint`, `Unimplemented`, `Simcall`, `Ebreak`, `Watch`, `Exceptions`, `CostModel`, `CostModelLifecycle`) | events not yet sent, `stats` with `end: emulator` and the variant, closes | 1 |
 | under `--no-bt`, the guest calls `esp_bt_controller_init`, which the runner's stub answers with `ESP_ERR_NOT_SUPPORTED` | ends the slice the call came in, sends events not yet sent, `stats` with `end: bt_controller`, closes | 5 |
-| under `--bt`, esp32sim notes that it could not start the guest's Bluetooth controller (5.22): `BLE controller init does not match the guest calling convention`, `BLE controller init crosses a noncontiguous flash mapping`, `BLE cannot read trampoline memory`, `load: address …` (the trampoline not written), `controller task creation failed: …`, and on the C6 `BLE init is not mapped to flash`, `BLE init crosses a noncontiguous flash mapping`, `native initialization step …` | ends the slice the line came in, sends events not yet sent, `stats` with `end: bt_controller_failed` and the line as `detail`, closes | 6 |
+| under `--bt`, esp32sim notes that it could not start the guest's Bluetooth controller (5.22): `BLE controller init does not match the guest calling convention`, `BLE controller init crosses a noncontiguous flash mapping`, `BLE cannot read trampoline memory`, `load: address …` (the trampoline not written), `controller task creation failed: …`, and on the C6 `BLE init is not mapped to flash`, `BLE init crosses a noncontiguous flash mapping`, `native initialization step …`, `VHCI initialization …` | ends the slice the line came in, sends events not yet sent, `stats` with `end: bt_controller_failed` and the line as `detail`, closes | 6 |
 | usage error, or an image or ROM that cannot be loaded | nothing on the socket (it may not be connected yet) | 2 |
 | protocol error by the peer: malformed or oversized line, unknown `type`, version or chip mismatch, late `t`, wrong `ack`, `quiet_until` not after the `sync`, a `baud` of `0`, a `watch` with a pin the chip does not have, a message the runner does not implement yet, `eth_rx` without either Wi-Fi mode (`eth_rx without --wifi or --wifi-sta`), `wifi_ap` without `--wifi` (`wifi_ap without --wifi`), or `wifi_ap` in station mode (`wifi_ap with --wifi-sta: there is no virtual access point to switch`), an `eth_rx` frame outside 14 to 1518 bytes (`eth_rx: an Ethernet frame of N bytes; one without FCS has 14 to 1518`), `hci_rx` without `--bt` (`hci_rx without --bt`), an `hci_rx` packet outside 1 to 496 bytes (`hci_rx: an H4 packet of N bytes; esp32sim's VHCI carries 1 to 496`), an `on` that is not `true` or `false`, `sd_card` without `--sd-spi` (`sd_card without --sd-spi`), an `image` that is not a string, `sd_fault` or `sd_clear` without `--sd-spi` (`sd_fault without --sd-spi`, `sd_clear without --sd-spi`), an `sd_fault` that 5.20 does not allow (an `op` or `action` it does not list, an erase that fails, a `delay` missing, out of range or with `error`, a `count` out of range, `blocks` that are not `[first, last]`, an `id` in use already), `flash_dump` without `--flash-out` (`flash_dump without --flash-out`), `flash_write` with the board's supply on (`flash_write with the supply on`) | `stats` with `end: protocol_error`, closes | 3 |
 | the peer is gone: the connection failed, the socket closed, a read or write failed, the peer's turn took longer than `--peer-timeout`, or a write made no progress for that long (in or outside a turn) | nothing more | 4 |
@@ -1834,7 +1844,7 @@ its route, `gpio_out`, `reset`, `sync`, `uart_rx`, `gpio_in`, `release`, and `qu
 the FIFO write.
 
 #325 landed in mikroverk/esp32sim#388 with a wire format of its own, version 1, in esp32sim's
-command-line crate (`cli/src/socket_board.rs`, `docs/socket-board.md` at `dbd421a`), which the
+command-line crate (`cli/src/socket_board.rs`, `docs/socket-board.md` at `b6d2b84`), which the
 runner does not depend on ([decision](decisions/runner.md#the-esp32sim-command-line-crate-is-not-a-dependency)).
 `esp32sim --board socket:PATH` (or `tcp:HOST:PORT`) connects to a peer that listens, as the
 runner does, on the classic ESP32, the ESP32-S3 and the ESP32-C6 (mikroverk/esp32sim#453), for the
@@ -1897,9 +1907,11 @@ Section 4.1 of the plan is superseded by this document. What changed, and why:
    emulator's own stops (1) and usage errors (2).
 10. **Slices instead of `next_deadline`** (6.1). Plan 4.2 makes `B` a term of
     `SocketBoard::next_deadline` so that an idle guest does not "jump to the next timer" past it.
-    At the pin that cannot happen: the idle skip is capped at `IDLE_CHUNK`, 512 CPU cycles
-    (`esp32/src/soc.rs:24`, `esp-soc/src/machine.rs:739`), and the classic bus never defers device
-    ticks (`can_defer` keeps its default `false`, `esp-soc/src/soc.rs:178`). What does stand in the
+    At the pin that cannot happen: the idle skip goes to the bus's next deadline at most, past
+    `IDLE_CHUNK`, 512 CPU cycles (`esp32/src/soc.rs:24`), on the classic chip from
+    mikroverk/esp32sim#489 on (`idle_skip_limit`, `esp32/src/soc.rs:141-144`), but never past
+    `max_cycles`, the slice's end (`esp-soc/src/machine.rs:739`), and the classic bus never defers device
+    ticks (`can_defer` keeps its default `false`, `esp-soc/src/soc.rs:184`). What does stand in the
     way is that board callbacks cannot reach the bus, which `uart_cfg`, the drop warnings and `adc`
     need; the run loop's slices give it to them and stop for `B` as well. For #11 this means:
     `SocketBoard` implements `uses_uart_pins`, `uart_tx` and `gpio_output_at` (recording only),
@@ -1981,9 +1993,9 @@ time need their own design" (plan, finding 11).
 ### 12.1 The runner under `--realtime`
 
 `--realtime` sets `machine.rt.enabled`, which is all esp32sim's flag of the same name does
-(`cli/src/lib.rs:1261`), though only once the guest has run 2¹⁶ bus cycles (12.2), and the
+(`cli/src/lib.rs:1290`), though only once the guest has run 2¹⁶ bus cycles (12.2), and the
 runner's `hello` says `clock: wall`. esp32sim paces `run` itself (`Machine::rt_pace`,
-`esp-soc/src/machine.rs:1231-1256`): every 2¹⁶ bus cycles, 273 emulated µs, it compares emulated
+`esp-soc/src/machine.rs:1239-1264`): every 2¹⁶ bus cycles, 273 emulated µs, it compares emulated
 time since power-on with the wall time since its first such check, which takes the wall instant
 of that check as emulated time 0 (`wall_start`, set by `get_or_insert_with(Instant::now)`). It
 sleeps while emulated time is more than 2 ms ahead, lets the guest run as fast as it can while it

@@ -403,7 +403,8 @@ nothing wakes a chip without its supply. It counts the link's `resets`, and call
 `HeldClock.wait_for_event` with the condition that one more has come, which returns that boot
 from `boots`, the description `a wake from deep sleep`, and `WAKE_LATENCY_NS`, 1 ms. The runner
 ends a slice at every whole emulated millisecond while the chip runs, and, without `--realtime`
-and with the RTC watchdog off, ends a deep sleep's slices neither there nor at the latency
+and with the RTC watchdog off or, on the classic ESP32, held by `WDT_PAUSE_IN_SLP`, ends a deep
+sleep's slices neither there nor at the latency
 (protocol §6.1), so that latency adds no slice: the runner moves the RTC through the sleep in long
 steps, and the test takes none of the 100 ms steps `wait_until` would take. Before the sleep it
 costs more turns than `wait_until`: every event the link sends but the console's bytes,

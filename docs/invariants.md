@@ -471,14 +471,15 @@ that references to its number keep their meaning.
   slice in it, the runner moves the RTC through it in long steps to short of its alarm, and the wake
   still comes in esp32sim's first idle round at or after the alarm's tick, through a `reset` at its
   cycle, with the turn its latency calls for after it. An awake chip is not stepped through; a
-  sleep with the RTC watchdog on, and any sleep under `--realtime`, keeps an awake chip's slice
-  ends.
+  sleep the RTC watchdog counts through (on, and on the classic ESP32 not held by
+  `WDT_PAUSE_IN_SLP`), and any sleep under `--realtime`, keeps an awake chip's slice ends.
   `runner/src/session/tests.rs::a_deep_sleep_is_one_slice_to_its_wake`,
   `runner/src/session/tests.rs::a_deep_sleep_without_a_wake_goes_on_to_the_block_point`,
   `runner/src/session/tests.rs::a_deep_sleep_the_run_loop_cannot_step_through_keeps_its_slices`,
   `runner/src/session/tests.rs::realtime_paces_a_deep_sleep_like_any_other_stretch`,
   `runner/src/session/tests.rs::on_the_emulator_a_skipped_sleep_wakes_at_the_tick_of_its_alarm`,
   `runner/src/session/tests.rs::on_the_emulator_only_a_deep_sleep_is_skipped`,
+  `runner/src/session/tests.rs::on_the_emulator_a_sleep_whose_rtc_watchdog_pauses_is_stepped_through_to_the_timer_wake`,
   `runner/src/chip/tests.rs::deep_sleep_on_the_s3::a_skipped_sleep_wakes_at_the_tick_of_its_alarm`
   (and `deep_sleep_on_the_c3`, `deep_sleep_on_the_c6`),
   `runner/src/chip/tests.rs::deep_sleep_on_the_s3::only_a_deep_sleep_is_skipped` (and on the C3
@@ -2138,6 +2139,19 @@ that references to its number keep their meaning.
      (and on the C3 and C6),
      `tests/test_chips.py::TestOnESP32S3::test_each_boot_is_named_as_the_firmware_s_esp_reset_reason`
      (and on the C3 and C6)
+- **338.** On the classic ESP32 the RTC watchdog in deep sleep does what two ESP32-D0WDQ6 boards
+     do: a stage set to reset the system resets nothing and the timer wakes the chip,
+     `DEEPSLEEP_RESET`; a stage set to reset the RTC domain ends the sleep with `RTCWDT_RTC_RESET`
+     (16), and the next boot finds `SLEEP_EN` and `DG_WRAP_PD_EN` clear and records a sleep only
+     when it goes into one; `WDT_PAUSE_IN_SLP` holds the watchdog until the timer wakes the chip,
+     and such a sleep is stepped through. The runner takes the chip as in deep sleep from
+     esp32sim's `RtcCntl::deep_sleep` with both cores parked, so a boot after a warm reset in the
+     middle of a sleep, which keeps both sleep bits set, is awake.
+     `tests/test_rtc_watchdog.py::test_the_rtc_watchdog_in_deep_sleep_resets_as_on_the_chip`,
+     `runner/src/session/tests.rs::on_the_emulator_a_sleep_whose_rtc_watchdog_pauses_is_stepped_through_to_the_timer_wake`,
+     `runner/src/session/tests.rs::on_the_emulator_the_rtc_watchdog_s_system_reset_stage_does_not_end_a_deep_sleep`,
+     `runner/src/session/tests.rs::on_the_emulator_the_rtc_watchdog_s_rtc_reset_ends_a_deep_sleep_and_clears_its_bits`,
+     `runner/src/session/tests.rs::on_the_emulator_a_warm_reset_in_a_deep_sleep_keeps_its_bits_and_ends_it`
 - **333.** While the test watches resets, a reset the firmware caused that `allow` does not name
      ends the test's wait with `UnexpectedReset` at the first turn after it, before the wait asks
      its condition again: a condition the reboot made true does not hide it. The error names the
@@ -2793,6 +2807,11 @@ clones, and rejection of serial distributed execution before accessing hardware.
   `runner/src/chip/tests.rs::the_c6_resets_warm_with_the_peers_cause_and_hint`,
   `runner/src/chip/tests.rs::the_p4_resets_warm_with_the_peers_cause_and_hint`,
   `runner/src/chip/tests.rs::the_s31_resets_warm_with_the_peers_cause_and_hint`
+- **339.** On the classic ESP32 `board.reset(kind="rtc_wdt")` returns RTC_CNTL, its STORE
+  registers and the RTC slow-clock counter to their power-on values, as the RTC watchdog's reset
+  does on the chip, and keeps RTC slow memory; `board.reset(kind="panic")` keeps all three.
+  `tests/test_rtc_watchdog.py::test_the_rtc_watchdog_s_reset_returns_the_rtc_registers_to_power_on`,
+  `runner/src/session/tests.rs::on_the_emulator_the_rtc_watchdog_s_warm_reset_returns_the_rtc_registers_to_power_on`
 - **314.** A `chip_reset` carries `cause` and `hint` only when warm: without them it is the EN
   pulse, and the runner refuses a `hint` without a `cause`, cause 1, a value over 32 bits and a
   cause the chip's ROM does not report; the harness's decoder refuses the first three too.

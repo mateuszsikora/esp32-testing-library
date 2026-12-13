@@ -140,7 +140,7 @@ the containers, and once inside each, which builds. With `IDF_LOCAL=1` it runs o
      ([`http_request`](#http_request)), `pppos_client` what `firmware/pppos_client/prepare.py`
      prints ([Pinned esp-protocols source](#pinned-esp-protocols-source)), `nmea_reader` is `$PWD/firmware/nmea_reader`,
      `gpio_echo` `$PWD/firmware/gpio_echo`, `sd_remount` `$PWD/firmware/sd_remount`, `modem_at`
-     `$PWD/firmware/modem_at`, `modem_recovery` `$PWD/firmware/modem_recovery`, `nvs_reader` `$PWD/firmware/nvs_reader`, `websocket_client` `$PWD/firmware/websocket_client`, `uart_rate_switch` `$PWD/firmware/uart_rate_switch`, `reset_reasons` `$PWD/firmware/reset_reasons`, `i2c_devices` `$PWD/firmware/i2c_devices`, `rgb_panel`, `rgb_panel_psram` and `rgb_panel_bounce` `$PWD/firmware/rgb_panel`, and `softap` `$PWD/firmware/softap`, the working directory being the repository's
+     `$PWD/firmware/modem_at`, `modem_recovery` `$PWD/firmware/modem_recovery`, `nvs_reader` `$PWD/firmware/nvs_reader`, `websocket_client` `$PWD/firmware/websocket_client`, `uart_rate_switch` `$PWD/firmware/uart_rate_switch`, `reset_reasons` `$PWD/firmware/reset_reasons`, `rtc_watchdog` `$PWD/firmware/rtc_watchdog`, `i2c_devices` `$PWD/firmware/i2c_devices`, `rgb_panel`, `rgb_panel_psram` and `rgb_panel_bounce` `$PWD/firmware/rgb_panel`, and `softap` `$PWD/firmware/softap`, the working directory being the repository's
      root: in
      the container `/project/firmware/nmea_reader`, in a local build the checkout's own path), the
      build directory `$out/IMAGE/build`, or `$out/IMAGE/build-CHIP` for `IMAGE@CHIP`, whose
@@ -188,7 +188,7 @@ next build is still incremental; the marker, removed first, is what says it fini
 
 The Makefile's `firmware` target runs `FIRMWARE_OUT= firmware/build.sh`; the pattern rule
 `firmware/%/build/esp32tl-built` runs `FIRMWARE_OUT= firmware/build.sh $*`, and `test` depends on
-`$(FIRMWARE_IMAGES:%=firmware/%/build/esp32tl-built)` with `FIRMWARE_IMAGES := hello_world console_repl nmea_reader gpio_echo sdspi sd_remount modem_at modem_recovery nvs_reader pppos_client mqtt_session http_request http_server websocket_client persistence ota_state timer_wake reset_reasons i2c_devices deep_sleep bt_spp_initiator bt_spp_initiator_psram bt_spp_ota bt_spp_ota_v2 hello_world_8mb uart_rate_switch`. `determinism` depends on
+`$(FIRMWARE_IMAGES:%=firmware/%/build/esp32tl-built)` with `FIRMWARE_IMAGES := hello_world console_repl nmea_reader gpio_echo sdspi sd_remount modem_at modem_recovery nvs_reader pppos_client mqtt_session http_request http_server websocket_client persistence ota_state timer_wake reset_reasons rtc_watchdog i2c_devices deep_sleep bt_spp_initiator bt_spp_initiator_psram bt_spp_ota bt_spp_ota_v2 hello_world_8mb uart_rate_switch`. `determinism` depends on
 the markers of `nmea_reader`, `pppos_client`, `mqtt_session`, `http_request` and `bt_spp_initiator`,
 and of the `position_tracker` example. `firmware/bt_spp_ota_v2/build/esp32tl-built` has
 `firmware/bt_spp_ota/build/esp32tl-built` as an order-only prerequisite, so that `make -j` builds
@@ -547,6 +547,37 @@ the same boots `tests/test_reset_reasons.py` checks: the resets come at 0.045, 0
 12, 12 and 5; the panic's and the task watchdog's hints survive esp32sim's chip reset in
 `RTC_CNTL_STORE6`, so the image prints `ESP_RST_PANIC` and `ESP_RST_TASK_WDT` where the ROM says
 `SW_CPU_RESET` for all three software resets.
+
+## `rtc_watchdog`
+
+`firmware/rtc_watchdog/main/main.c` depends on `esp_hw_support` (`esp_sleep.h`, `soc/rtc.h` for
+`rtc_time_get`), `hal` (`hal/wdt_hal.h`) and `soc` (`soc/rtc_cntl_reg.h`), and uses ESP-IDF's
+default `sdkconfig` and partition table; it is built for the classic ESP32 only. `IMAGES` holds it
+after `reset_reasons`, before `bt_spp_ota`, so `bt_spp_ota_v2` stays four places after it. Its boot
+count is `boots` in `RTC_NOINIT_ATTR`, beside a marker, `MAGIC` (`0x5e5510f1`): a power-on, or a marker
+that is not there, starts it at 0. `arm` is `wdt_hal_init(&wdt, WDT_RWDT, 0, false)`, which turns
+the watchdog off with every stage and sets `WDT_PAUSE_IN_SLP`, then, unless asked to keep it,
+`REG_CLR_BIT(RTC_CNTL_WDTCONFIG0_REG, RTC_CNTL_WDT_PAUSE_IN_SLP)` as `tools/sleep_reset_probe`
+does, `wdt_hal_config_stage(&wdt, WDT_STAGE0, STAGE_TICKS, action)` with `STAGE_TICKS` 75,000 slow
+ticks, 0.5 s of esp32sim's 150 kHz RTC slow clock, and `wdt_hal_enable`. `sleep_ms` prints the
+interval, arms the timer wake with `esp_sleep_enable_timer_wakeup` and calls
+`esp_deep_sleep_start()`. `RTC_CNTL_STORE0` is the register the image writes: ESP-IDF's
+`esp_rom/esp32/include/esp32/rom/rtc.h` lists it as reserved, and nothing of ESP-IDF's writes it.
+`rtc_time_get()` reads the RTC slow-clock counter.
+
+What it proves on esp32sim is what two ESP32-D0WDQ6 v1.0 boards measured for mikroverk/esp32sim#491
+(EX276), from the pin `b6d2b84` on: the RESET_SYSTEM stage of its first boot resets nothing and
+the second boot is the timer wake, cause 5; the RESET_RTC stage of the second ends the 2 s sleep
+0.5 s in with cause 16, after which `SLEEP_EN` and `DG_WRAP_PD_EN` read 0; with
+`WDT_PAUSE_IN_SLP` the third boot's stage does not fire and the fourth is the timer wake; a panic's
+reset keeps `STORE0` and the counter, and the RTC watchdog's returns both to their power-on
+values while `boots` goes on. Measured with ESP-IDF v5.3.6 at the pin `b6d2b84`, in the run
+`tests/test_rtc_watchdog.py` makes, of the board's time: each boot's line ends 44.6 ms into it;
+boot 2 starts at 1.0446 s, 1 s after the first sleep began; boot 3, cause 16, at 1.5908 s,
+0.499987 s after the line before the second sleep, where the 2 s timer would have woken it at
+3.09 s; boot 4 at 2.6354 s, 1 s after the third sleep began, the paused stage never firing. The
+counter reads 6,679 ticks at power-on, 163,605 after the 1 s sleep, 6,680 after each cause 16,
+and 172,645 after the panic's reset, which kept it. Three runs gave the same times.
 
 ## `i2c_devices`
 
@@ -1240,7 +1271,7 @@ top of each build directory, `config/sdkconfig.json`, and the `.bin` and `.elf` 
 |---|---|---|---|
 | `IDF_VERSION` | script constant | `v5.3.6` | the ESP-IDF tag of the container |
 | `CONTAINER` | script constant | `espressif/idf:$IDF_VERSION@sha256:cee52f0c4fdaf088992a7a739f5993154e95cf1d3ab61c24f5b40e6d56a3a070` | the image the build runs in, pinned by digest (a multi-arch index) |
-| `IMAGES` | script constant | `hello_world console_repl nmea_reader gpio_echo sdspi sd_remount modem_at modem_recovery nvs_reader pppos_client mqtt_session http_request http_server websocket_client persistence ota_state timer_wake reset_reasons i2c_devices deep_sleep bt_spp_initiator bt_spp_ota bt_spp_initiator_psram hello_world_8mb uart_rate_switch bt_spp_ota_v2` | the images, in build order; `project_of` maps each to its project |
+| `IMAGES` | script constant | `hello_world console_repl nmea_reader gpio_echo sdspi sd_remount modem_at modem_recovery nvs_reader pppos_client mqtt_session http_request http_server websocket_client persistence ota_state timer_wake reset_reasons rtc_watchdog i2c_devices deep_sleep bt_spp_initiator bt_spp_ota bt_spp_initiator_psram hello_world_8mb uart_rate_switch bt_spp_ota_v2` | the images, in build order; `project_of` maps each to its project |
 | `FIRMWARE_OUT` | environment | `firmware/` | where `IMAGE/build/` goes; empty means the default; `/out` inside the container |
 | `IDF_LOCAL` | environment | unset | `1` builds with the ESP-IDF of the calling shell |
 | `ESP32TL_CONTAINER` | environment, set by the host side | unset | marks the container side and names the image it records |
@@ -1266,7 +1297,7 @@ of PlatformIO's core directory hashes the same lines. Changing any of them, or a
 
 | Message | Cause |
 |---|---|
-| `unknown image 'NAME'; the images are: hello_world console_repl nmea_reader gpio_echo sdspi sd_remount modem_at modem_recovery nvs_reader pppos_client mqtt_session http_request http_server websocket_client persistence ota_state timer_wake reset_reasons i2c_devices deep_sleep bt_spp_initiator bt_spp_ota bt_spp_initiator_psram hello_world_8mb uart_rate_switch bt_spp_ota_v2` | an argument not in `IMAGES`; nothing written |
+| `unknown image 'NAME'; the images are: hello_world console_repl nmea_reader gpio_echo sdspi sd_remount modem_at modem_recovery nvs_reader pppos_client mqtt_session http_request http_server websocket_client persistence ota_state timer_wake reset_reasons rtc_watchdog i2c_devices deep_sleep bt_spp_initiator bt_spp_ota bt_spp_initiator_psram hello_world_8mb uart_rate_switch bt_spp_ota_v2` | an argument not in `IMAGES`; nothing written |
 | `ESP32TL_CONTAINER is set outside a container; unset it` | `ESP32TL_CONTAINER` set and no `/.dockerenv`; nothing written |
 | `IDF_LOCAL=1 needs ESP-IDF in the environment: source $IDF_PATH/export.sh first` | `IDF_LOCAL=1` without `idf.py` on `PATH` or without `IDF_PATH`; nothing written |
 | `needs Docker, or IDF_LOCAL=1 to build with a local ESP-IDF` | no `docker` on `PATH`; nothing written |
@@ -1325,7 +1356,7 @@ write their arguments to `$FAKE_LOG`, with a `PATH` holding only them and `cat`,
   `hello_world` and `sdspi` from the fake `IDF_PATH`, `nmea_reader`, `gpio_echo`, `sd_remount`,
   `modem_at`, `modem_recovery` and `nvs_reader` from `firmware/`, `pppos_client` from what a fake `python3` prints,
   `mqtt_session`, `http_server`, `websocket_client`, `persistence`, `ota_state`, `timer_wake`,
-  `reset_reasons` and `i2c_devices` from `firmware/`,
+  `reset_reasons`, `rtc_watchdog` and `i2c_devices` from `firmware/`,
   `http_request`
   from its copy, `.http_request-v9.9.9` in the output directory, which holds the fake example's
   `CMakeLists.txt`, and `deep_sleep`, `bt_spp_initiator`, `bt_spp_initiator_psram` and

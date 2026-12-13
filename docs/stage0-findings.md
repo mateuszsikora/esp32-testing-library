@@ -283,6 +283,10 @@ did end the board's sleep in about 1 s (cause 16). Both bits then read zero on t
 one in the simulator. The watchdog-free control consistently gave cause 5, timer wake 4,
 `SLEEP_EN=0` and `DG_WRAP_PD_EN=1` on both targets.
 
+From the pin `b6d2b84` (mikroverk/esp32sim#491) on, esp32sim matches the board in both runs: the
+`RESET_SYSTEM` stage resets nothing and the timer wakes the chip (cause 5), and after cause 16 both
+bits read zero ([runner](features/runner-technical.md#deep-sleep-on-each-chip)).
+
 **Board UART0 (host seconds since EN reset), `RESET_SYSTEM`**
 
 ```text

@@ -626,8 +626,9 @@ def test_the_count_survives_a_power_cut(board: Board):
   restarts, through a power-on reset, and the rest of the board keeps its power. On a board that
   is off it raises `BoardOff: the board is off: board.reset() resets a board that is on`.
 - `board.reset(kind=...)` resets the chip warm instead, as the event `kind` names would, at the
-  board's time now: the chip restarts as after its own panic, watchdog or brownout, and SRAM, the
-  RTC memories (`RTC_NOINIT_ATTR`) and the RTC registers keep what the firmware wrote there. The
+  board's time now: the chip restarts as after its own panic, watchdog or brownout, and SRAM and
+  the RTC memories (`RTC_NOINIT_ATTR`) keep what the firmware wrote there, and so do the RTC
+  registers, but after `"rtc_wdt"` on the classic ESP32. The
   next boot finds the reset cause and the reset-reason hint ESP-IDF's own path leaves, so its
   `esp_reset_reason()` and `board.boot.idf_reason` are the kind's. `kind="en"`, the default, is
   the EN pulse above. A crash counter or a boot-loop guard in RTC memory, a clock carried across
@@ -653,11 +654,17 @@ def test_the_count_survives_a_power_cut(board: Board):
   call it. The run's log says `board.reset(kind='panic')`. On the ESP32-S31, esp32sim makes SRAM
   and the LP memory again at every reset of the chip, the firmware's own too, so nothing in RAM
   or RTC memory survives one there. `"rtc_wdt"` is a reset of the RTC domain on the chip, which
-  clears its registers and its timer; esp32sim's chip reset does not tell it from the others, so
-  here the RTC registers and the RTC timer keep what they had, all but the hint register, which
-  reads 0 as on the chip. A firmware that reads an RTC register or the RTC timer after `ESP_RST_WDT`
-  sees here what it would not on the chip. TODO(owner): whether RTC memory (`RTC_NOINIT_ATTR`)
-  survives the RTC watchdog's reset on the chip; esp32sim keeps it. Any other `kind` raises
+  returns its registers and its timer to their power-on values and keeps RTC memory. On the
+  classic ESP32 esp32sim does the same, as two ESP32-D0WDQ6 boards measured it
+  (mikroverk/esp32sim#491): after `"rtc_wdt"` RTC_CNTL, its STORE registers and the RTC timer read
+  as at power-on, and RTC memory, `RTC_NOINIT_ATTR` included, keeps what the firmware wrote
+  ([`tests/test_rtc_watchdog.py`](../../tests/test_rtc_watchdog.py)). esp32sim's power-on values of
+  about twenty RTC_CNTL registers differ from the chip's (`RTC_CNTL_STATE0` among them), and SENS
+  and RTC_IO keep their contents, which was not measured on the chip. On the ESP32-S3, C3, C6 and
+  P4 esp32sim's chip reset does not tell `"rtc_wdt"` from the others, so there the RTC registers
+  and the RTC timer keep what they had, all but the hint register, which reads 0 as on the chip,
+  and a firmware that reads an RTC register or the RTC timer after `ESP_RST_WDT` sees what it would
+  not on the chip. Any other `kind` raises
   `ValueError: board.reset: kind is 'en', 'panic', 'task_wdt', 'int_wdt', 'rtc_wdt' or 'brownout',
   not 'sw'`, and resets nothing.
 
@@ -876,7 +883,7 @@ What each kind of restart keeps, on esp32sim:
 | RAM, `.noinit` (`__NOINIT_ATTR`) included | kept, but on the ESP32-S31 | zeroed | zeroed |
 | RTC memory (`RTC_NOINIT_ATTR`) | kept, but on the ESP32-S31 | zeroed | zeroed |
 | PSRAM | zeroed | zeroed | zeroed |
-| The RTC timer | runs on, after `"rtc_wdt"` too, which resets it on the chip | starts at 0 | starts at 0 |
+| The RTC timer | runs on; after `"rtc_wdt"` it starts at 0 on the classic ESP32, as on the chip, and runs on on the other chips | starts at 0 | starts at 0 |
 | SD card: its files | kept | kept | kept |
 | SD card: its state | kept | kept | uninitialised: the driver mounts it again |
 | GNSS receiver model | sends on | sends on | silent while off; then sends again, with the fix the test gave it |
@@ -1844,9 +1851,13 @@ def test_reports_after_its_sleep(board: Board):
   board runs to the wake in one stretch, and an hour's sleep costs no more of the test's turns
   than a second's, and on esp32sim's classic ESP32 next to no more wall time, with the RTC
   watchdog off: a day of 15-minute sleeps takes about 7 s, the boots' time
-  ([periodic wake example](examples-user.md#periodic-wake)); with it on, the sleep is not stepped
-  through, and the watchdog counts through it
-  ([esp32sim backend](esp32sim-backend-user.md#how-a-run-goes)). The S3, C3 and C6 are stepped
+  ([periodic wake example](examples-user.md#periodic-wake)), and also with it on but held in the
+  sleep by `WDT_PAUSE_IN_SLP`, which ESP-IDF's `wdt_hal_init` sets; with it counting through the
+  sleep, the sleep is not stepped through
+  ([esp32sim backend](esp32sim-backend-user.md#how-a-run-goes)). There, as on the chip, a stage
+  set to reset the CPU or the system resets nothing and the timer still wakes the chip, and a
+  stage set to reset the RTC domain ends the sleep with `RTCWDT_RTC_RESET` (16), a boot that is no
+  wake. The S3, C3 and C6 are stepped
   through as the classic chip is, but not while their RTC watchdog is on (the S3's and C3's), a
   frame waits in the radio's queue, or the S3's RGB panel runs: such a sleep's wall time grows
   with its length, and on two of them by much more than on the classic chip. A 15-minute sleep
@@ -1917,8 +1928,8 @@ def test_sleeps_for_the_two_seconds_it_armed(board: Board):
   between about `d - 0.4 ms - 1 ms` and `d` plus the RTC's lag, as the example above checks with a
   margin. On the S3 the wake can come up to 137 µs later still, where esp32sim's bus next checks
   its deferred device time. A sleep armed for any other source than the timer (or, on the classic
-  ESP32, EXT0) alone is recorded with what it armed and never wakes on esp32sim. A sleep with the
-  RTC watchdog on is a sleep too.
+  ESP32, EXT0) alone is recorded with what it armed and never wakes on esp32sim. A sleep the RTC
+  watchdog counts through is a sleep too.
 - `board.next_sleep()` is a [described condition](#described-conditions), a
   `Condition[Sleep | None]`, for the first sleep after the call. It consumes nothing, and returns
   the same `Sleep` each time it is asked. A timeout names it: `NeverHappened: the next deep sleep

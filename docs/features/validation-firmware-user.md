@@ -52,6 +52,7 @@ whatever `FIRMWARE_OUT` the shell exports, because the tests read the images the
 | `persistence` | `firmware/persistence`: counts its boots in NVS, RTC memory, RAM and on an SD card, prints them with its reset reason and the `note` a test wrote in NVS, and restarts itself once ([below](#persistence)) |
 | `ota_state` | `firmware/ota_state`: copies its app to the next OTA slot, boots it, marks it valid, then does it again and rolls back, reporting its state at each step ([below](#ota_state)) |
 | `timer_wake` | `firmware/timer_wake`: sleeps in deep sleep twice with a 2 s timer wake, counting its boots in RTC memory ([below](#timer_wake)) |
+| `rtc_watchdog` | `firmware/rtc_watchdog`: the classic ESP32's RTC watchdog armed into deep sleep, then RTC_CNTL across the resets a test gives it ([below](#rtc_watchdog)) |
 | `reset_reasons` | `firmware/reset_reasons`: prints `esp_reset_reason()` by name at each boot and resets the next way, through `esp_restart()`, a panic, a task watchdog's panic and a 100 ms deep sleep ([below](#reset_reasons)) |
 | `i2c_devices` | `firmware/i2c_devices`: talks to four addresses of one I2C bus with ESP-IDF's `i2c_master`, an expander's port, an EEPROM, a part with 8-bit registers and an address nobody answers, prints each result, then answers changes of a register ([below](#i2c_devices)) |
 | `deep_sleep` | ESP-IDF's `examples/system/deep_sleep`, unmodified, with its own `sdkconfig.defaults`, for target `esp32`: sleeps 20 s at a time with a timer wake, and reports after each wake how long it slept ([below](#deep_sleep)) |
@@ -108,7 +109,8 @@ The images that need what esp32sim does not model on these chips, a wake from de
 than its timer (`deep_sleep`, which arms EXT1 and touch pads beside it, and on the P4 and the S31
 any wake, `timer_wake` among them) or Bluetooth Classic (`bt_spp_initiator`), are not built for
 them, nor `sd_remount`, whose SD card `sdspi` covers on
-these chips, nor, for the P4 and the S31, an SD card (`sdspi`), I2C devices
+these chips, nor `rtc_watchdog`, whose RTC watchdog in deep sleep esp32sim models as measured on
+the classic ESP32 alone, nor, for the P4 and the S31, an SD card (`sdspi`), I2C devices
 (`i2c_devices`) and those that need a UART
 route (`nmea_reader`), Wi-Fi (`http_request`) or Bluetooth (`gatt_server`, `gatt_client`,
 `gatt_security_server`)
@@ -370,6 +372,32 @@ the fourth boot does what ESP-IDF does when one fires with `trigger_panic`, the 
 `tests/test_reset_reasons.py` runs it, and `tests/test_chips.py` runs the image of each other chip:
 on the S3, the C3 and the C6 through all five boots, on the P4 and the S31 to the sleep, through
 the first four.
+
+## `rtc_watchdog`
+
+`rtc_watchdog` checks the classic ESP32's RTC watchdog armed into deep sleep, and what the RTC
+watchdog's reset leaves of RTC_CNTL. Build it with `firmware/build.sh rtc_watchdog`; `make
+firmware` and `make test` include it. It is built for the classic ESP32 only. At every boot it
+adds one to a count in RTC memory that no reset initialises (`RTC_NOINIT_ATTR`), which a power-on
+starts again, and prints the count, the ROM's reset reason, the wake cause, `SLEEP_EN` and
+`DG_WRAP_PD_EN` as `app_main` finds them, `RTC_CNTL_STORE0` and the RTC slow-clock counter:
+
+```text
+rtc_watchdog: boot=3 rom=16 wake=0 SLEEP_EN=0 DG_WRAP_PD_EN=0 STORE0=0x00000000 rtc=6680
+```
+
+| Boot | What it does | Line |
+|---|---|---|
+| 1 | arms RTC watchdog stage 0 to reset the system after 0.5 s, counting in sleep (`WDT_PAUSE_IN_SLP` cleared), and sleeps with a 1 s timer wake | `rtc_watchdog: sleeping 1000 ms` |
+| 2 | the same with a stage that resets the RTC domain too, and a 2 s timer wake | `rtc_watchdog: sleeping 2000 ms` |
+| 3 | the same stage with `WDT_PAUSE_IN_SLP` set, as ESP-IDF's `wdt_hal_init` leaves it, and a 1 s timer wake | `rtc_watchdog: sleeping 1000 ms` |
+| 4 and after | writes `0x5e5510f1` into `RTC_CNTL_STORE0` and returns from `app_main` | `rtc_watchdog: waiting` |
+
+On esp32sim, as on two ESP32-D0WDQ6 boards, the second boot is a timer wake (`rom=5`), the third
+the RTC watchdog's reset (`rom=16`), and the fourth a timer wake again.
+`tests/test_rtc_watchdog.py` runs it, and resets it from its fourth boot with
+`board.reset(kind="panic")` and `board.reset(kind="rtc_wdt")`. The example line is the third
+boot's on esp32sim.
 
 ## `i2c_devices`
 
