@@ -1,0 +1,132 @@
+"""Compare the host CPU two runners spend on the same guest, workload by workload (#402).
+
+    .venv/bin/python tools/idle_skip/measure.py BEFORE AFTER [--pairs N] [--out DIR] [WORKLOAD ...]
+
+BEFORE and AFTER are runner binaries, typically one build of the same source against two esp32sim
+pins. Each WORKLOAD (`idle`, `modem`, `bt`, `wifi`; all four when none is named) is a test of
+tools/idle_skip/workloads.py, run N times with each runner (3 by default) in alternating pairs,
+BEFORE then AFTER, then AFTER then BEFORE, so that a drift in the host's load falls on both alike.
+Each run is `python -m pytest` with `ESP32TL_RUNNER` set to the runner, `ESP32TL_IDLE_SIM_REV`
+to the esp32sim revision its `--runtime-version` gives (workloads.py makes the backend take it),
+and a pytest-embedded log directory of its own under DIR (`build/idle-skip` unless given). The
+runner's end line,
+`esp32tl-runner: end: ... (W s wall, N resets, K turns, I instructions, S slices, U s user CPU)`
+(docs/features/runner-user.md), is read from the runner's output there, `popen-*.log`.
+
+Every run of a workload must pass and must have run the same guest as the first: the same
+instructions, end time, slices and console. A difference is printed as `✗ <what>` and the script
+exits 1. Otherwise it prints, per workload, the emulated seconds, the guest's instructions, the
+slices, and the median user CPU seconds per emulated second of each runner, with the change from
+BEFORE to AFTER. The median: load on the host only adds CPU time (cache misses, frequency), and the
+median of a few runs ignores the one that met it. Standard library only.
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import re
+import shutil
+import statistics
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent.parent
+WORKLOADS = ("idle", "modem", "bt", "wifi")
+END = re.compile(
+    r"esp32tl-runner: end: (?P<cause>.*) at (?P<t>[\d.]+) s \((?P<wall>[\d.]+) s wall, "
+    r"(?P<resets>\d+) resets, (?P<turns>\d+) turns, (?P<insns>\d+) instructions, "
+    r"(?P<slices>\d+) slices, (?P<cpu>[\d.]+) s user CPU\)"
+)
+
+
+def run(runner: Path, workload: str, out: Path) -> dict[str, str | bytes]:
+    """One run of `workload` with `runner`; its end line's fields and the guest's console."""
+    if out.exists():
+        shutil.rmtree(out)
+    out.mkdir(parents=True)
+    console = out / "console"
+    version = subprocess.run(
+        [str(runner), "--runtime-version"], capture_output=True, text=True, check=True
+    ).stdout.split()
+    env = dict(
+        os.environ,
+        ESP32TL_RUNNER=str(runner),
+        ESP32TL_IDLE_CONSOLE=str(console),
+        ESP32TL_IDLE_SIM_REV=version[-1],
+    )
+    cmd = [
+        sys.executable,
+        "-m",
+        "pytest",
+        str(ROOT / "tools" / "idle_skip" / "workloads.py"),
+        "-k",
+        f"test_{workload}",
+        "-q",
+        "-p",
+        "no:cacheprovider",
+        f"--root-logdir={out / 'logs'}",
+        f"--basetemp={out / 'tmp'}",
+    ]
+    done = subprocess.run(cmd, cwd=ROOT, env=env, capture_output=True, text=True)
+    if done.returncode != 0:
+        sys.exit(f"✗ {workload} with {runner}: pytest exited {done.returncode}\n{done.stdout}")
+    ends = [
+        match
+        # the runner's own output; dut.log has it again, beside pytest-embedded's lines
+        for log in (out / "logs").rglob("popen-*.log")
+        for match in END.finditer(log.read_text(errors="replace"))
+    ]
+    if len(ends) != 1:
+        sys.exit(f"✗ {workload} with {runner}: {len(ends)} end lines under {out / 'logs'}")
+    fields: dict[str, str | bytes] = dict(ends[0].groupdict())
+    fields["console"] = console.read_bytes()
+    return fields
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser.add_argument("before", type=Path)
+    parser.add_argument("after", type=Path)
+    parser.add_argument("workloads", nargs="*", metavar="WORKLOAD")
+    parser.add_argument("--pairs", type=int, default=3)
+    parser.add_argument("--out", type=Path, default=ROOT / "build" / "idle-skip")
+    args = parser.parse_args()
+    unknown = sorted(set(args.workloads) - set(WORKLOADS))
+    if unknown:
+        parser.error(f"unknown workload {unknown[0]}: not one of {', '.join(WORKLOADS)}")
+    runners = {"before": args.before.resolve(), "after": args.after.resolve()}
+    status = 0
+    print(
+        "| Workload | Emulated s | Instructions | Slices |"
+        " CPU s per emulated s, before | after | Change |"
+    )
+    print("| --- | ---: | ---: | ---: | ---: | ---: | ---: |")
+    for workload in args.workloads or WORKLOADS:
+        cpu: dict[str, list[float]] = {"before": [], "after": []}
+        first: dict[str, str | bytes] | None = None
+        for pair in range(args.pairs):
+            order = ("before", "after") if pair % 2 == 0 else ("after", "before")
+            for name in order:
+                fields = run(runners[name], workload, args.out / workload / f"{name}-{pair}")
+                if first is None:
+                    first = fields
+                for key in ("t", "insns", "slices", "console"):
+                    if fields[key] != first[key]:
+                        print(f"✗ {workload}: {name} run {pair} differs in {key} from the first")
+                        status = 1
+                cpu[name].append(float(fields["cpu"]))
+        assert first is not None
+        seconds = float(first["t"])
+        b, a = (statistics.median(cpu[n]) / seconds for n in ("before", "after"))
+        print(
+            f"| {workload} | {seconds:.0f} | {first['insns']!s} | {first['slices']!s} |"
+            f" {b:.4f} | {a:.4f} | {(a - b) / b:+.1%} |",
+            flush=True,
+        )
+    return status
+
+
+if __name__ == "__main__":
+    sys.exit(main())

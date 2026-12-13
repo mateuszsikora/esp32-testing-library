@@ -1162,6 +1162,46 @@ in the peer's turn, on a protocol error or a `stop`, leaves the rest of that tur
 Linux a Unix socket closed with unread input resets the connection: the peer's read to end of file
 then fails with `ECONNRESET` instead of returning `stats`.
 
+### Where the host time goes on the classic ESP32
+
+While both cores wait in `waiti`, esp32sim's `Machine::run` moves time on in idle steps, each
+followed by the bus's `after_round`. A step is at most `Machine::idle_chunk` CPU cycles
+(`esp-soc/src/machine.rs:739`), and never past `max_cycles`, which `run_until` sets to the slice's
+end. On the classic ESP32, from the pin `b6d2b84` on (mikroverk/esp32sim#489), that bound is the
+bus's `idle_skip_limit` (`esp32/src/soc.rs:141-144`), 2³¹ − 1 bus cycles in CPU cycles, instead of
+`IDLE_CHUNK`, 512 CPU cycles (`esp32/src/soc.rs:24`): the step goes straight to the bus's
+`next_deadline` (timer groups, LEDC, RMT, queued UART input, the board), so an idle stretch is one
+step instead of one per 512 cycles. `idle_skip_limit` is 0, which keeps the 512-cycle chunk, in deep
+sleep and while `untimed_activity` holds (`esp32/src/periph.rs:1251-1255`): an MCPWM unit clocked,
+an I2S port streaming, the RTC watchdog enabled (WDTCONFIG0 bit 31), or the Wi-Fi MAC clocked with
+something attached to the air side. `idle_chunk` also keeps the chunk while the machine has an
+observer, real-time pacing or esp32sim's web UI (`esp-soc/src/machine.rs:1045-1048`). The other
+chips have no `idle_skip_limit` (its default is 0, `esp-soc/src/soc.rs:180`) and keep their chunk:
+512 CPU cycles on the S3 (`esp32s3/src/soc.rs:23`), 64 on the C3, the C6, the P4 and the S31.
+
+What that means for each configuration of the runner on the classic chip:
+
+| Configuration | Idle steps | Why |
+|---|---|---|
+| no `--wifi`, `--wifi-sta` or `--realtime`, whatever else: `--board` with `watch` and `uart_cfg`, UART models, `--sd-spi`, `--i2c-device`, `--bt`, `--no-bt`, `--flash-out` | to the next deadline | the runner adds no observer (`add_observer`), function probe or web UI in any mode. The board's hooks (`SocketBoard`, `CardBoard`) and the `--no-bt` stub (`Machine::stubs`) are not observers. `SocketBoard` reports no `next_deadline`: what the peer drives reaches the chip at a slice boundary, and a slice ends at each input's time (`slice_end`) |
+| `--wifi` or `--wifi-sta` | 512 cycles while the guest's Wi-Fi MAC is clocked; to the next deadline while it is not | `attach_wifi` attaches esp32sim's access point and the Ethernet relay, so the link is never detached. A station in modem sleep, ESP-IDF's default `WIFI_PS_MIN_MODEM`, gates the MAC's clock between beacons (DPORT `WIFI_CLK_EN`, `esp32/src/periph.rs:1135-1138`): in `http_request`'s first 60 s, 2 298 of the guest's writes to those registers left the clock off |
+| `--realtime` | 512 cycles, from `PACING_FROM` on | `start_pacing` turns on esp32sim's pacing (`rt.enabled`) |
+| firmware that streams I2S, clocks MCPWM, or keeps the RTC watchdog on | 512 cycles while it does | `untimed_activity`. ESP-IDF's startup disables the RTC watchdog unless `CONFIG_BOOTLOADER_WDT_DISABLE_IN_USER_CODE` is set; no validation image or example sets it, nor do the Arduino-ESP32 3.3.4 libraries (`sdkconfig`) |
+| deep sleep | not `run` at all while `sleeps_through` holds; 512 cycles while it does not (the RTC watchdog on) | the run loop steps through the sleep with `sleep_until` ([Deep sleep on each chip](#deep-sleep-on-each-chip)); esp32sim's `idle_skip_limit` is 0 in deep sleep |
+| the supply off | not `run` at all | `idle_until` sets the bus's cycle |
+
+The skip never goes past a slice's end, so how long the slices are bounds what it saves. An awake
+slice ends at the next millisecond of emulated time, and, while nothing is unacknowledged, at the
+peer's `latency` (`slice_end`): 100 µs with the `bt` fixture. Each slice costs the runner its
+boundary (`boundary`, `feed_console`) and one `run_until`. The end line counts the slices
+(`session::SLICES`): one per boundary that starts a `run_until`, an `idle_until` with the supply off
+or a `sleep_until` in deep sleep, so not the boundary that ends the run. Measured with
+`tools/idle_skip` (stage 0 findings, "Idle skip on the classic ESP32"): the skip cut the runner's
+user CPU per emulated second by about 68 % on an idle image and on a modem session, 52 % with `bt`
+and 43 % with `wifi`, with the guest's instructions and console unchanged. With `bt` the 100 µs
+bound is about a third of what is left. The slice bounds stay, and why: decision "The run loop keeps
+its slice bounds under esp32sim's idle skip".
+
 ## --realtime
 
 `--realtime` sets `Options.realtime`, and needs `--board`. Without it nothing below happens: no wall
@@ -1241,7 +1281,9 @@ The command line and the usage text: [runner-user.md](runner-user.md#run-an-imag
   - `esp32tl-runner: stop: {VARIANT} at {seconds:.6} s ({wall:.1} s wall, {reboots} resets)`
   - `esp32tl-runner: the emulator stopped before --max-seconds: {stop:?}`
   - with `--board`, instead of the last two: `esp32tl-runner: end: {cause} at {seconds:.6} s
-    ({wall:.1} s wall, {resets} resets, {turns} turns)`, and
+    ({wall:.1} s wall, {resets} resets, {turns} turns, {instructions} instructions, {slices}
+    slices, {cpu:.2} s user CPU)`, with `Machine::insns`, `session::SLICES` and `user_cpu`
+    (`getrusage(RUSAGE_SELF)`'s `ru_utime`), and
     `esp32tl-runner: end: cannot connect to the peer at {board}: {error}` when the connection
     fails
 - The socket, with `--board`: NDJSON both ways, as [the protocol](../protocol.md) specifies;

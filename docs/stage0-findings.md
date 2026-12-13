@@ -350,6 +350,44 @@ receiver was sending an epoch's sentences, a frame was answered only after the l
 each answer named the frame's class and id, then two zero bytes. The probe sends no command that
 saves the receiver's configuration: no CFG-CFG, `$PCAS00` or CFG-RST.
 
+## Idle skip on the classic ESP32
+
+On 2026-12-13, `tools/idle_skip/measure.py` compared two builds of the same runner source (#402),
+one against esp32sim `dbd421a` and one against `b6d2b84`, which has mikroverk/esp32sim#489: the
+classic ESP32's idle steps go to the next deadline instead of 512 CPU cycles each
+([runner](features/runner-technical.md#where-the-host-time-goes-on-the-classic-esp32)). Each
+workload ran three times with each runner, in alternating pairs, on an Apple M2 Pro laptop under
+other work (load average 5 to 6, 12 cores); the images are this repository's, built in the pinned
+v5.3.6 container. The table gives the median of the runner's user CPU seconds over the emulated
+seconds. Every run of a workload had the same guest instructions, end time, slices and console, with
+either runner.
+
+| Workload | Emulated s | Guest instructions | Slices | CPU s per emulated s, `dbd421a` | `b6d2b84` | Change |
+|---|---:|---:|---:|---:|---:|---:|
+| `idle`: `hello_world`, its 10 s countdown and restart over and over | 300 | 203 241 809 | 300 027 | 0.0227 | 0.0072 | −68.2 % |
+| `modem`: `mqtt_session` with the modem model, PPP and an MQTT session kept alive, no `wifi` | 120 | 73 929 428 | 121 204 | 0.0227 | 0.0073 | −68.1 % |
+| `bt`: `bt_spp_initiator` with `bt` and no peer: one 38.4 s inquiry, then idle | 60 | 37 976 084 | 600 031 | 0.0297 | 0.0142 | −52.2 % |
+| `wifi`: `http_request` on the harness's access point, a GET every 10 s or so | 60 | 95 972 091 | 60 002 | 0.0347 | 0.0197 | −43.3 % |
+
+- **The skip is the whole difference.** A third build at `b6d2b84` with `idle_skip_limit`
+  returning 0, patched locally and not kept, used as much CPU as `dbd421a` on all four workloads
+  (one pair each: 0.0236, 0.0236, 0.0308 and 0.0360 s per emulated second).
+- **`wifi` gains too.** The Wi-Fi MAC keeps the 512-cycle chunk only while it is clocked, and the
+  station's modem sleep gates its clock between beacons. A build that printed each write to DPORT
+  `WIFI_CLK_EN` (`esp32/src/periph.rs:1135-1138`) saw 5 762 writes in the `wifi` run's 60 s, 2 298
+  of them leaving the clock off.
+- **With `bt` the slices bound the gain.** The peer's 100 µs `latency` makes 10 000 slices per
+  emulated second, against 1 000 without it. The same `bt` run with a `latency` of 1 ms
+  (`ESP32TL_IDLE_BT_LATENCY_NS=1000000`; other HCI timing, so other instructions: 37 974 941) used
+  0.0108 s per emulated second at `b6d2b84` against 0.0157 with 100 µs in the run that followed
+  it: the 9 000 extra slices cost about 0.5 µs each, a third of the runner's CPU on this workload.
+  At 1 000 slices per second that cost would be about 7 % of the idle workload's CPU (estimated
+  from it, not measured).
+- #229's entry P3 gave −8.7 % for the skip, with esp32sim's chunk raised to 2²⁰ cycles, on an
+  awake production image with a 1 ms Bluetooth `latency`, over 300 emulated seconds: another
+  guest, with other work between its idle stretches, so the two figures do not compare. The skip
+  saves only the time both cores wait.
+
 ## Reproducing
 
 Build in the ESP-IDF v5.3.6 container from the table above. For an example, copy it out of
@@ -471,6 +509,34 @@ runner/target/release/esp32tl-runner --chip esp32 \
   --flash-at 0x8000=$B/partition_table/partition-table.bin \
   --flash-at 0x10000=$B/sleep_reset_probe.bin --max-seconds 15
 ```
+
+### Idle skip (#402)
+
+Build the four images, then the runner at each esp32sim revision from the same source. The second
+build takes the pin out of `runner/Cargo.toml` and `runner/Cargo.lock` at a commit before #402
+moved it (`git show 97e354f6:runner/Cargo.toml`), into a copy of `runner/` with its own target
+directory:
+
+```sh
+firmware/build.sh hello_world mqtt_session bt_spp_initiator http_request
+(cd runner && cargo build --release --locked) && cp runner/target/release/esp32tl-runner /tmp/after
+mkdir /tmp/before-src && cp -R runner/src runner/build.rs runner/rust-toolchain.toml /tmp/before-src/
+git show 97e354f6:runner/Cargo.toml > /tmp/before-src/Cargo.toml
+git show 97e354f6:runner/Cargo.lock > /tmp/before-src/Cargo.lock
+(cd /tmp/before-src && cargo build --release --locked) && cp /tmp/before-src/target/release/esp32tl-runner /tmp/before
+.venv/bin/python tools/idle_skip/measure.py /tmp/before /tmp/after --pairs 3
+```
+
+The table was measured on #402's runner source on `97e354f6`, before #401 changed `runner/src` for
+mikroverk/esp32sim#491. The source after it, on `16896dc7`, still builds against `dbd421a`: one pair
+of each workload there, under a load average of 15, gave the same instructions, slices and consoles,
+and −67.8 %, −68.1 %, −48.0 % and −43.9 %. The script prints the table above and exits 1 if any run
+differs from the first of its workload in its instructions, end time, slices or console.
+`ESP32TL_IDLE_BT_LATENCY_NS=1000000` before the last command, with `bt` as its only workload, gives
+the `bt` run with a 1 ms `latency`. The control without the skip makes `esp32::soc`'s
+`idle_skip_limit` return 0 in a copy of esp32sim at `b6d2b84`, with the runner's esp32sim
+dependencies pointing at it by `path` and `build.rs` setting `ESP32SIM_REV` to
+`b6d2b8430d8d1ebff5c8bc51b3b368835c73c0db`, since the lock file then has no esp32sim source.
 
 ### CASIC probe (#333)
 

@@ -552,7 +552,7 @@ of them says esp32sim could not start the controller, the run ends at the end of
 
 ```text
 [ble] controller task creation failed: 0x3ffea240
-esp32tl-runner: end: esp32sim could not start the guest's Bluetooth controller: controller task creation failed: 0x3ffea240 at T s (W s wall, N resets, K turns)
+esp32tl-runner: end: esp32sim could not start the guest's Bluetooth controller: controller task creation failed: 0x3ffea240 at T s (W s wall, N resets, K turns, I instructions, S slices, U s user CPU)
 ```
 
 and exit code 6. What the guest did in the rest of that slice still reaches the peer. The lines
@@ -644,7 +644,7 @@ the run: `stats` with `end: bt_controller` ([protocol, section 9](../protocol.md
 then
 
 ```text
-esp32tl-runner: end: the guest called esp_bt_controller_init, and the run has no --bt: it has no Bluetooth controller at 0.117000 s (0.1 s wall, 0 resets, 1 turns)
+esp32tl-runner: end: the guest called esp_bt_controller_init, and the run has no --bt: it has no Bluetooth controller at 0.117000 s (0.1 s wall, 0 resets, 1 turns, I instructions, S slices, U s user CPU)
 ```
 
 and exit code 5. What the guest did in the rest of that slice, as `bt_spp_initiator`'s
@@ -746,12 +746,17 @@ With `--board`, every run that gets past loading ends with one line naming its c
 whatever ended it but a second signal:
 
 ```text
-esp32tl-runner: end: CAUSE at T s (W s wall, N resets, K turns)
+esp32tl-runner: end: CAUSE at T s (W s wall, N resets, K turns, I instructions, S slices, U s user CPU)
 ```
 
-W counts from the connection, K is the number of turns the peer had. A run that cannot connect
-prints `esp32tl-runner: end: cannot connect to the peer at BOARD: ERROR`, with `BOARD` as given
-to `--board`, and nothing after it.
+W counts from the connection, K is the number of turns the peer had, I the instructions the guest
+ran on all its cores, S the slices the run loop ran (see "Where the host time goes" in [the
+technical document](runner-technical.md#where-the-host-time-goes-on-the-classic-esp32)), and U the
+user CPU seconds of the runner's process, all its threads (`getrusage`, two decimals). On the
+emulated clock (no `--realtime`, no real source on a route, no bridge on a network), I and S are the
+same in every run of the same test; W and U are always the host's. A run that cannot connect prints
+`esp32tl-runner: end: cannot connect to the peer at BOARD: ERROR`, with `BOARD` as given to
+`--board`, and nothing after it.
 
 | Exit code | Meaning | What stderr shows last |
 |---|---|---|
@@ -807,7 +812,7 @@ does for a process that ends however it ends (`SIGKILL` included), the run ends 
 signal, at the end of the slice in progress, but as the peer gone: no `stats`, the line
 
 ```text
-esp32tl-runner: end: the peer at BOARD is gone: end of file on --parent-fd: the process that started the runner has ended at T s (W s wall, N resets, K turns)
+esp32tl-runner: end: the peer at BOARD is gone: end of file on --parent-fd: the process that started the runner has ended at T s (W s wall, N resets, K turns, I instructions, S slices, U s user CPU)
 ```
 
 and exit code 4. With `--flash-out` the flash is written first, as for any end. The runner ends
@@ -912,6 +917,15 @@ tracks each gap.
 - **Images for the P4 and the S31** need ESP-IDF v5.5 or later for the P4 and v6.1 for the S31
   (`idf.py --preview set-target esp32s31`): the validation images are built with v5.5.4 and v6.1
   ([validation firmware](validation-firmware-user.md)).
+- **Idle time on the classic ESP32.** From the pin `b6d2b84` (mikroverk/esp32sim#489), while both
+  cores wait for an interrupt the classic chip's time moves straight to the next timer or input
+  instead of 512 CPU cycles at a time: an idle image takes about 68 % less host CPU per emulated
+  second, a run with `--bt` about 52 % less, the guest running the same instructions. `--realtime`
+  keeps the 512-cycle steps, and so does `--wifi` or `--wifi-sta` while the guest's Wi-Fi MAC is
+  clocked, a firmware's I2S stream, MCPWM or RTC watchdog while it runs. The other chips step
+  through idle time as before: 512 CPU cycles at a time on the S3, 64 on the C3, C6, P4 and S31.
+  What runs get which, and what the slices cost:
+  [the technical document](runner-technical.md#where-the-host-time-goes-on-the-classic-esp32).
 
 ## See also
 

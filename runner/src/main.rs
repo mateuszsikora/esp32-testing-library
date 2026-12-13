@@ -13,7 +13,9 @@
 //! `esp32tl-runner: stop: VARIANT at T s (W s wall, N resets)`, naming the `Stop` that ended it
 //! (T: emulated seconds, six decimals; W: wall seconds, one decimal). With `--board`, every end of
 //! a run that starts, a failed connection included, prints
-//! `esp32tl-runner: end: CAUSE at T s (W s wall, N resets, K turns)` instead. The exit codes
+//! `esp32tl-runner: end: CAUSE at T s (W s wall, N resets, K turns, I instructions, S slices, U s
+//! user CPU)` instead: I counts the guest's instructions on every core, S the run loop's slices,
+//! U the runner's user CPU time. The exit codes
 //! (protocol §9):
 //!
 //! - 0: the run reached `--max-seconds` (`Stop::Halted`); with `--board` also a `stop` from the
@@ -324,14 +326,29 @@ fn run_with_board<T: Target>(
             format!("esp32sim could not start the guest's Bluetooth controller: {line}")
         }
     };
+    // tools/idle_skip/measure.py reads this line: a change to its format changes its `END` too
     eprintln!(
-        "esp32tl-runner: end: {cause} at {:.6} s ({:.1} s wall, {} resets, {} turns)",
+        "esp32tl-runner: end: {cause} at {:.6} s ({:.1} s wall, {} resets, {} turns, {} instructions, {} slices, {:.2} s user CPU)",
         m.machine_ref().seconds(),
         wall.elapsed().as_secs_f64(),
         stats.resets,
-        stats.turns
+        stats.turns,
+        m.machine_ref().insns(),
+        session::SLICES.load(std::sync::atomic::Ordering::Relaxed),
+        user_cpu()
     );
     ExitCode::from(end.exit_code())
+}
+
+/// The user CPU time this process has had, all its threads together, in seconds.
+fn user_cpu() -> f64 {
+    // SAFETY: `libc::rusage` is plain integers, for which all zeroes is a valid value
+    let mut usage = unsafe { std::mem::zeroed::<libc::rusage>() };
+    // SAFETY: `usage` is a valid, writable `rusage`
+    if unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut usage) } != 0 {
+        return 0.0;
+    }
+    usage.ru_utime.tv_sec as f64 + usage.ru_utime.tv_usec as f64 / 1e6
 }
 
 /// `--max-seconds` in bus cycles.

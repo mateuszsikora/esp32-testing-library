@@ -2025,3 +2025,28 @@ guest can see, where a read of esp32sim's array changes nothing.
 **Rejected:** a read of the cache's array in the runner, beside esp32sim's, which the first version
 of this change proposed upstream as `Cache::flash`: esp32sim's own save (`--flash-file`, #470) had
 the same gap, and its `read_flash` is where both now read.
+
+## The run loop keeps its slice bounds under esp32sim's idle skip
+
+Status: decided (#402)
+
+From the pin `b6d2b84` on, esp32sim's classic ESP32 skips idle time to the next deadline
+(mikroverk/esp32sim#489), but never past a slice's end: `run_until` sets `max_cycles` there. An
+awake slice still ends at the next millisecond of emulated time and, while nothing is
+unacknowledged, at the peer's `latency` (`slice_end`). Measured with `tools/idle_skip`
+([stage 0 findings](../stage0-findings.md#idle-skip-on-the-classic-esp32)), the skip cut the
+runner's CPU per emulated second by about 68 % on an idle image and on a modem session, 52 % with
+`bt` and 43 % with `wifi`; with `bt`'s 100 µs latency the extra slices are about a third of what is
+left, and at one slice per millisecond the boundaries would be about 7 % of an idle run's.
+
+**Rejected:** a longer slice while the guest idles. The millisecond is what the protocol promises
+the peer: the console is stamped at the end of the slice that brought it, at most 1 ms after the
+guest wrote it, and an `uptime` load is placed between two boundaries
+([protocol 6.1](../protocol.md#61-how-the-runner-meets-the-block-point), 5.24). The `latency`
+bound is there because the callback that records an event cannot stop `run`: a longer slice
+would carry the guest past `B = t + latency`, and a peer's answer stamped there would be late
+(protocol 6, rule 2).
+
+**Postponed:** ending a slice at an event the guest makes rather than at `latency` ahead of it,
+which needs esp32sim to let a board callback stop `run` at a cycle (#229, P4). With `bt` that is
+the third left after the skip; an upstream ask needs the maintainer's yes.

@@ -70,7 +70,7 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::convert::Infallible;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 /// The most UARTs a chip has: a chip with fewer reports the others' routes as disabled.
@@ -83,6 +83,13 @@ const MS: u64 = 1_000_000;
 /// esp32sim's first pacing check comes in the first round, with pacing on, at or after this many
 /// bus cycles since power-on (`rt.last_check` starts at 0): pacing starts no sooner (protocol 12.2).
 const PACING_FROM: u64 = 1 << 16;
+
+/// The slices the run loop has run in this process, each from one slice boundary to the next
+/// through one `run_until`, `idle_until` (the supply off) or `sleep_until` (a deep sleep); the
+/// boundary that ends the run starts none. The end line gives them (`main`), for telling the host
+/// time the boundaries take from the emulator's. A counter of the process, not of the protocol's
+/// `stats`, which the peer reads.
+pub static SLICES: AtomicU64 = AtomicU64::new(0);
 
 /// The machine, as the run loop needs it.
 pub trait Guest {
@@ -724,6 +731,7 @@ impl<'a, G: Guest, L: Link> Session<'a, G, L> {
             if now >= self.opts.end_cycle {
                 return Err(End::MaxSeconds);
             }
+            SLICES.fetch_add(1, Ordering::Relaxed);
             if self.off {
                 self.guest.idle_until(self.slice_end(now));
                 continue;
