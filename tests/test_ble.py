@@ -1,9 +1,9 @@
-"""Bluetooth LE through the harness: ESP-IDF's Bluedroid GATT examples, unmodified, on the ESP32-S3
-and the ESP32-C3 (`firmware/build.sh --chips`), against the test's `BleCentral` and `BlePeripheral`
-on `bt.air`. `gatt_server` is found, connected to, read, written and notifies; `gatt_client` finds
-the test's peripheral, connects, discovers, writes and is notified; `gatt_security_server` pairs
-Just Works and keeps the bond across a reset of the firmware. The ESP32-C6 waits for esp32sim's
-hooks of ESP-IDF v5.5.x (#229, G5). Needs `make firmware` (the `--chips` images)."""
+"""Bluetooth LE through the harness: ESP-IDF's Bluedroid GATT examples, unmodified, on the ESP32-S3,
+the ESP32-C3 and the ESP32-C6 (`firmware/build.sh --chips`; ESP-IDF v5.3.6 on the S3 and C3, v5.5.4
+on the C6), against the test's `BleCentral` and `BlePeripheral` on `bt.air`. `gatt_server` is
+found, connected to, read, written and notifies; `gatt_client` finds the test's peripheral,
+connects, discovers, writes and is notified; `gatt_security_server` pairs Just Works and keeps the
+bond across a reset of the firmware. Needs `make firmware` (the `--chips` images)."""
 
 from pathlib import Path
 
@@ -21,9 +21,14 @@ from esp32tl.interfaces.bluetooth import TAP_SOURCE, Bluetooth
 from esp32tl.interfaces.console import Console
 from esp32tl.units import ms, seconds
 
-CHIPS = [("esp32s3", "esp32-s3-devkitc"), ("esp32c3", "esp32-c3-devkitm")]
+CHIPS = [
+    ("esp32s3", "esp32-s3-devkitc"),
+    ("esp32c3", "esp32-c3-devkitm"),
+    ("esp32c6", "esp32-c6-devkitc"),
+]
 
-# What gatt_server advertises and serves (examples/bluetooth/bluedroid/ble/gatt_server, v5.3.6):
+# What gatt_server advertises and serves (examples/bluetooth/bluedroid/ble/gatt_server, the same in
+# v5.3.6, the S3's and C3's, and v5.5.4, the C6's):
 # two services, 0x00FF and 0x00EE, each with one characteristic that reads 0xDEEDBEEF and
 # notifies 15 bytes, 0 to 14, when a central subscribes.
 SERVER_NAME = "ESP_GATTS_DEMO"
@@ -202,4 +207,4 @@ def on_chip(chip: str, profile: str) -> type:
     return Tests
 
 
-TestBleOnESP32S3, TestBleOnESP32C3 = (on_chip(*chip) for chip in CHIPS)
+TestBleOnESP32S3, TestBleOnESP32C3, TestBleOnESP32C6 = (on_chip(*chip) for chip in CHIPS)

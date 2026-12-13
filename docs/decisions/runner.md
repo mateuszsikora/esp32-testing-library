@@ -1866,8 +1866,10 @@ Status: decided (#355)
 
 Under `--bt`, when esp32sim cannot start the guest's Bluetooth controller, it notes one `[ble]` line
 and gives the guest's `esp_bt_controller_init` an error: its trampoline refused or not written into
-the guest's memory (`install`, `esp-soc/src/ble/vhci.rs:184-200` at the pin, `357b0e5`), its task
-not created (`:259`), or on the C6 its native initialization, or from `b6d2b84` on its VHCI one for a Bluedroid host, failed (`esp32c6/src/ble.rs:240-296` at `b6d2b84`).
+the guest's memory (`install`, `esp-soc/src/ble/vhci.rs:184-200`), its task not created (`:259`),
+or on the C6 its trampoline refused (`install`, `esp32c6/src/ble.rs:240`, `:242`) or its native
+initialization, or from `b6d2b84` on its VHCI one for a Bluedroid host, failed (`init_next`,
+`:249-296`); lines at the pin, `b6d2b84`.
 The guest then runs on with no controller. A firmware that takes a missing controller as a runtime
 fault, retrying or reporting its peer lost, does what it would on a board whose peer is gone, and a
 test passes on that, or fails much later on a timeout that does not say why. A consumer's OTA

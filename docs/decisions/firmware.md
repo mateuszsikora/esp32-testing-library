@@ -486,10 +486,11 @@ Status: decided (#236)
 
 `firmware/build.sh --chips` builds `IMAGE@CHIP` entries, each from the classic image's project
 into `firmware/<image>/build-<chip>/`, with `-DIDF_TARGET=<chip>`, in the same pinned v5.3.6
-container: `hello_world`, `console_repl`, `gpio_echo`, `nmea_reader`, `nvs_reader` and
+container (the C6's in v5.5.4 since #403:
+[below](#each-chips-images-are-built-with-the-esp-idf-its-model-needs)): `hello_world`, `console_repl`, `gpio_echo`, `nmea_reader`, `nvs_reader` and
 `http_request` for each of `esp32s3`, `esp32c3` and `esp32c6`, `hello_world_psram` (ESP-IDF's
 `hello_world` with octal PSRAM on) for `esp32s3`, and ESP-IDF's BLE `gatt_server` for `esp32s3` and
-`esp32c3`. These are the images whose tests need only what
+`esp32c3` (and `esp32c6` since #403). These are the images whose tests need only what
 esp32sim models on those chips; deep sleep, an SD card over SPI and Bluetooth Classic are left
 out ([#229](https://github.com/mateuszsikora/esp32-testing-library/issues/229)). `gpio_echo`'s
 Kconfig gives the classic ESP32 its old defaults and the other chips GPIO 6 and 7
@@ -537,19 +538,21 @@ image; and the S3's HWCDC through `framework = espidf`, which is ESP-IDF's drive
 
 ## Each chip's images are built with the ESP-IDF its model needs
 
-Status: decided (#233)
+Status: decided (#233, #403)
 
 The ESP-IDF version is a property of the chip, not of the image: `firmware/build.sh`'s
-`container_of` gives the ESP32-P4 `espressif/idf:v5.5.4` (`P4_CONTAINER`, pinned by digest,
-`sha256:b9f2d6e…`), the ESP32-S31 `espressif/idf:v6.1` (`S31_CONTAINER`, `sha256:81893c7…`), and
-every other chip v5.3.6 (`CONTAINER`). The host side starts one container per version the selected
-entries need, in the order they first need it, each with its own entries; inside, an entry whose
-chip has another container is refused (`<entry> is built in <container>, not in <container>`), so
-that `esp32tl-build.json` never records a container an image was not built for. v6.1 builds the
-S31 only as a preview target, so its entries get `idf.py --preview`. CI builds each new version's
-images in a group of its own, `chips-p4` and `chips-s31`, selected by
-`firmware/build.sh --chips --chip <chips>`, so that a runner pulls one ESP-IDF image, not three; the
-S3, C3 and C6 groups keep their names, which are required checks.
+`container_of` gives the ESP32-C6 and the ESP32-P4 `espressif/idf:v5.5.4` (`V55_CONTAINER`, pinned
+by digest, `sha256:b9f2d6e…`), the ESP32-S31 `espressif/idf:v6.1` (`S31_CONTAINER`,
+`sha256:81893c7…`), and every other chip v5.3.6 (`CONTAINER`). The host side starts one container
+per version the selected entries need, in the order they first need it, each with its own entries;
+inside, an entry whose chip has another container is refused (`<entry> is built in <container>, not
+in <container>`), so that `esp32tl-build.json` never records a container an image was not built
+for. v6.1 builds the S31 only as a preview target, so its entries get `idf.py --preview`. CI builds
+each other version's images in a group of its own, selected by
+`firmware/build.sh --chips --chip <chips>`, so that a runner pulls one ESP-IDF image, not three:
+`chips-p4` builds the P4's and the C6's (`esp32p4,esp32c6`), `chips-s31` the S31's, and
+`chips-1` to `chips-3` the S3's and the C3's. The groups keep their names, which are required
+checks.
 
 Why these versions: v5.3.6's P4 images never get past the ROM in esp32sim (`rst:0x1
 (POWERON),boot:0x30f (SPI_FAST_FLASH_BOOT)` and nothing more, 2026-11-16), while v5.5.4's
@@ -557,15 +560,24 @@ Why these versions: v5.3.6's P4 images never get past the ROM in esp32sim (`rst:
 checks its P4 against v5.5.3 and v5.5.4 (its `docs/esp32p4.md`, goldens `hello-p4` and
 `hello-p4-rev3`). ESP-IDF v5.x has no S31 target; esp32sim builds its S31 images with v6.1
 (`tools/fetch-s31-firmware.sh`), and v6.1's `hello_world` boots there (2026-11-18).
+The C6 moved from v5.3.6 to v5.5.4 for Bluetooth LE (#403): esp32sim's C6 hooks the controller only
+in an image whose `esp_app_desc.idf_ver` is v5.5.x (`supported_idf` in its `esp32c6/src/ble.rs`;
+`--bt …: C6 BLE requires esp_app_desc.idf_ver v5.5.x, got "v5.3.6"`), and from
+mikroverk/esp32sim#492 (`b6d2b84`) on it takes Bluedroid's VHCI there, so ESP-IDF's Bluedroid GATT
+examples run on the C6 unmodified, as on the S3 and C3. esp32sim checked its C6 against v5.5.4 and
+v5.5.5; v5.5.4 is the container the P4 already had, so the change adds no ESP-IDF version. Every
+C6 image moved with it, the one-version-per-chip rule above; `sdspi` writes `dependencies.lock` into
+its project from v5.5 on, so it is copied per version as `http_request` is.
 
 **Rejected:** a version per image, because every image of a chip runs on the same esp32sim model
 and an image for one chip at two versions would be two images; moving every chip to v5.5.x, which
-would rebuild every classic, S3, C3 and C6 image and its goldens for a change none of their tests
-needs (the C6's BLE, #229 G5, is a decision of its own); one container with several ESP-IDF
-installations, which Espressif does not publish and the project would have to maintain.
-
-**Not yet:** the C6's BLE images at v5.5.x
-([#229](https://github.com/mateuszsikora/esp32-testing-library/issues/229), G5).
+would rebuild every classic, S3 and C3 image and its goldens for a change none of their tests needs;
+one container with several ESP-IDF installations, which Espressif does not publish and the project
+would have to maintain. For the C6's BLE (#403): only its GATT images at v5.5.4 and the rest at
+v5.3.6, a version per image again; NimBLE's `bleprph` instead of the Bluedroid examples, which
+esp32sim's C6 took before #492 but only with `CONFIG_BT_NIMBLE_50_FEATURE_SUPPORT=n` (the harness's
+link has no extended advertising), and which would test the C6 with another host than the S3 and C3;
+v5.5.5, which no other chip here uses and would be a fourth container.
 
 ## The P4's images are built for rev ≥ 3, and one for rev < 3
 

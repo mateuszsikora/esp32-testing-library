@@ -241,70 +241,68 @@ def on_chip(chip: str, profile: str, banner: str) -> type:
             with pytest.raises(NeverHappened):
                 board.wait_until(joined, within=seconds(1))
 
-        if chip != "esp32c6":  # esp32sim's C6 hooks want an image of ESP-IDF v5.5.x (#229, G5)
+        @image("gatt_server")
+        def test_a_ble_host_gets_through_its_controller_on_the_air(
+            self, board: Esp32Sim, bt: Bluetooth, console: Console, tmp_path: Path
+        ) -> None:
+            # Bluedroid's own HCI goes through esp32sim's VHCI to the harness's controller,
+            # which answers every command it sends; tests/test_ble.py puts LE peers beside it
+            tap = bt.tap(tmp_path / "hci.btsnoop")
+            board.power_on()
+            console.expect_exact("GATTS_DEMO: Advertising start successfully", timeout=5)
+            assert bt.packets_from_host > 0 and bt.packets_to_host > 0
+            assert bt.unknown_commands() == []
+            # the tap has every packet, Bluedroid's HCI_Reset first
+            assert len(tap.events) == bt.packets_from_host + bt.packets_to_host
+            _, direction, first = tap.events[0]
+            assert (direction, first) == ("out", bytes.fromhex("01030c00"))
+            # the flash holds the application as built, not esp32sim's trampoline over
+            # esp_bt_controller_init (chip::flash_without_trampoline); the C6's dump still
+            # holds it: the runner does not read esp32sim's flash_patch there (#229, G5)
+            assert board.app.app_image is not None
+            built = board.app.app_image.read_bytes()
+            factory = board.flash().partition("factory")[: len(built)]
+            assert (factory == built) is (chip != "esp32c6")
 
-            @image("gatt_server")
-            def test_a_ble_host_gets_through_its_controller_on_the_air(
-                self, board: Esp32Sim, bt: Bluetooth, console: Console, tmp_path: Path
-            ) -> None:
-                # Bluedroid's own HCI goes through esp32sim's VHCI to the harness's controller,
-                # which answers every command it sends; tests/test_ble.py puts LE peers beside it
-                tap = bt.tap(tmp_path / "hci.btsnoop")
-                board.power_on()
-                console.expect_exact("GATTS_DEMO: Advertising start successfully", timeout=5)
-                assert bt.packets_from_host > 0 and bt.packets_to_host > 0
-                assert bt.unknown_commands() == []
-                # the tap has every packet, Bluedroid's HCI_Reset first
-                assert len(tap.events) == bt.packets_from_host + bt.packets_to_host
-                _, direction, first = tap.events[0]
-                assert (direction, first) == ("out", bytes.fromhex("01030c00"))
-                # the flash holds the application as built, not esp32sim's trampoline over
-                # esp_bt_controller_init (chip::flash_without_trampoline)
-                assert board.app.app_image is not None
-                built = board.app.app_image.read_bytes()
-                assert board.flash().partition("factory")[: len(built)] == built
+        def test_without_bt_the_controller_s_start_ends_the_run_naming_board_bluetooth(
+            self, pytester: pytest.Pytester
+        ) -> None:
+            # the runner's stub at esp_bt_controller_init (--no-bt) returns through this
+            # chip's own core: the S3's LX7, the C3's and the C6's RISC-V
+            build = FIRMWARE / "gatt_server" / f"build-{chip}"
+            if not (build / "esp32tl-built").is_file():
+                pytest.fail(f"{build} holds no finished build: run make firmware", pytrace=False)
+            pytester.makepyfile(
+                test_no_bt=f"""
+                import pytest
 
-            def test_without_bt_the_controller_s_start_ends_the_run_naming_board_bluetooth(
-                self, pytester: pytest.Pytester
-            ) -> None:
-                # the runner's stub at esp_bt_controller_init (--no-bt) returns through this
-                # chip's own core: the S3's LX7, the C3's RISC-V
-                build = FIRMWARE / "gatt_server" / f"build-{chip}"
-                if not (build / "esp32tl-built").is_file():
-                    pytest.fail(
-                        f"{build} holds no finished build: run make firmware", pytrace=False
-                    )
-                pytester.makepyfile(
-                    test_no_bt=f"""
-                    import pytest
+                from esp32tl.units import seconds
 
-                    from esp32tl.units import seconds
-
-                    @pytest.mark.board_profile({profile!r})
-                    @pytest.mark.app_path({str(build.parent)!r}, build_dir={build.name!r})
-                    def test_without_bluetooth(board, console):
-                        board.power_on()
-                        try:
-                            board.wait(seconds(5))
-                        finally:
-                            print("boots:", len(board.boots))
-                    """
-                )
-                result = pytester.runpytest_subprocess("-p", "no:cacheprovider")
-                result.assert_outcomes(failed=1)
-                result.stdout.fnmatch_lines(
-                    [
-                        "*RunEnded: the run ended at 0.* s while the test waited until 5 s: the"
-                        " firmware started its Bluetooth controller (esp_bt_controller_init) by"
-                        " 0.* s, and the test gave the board no Bluetooth: look at"
-                        " board.bluetooth*",
-                        "boots: 1",
-                    ]
-                )
-                assert (
-                    "GATTS_DEMO: app_main initialize controller failed: ESP_ERR_NOT_SUPPORTED"
-                    in result.stdout.str()
-                )
+                @pytest.mark.board_profile({profile!r})
+                @pytest.mark.app_path({str(build.parent)!r}, build_dir={build.name!r})
+                def test_without_bluetooth(board, console):
+                    board.power_on()
+                    try:
+                        board.wait(seconds(5))
+                    finally:
+                        print("boots:", len(board.boots))
+                """
+            )
+            result = pytester.runpytest_subprocess("-p", "no:cacheprovider")
+            result.assert_outcomes(failed=1)
+            result.stdout.fnmatch_lines(
+                [
+                    "*RunEnded: the run ended at 0.* s while the test waited until 5 s: the"
+                    " firmware started its Bluetooth controller (esp_bt_controller_init) by"
+                    " 0.* s, and the test gave the board no Bluetooth: look at"
+                    " board.bluetooth*",
+                    "boots: 1",
+                ]
+            )
+            assert (
+                "GATTS_DEMO: app_main initialize controller failed: ESP_ERR_NOT_SUPPORTED"
+                in result.stdout.str()
+            )
 
     Tests.__name__ = Tests.__qualname__ = f"TestOn{chip.upper()}"
     return Tests

@@ -339,7 +339,7 @@ and runs in the jobs whose chip esp32sim models it on, the S3's alone for a disp
 a job's skip list is its chip's. Two gaps that table names fail instead of skipping, since nothing
 asks for them before the firmware reaches them: a deep sleep that only a source other than the
 timer would wake, where `board.wait_for_wake` raises when its time is up (on the P4 and the S31 no
-deep sleep wakes), and Bluetooth on the C6 with an image built with ESP-IDF v5.3.6, which fails at
+deep sleep wakes), and Bluetooth on the C6 with an image built with an ESP-IDF older than v5.5, which fails at
 `board.power_on()`.
 
 On your machine, the same with a shell loop, which fails when any chip's session fails:
@@ -710,7 +710,7 @@ def test_the_count_survives_a_power_cut(board: Board):
   the rest of `esp_reset_reason_t`. It is what an ESP-IDF application, an Arduino-ESP32 one
   included, built with ESP-IDF v5.3 to v6.1 reports, not a property of the chip:
   `get_reset_reason()` of each chip's `components/esp_system/port/soc/<chip>/reset_reason.c`,
-  the same in v5.3.6 (the classic ESP32, the S3, C3 and C6), v5.5.4 (the P4) and v6.1 (the S31),
+  the same in v5.3.6 (the classic ESP32, the S3 and C3), v5.5.4 (the C6 and P4) and v6.1 (the S31),
   the versions the validation images are built with. It needs more than `cause`: the ROM reports
   12 (`SW_CPU_RESET`) alike for `esp_restart()` and for a panic, and only the hint the boot before
   left in an RTC register (`RTC_RESET_CAUSE_REG`, `RTC_CNTL_STORE6` on the classic ESP32) tells
@@ -2271,8 +2271,8 @@ def test_joins_and_fetches_from_the_tests_server(board):
 
 `board.bluetooth`, also the `bt` fixture, is the chip's Bluetooth, which every board profile has, as
 every chip a profile may name does. On the classic ESP32 the peers are Bluetooth Classic devices,
-`SppPeer` and `BluetoothDevice`; on a chip whose controller is LE only (the ESP32-S3 and the C3, the
-C6 once esp32sim takes its images) the firmware's controller is LE only too, of the profile's chip,
+`SppPeer` and `BluetoothDevice`; on a chip whose controller is LE only (the ESP32-S3, the C3 and the
+C6) the firmware's controller is LE only too, of the profile's chip,
 and the peers are `BlePeripheral` and `BleCentral`, with their GATT databases, advertising and
 pairing ([Bluetooth LE](bluetooth-peer-user.md#bluetooth-le-bleperipheral-and-blecentral)). On
 esp32sim it puts the firmware's controller on an air around the board, on the board's clock, where

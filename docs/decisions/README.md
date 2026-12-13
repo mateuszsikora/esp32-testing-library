@@ -111,7 +111,7 @@ guide](../guides/documentation.md#decisions-docsdecisionsdomainmd) says how to a
 | [PlatformIO's core directory is .cache/platformio/](firmware.md#platformios-core-directory-is-cacheplatformio) | `firmware.md` | decided (#193) |
 | [The other chips' images are a family of their own, from the same projects](firmware.md#the-other-chips-images-are-a-family-of-their-own-from-the-same-projects) | `firmware.md` | decided (#236) |
 | [The USB-Serial/JTAG console images are a project and an environment of their own](firmware.md#the-usb-serialjtag-console-images-are-a-project-and-an-environment-of-their-own) | `firmware.md` | decided (#248) |
-| [Each chip's images are built with the ESP-IDF its model needs](firmware.md#each-chips-images-are-built-with-the-esp-idf-its-model-needs) | `firmware.md` | decided (#233) |
+| [Each chip's images are built with the ESP-IDF its model needs](firmware.md#each-chips-images-are-built-with-the-esp-idf-its-model-needs) | `firmware.md` | decided (#233, #403) |
 | [The P4's images are built for rev ≥ 3, and one for rev < 3](firmware.md#the-p4s-images-are-built-for-rev--3-and-one-for-rev--3) | `firmware.md` | decided (#233) |
 | [hello_world_psram names the PSRAM driver on ESP-IDF v5.5 and later](firmware.md#hello_world_psram-names-the-psram-driver-on-esp-idf-v55-and-later) | `firmware.md` | decided (#233) |
 | [The ROM release moved to 20260528](firmware.md#the-rom-release-moved-to-20260528) | `firmware.md` | decided (#233) |

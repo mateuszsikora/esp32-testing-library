@@ -5416,7 +5416,7 @@ answered `tools/hci_probe` on 2026-11-26 (`tools/hci_probe/esp32c6.txt`), not th
 6.0, revision 0, a resolving list of 4, its own supported commands and 1 command packet. Its
 controller is not the S3's (`components/bt/controller/esp32c6`), and answered otherwise in each of
 those. ESP-IDF v5.3.6's controller `18aafc6`, v5.5.4's `bc223ab`, which esp32sim's C6 hooks take
-(#229, G5), and the controller under Bluedroid built for BLE 5.0 answered the same, so unlike the
+and the validation images use (#403), and the controller under Bluedroid built for BLE 5.0 answered the same, so unlike the
 S3's its answers do not follow the host's configuration. Three of its answers are not reported as
 they came:
 

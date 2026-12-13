@@ -279,8 +279,8 @@ on the air
 then `the runner exited with code 5`. The time is the end of that slice, which ends at the next
 whole emulated millisecond or sooner, at an input due before it: at most 1 ms after the call. On the
 ESP32-S3 and the ESP32-C3, `gatt_server` ends the run the same way at 0.033 s. The ESP32-C6 gets
-`--no-bt` too, and its ESP-IDF controller starts at the same function, but no image here starts it
-on the C6: esp32sim's C6 hooks want ESP-IDF v5.5.x (#229, G5). On the ESP32-P4 and the ESP32-S31,
+`--no-bt` too, and its ESP-IDF controller starts at the same function: `gatt_server` built with
+ESP-IDF v5.5.4 ends the run the same way at 0.049 s. On the ESP32-P4 and the ESP32-S31,
 where esp32sim models no Bluetooth, the runner gets neither flag, and neither does it for a build
 with no ELF; there a firmware that starts its controller runs it as it did before. Why the run ends rather than giving every such firmware a controller:
 [decision](../decisions/harness.md#a-firmware-that-starts-its-bluetooth-controller-without-boardbluetooth-ends-the-run).
@@ -514,7 +514,7 @@ What esp32sim does not model on these chips, issue
 | Deep sleep woken by anything but the timer | The firmware goes to sleep and never wakes: `board.wait_for_wake` raises when its time is up, and the console says nothing more; `board.sleeps` has the sleep, with what the firmware armed |
 | The digital domain's power-down in deep sleep | The peripherals run on through the sleep, where on the chip they are off: a frame the firmware queued just before it slept still goes out, and the S3's RGB panel keeps refreshing (such a sleep runs at an awake chip's cost, not stepped through) |
 | The display (`board.display`) | On the C3 and the C6, skipped: `esp32sim: display on esp32c3: esp32sim gives the board the frames of the ESP32-S3's LCD_CAM RGB interface only`; the classic ESP32, the P4 and the S31 skip with the same reason |
-| Bluetooth on the C6 | `bt` on an image built with ESP-IDF v5.3.6 fails at `board.power_on()`: esp32sim's C6 hooks want v5.5.x (`--bt …: C6 BLE requires esp_app_desc.idf_ver v5.5.x, got "v5.3.6"`) |
+| Bluetooth on the C6 with an image older than ESP-IDF v5.5 | `bt` fails at `board.power_on()`: esp32sim's C6 hooks want v5.5.x (`--bt …: C6 BLE requires esp_app_desc.idf_ver v5.5.x, got "v5.3.6"`); one of v5.5.x runs, as `tests/test_ble.py`'s Bluedroid images do |
 
 ### The ESP32-P4 and the ESP32-S31
 
@@ -545,11 +545,10 @@ work is skipped at the call that asks for it:
 | The display (`board.display`) | `esp32sim: display on esp32p4: esp32sim gives the board the frames of the ESP32-S3's LCD_CAM RGB interface only` | the same |
 | Deep sleep | Not modelled by esp32sim: the firmware goes to sleep and never wakes. `firmware/reset_reasons`, which sleeps with a 100 ms timer wake, prints nothing more and has no other boot in the 3 s of the board's time after its sleep, measured in a run of the runner without a peer at the esp32sim pin `357b0e5` | the same |
 
-On the S3 and the C3, `bt` is the firmware's controller: a BLE host gets through its start-up and
-advertises (`bt.unknown_commands()` stays empty), and `bt.tap(path)` records its HCI. esp32tl's
-own Bluetooth peers are Bluetooth Classic devices, which a BLE-only chip cannot reach, so a test
-cannot yet scan for the firmware or connect to it:
-[issue #234](https://github.com/mateuszsikora/esp32-testing-library/issues/234). A boot's reason
+On the S3, the C3 and the C6, `bt` is the firmware's controller: a BLE host gets through its
+start-up and advertises (`bt.unknown_commands()` stays empty), `bt.tap(path)` records its HCI, and
+the test's `BleCentral` and `BlePeripheral` scan for the firmware, connect to it and pair
+([Bluetooth LE](bluetooth-peer-user.md#bluetooth-le-bleperipheral-and-blecentral)). A boot's reason
 names the chip's reset cause with the classic ESP32's names (`boot N: SW_CPU_RESET, ESP_RST_SW
 (reset cause 12)`): the numbers 1, 3, 5 and 12 mean the same on every chip, a power-on, a software system
 reset, a wake from deep sleep and `esp_restart()`. Its `idf_reason` follows the chip's own ESP-IDF

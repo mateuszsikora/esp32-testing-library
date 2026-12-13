@@ -15,8 +15,8 @@
 #       ESP-IDF version's images on a runner of their own
 #
 # The build runs in ESP-IDF's container, pinned by digest: one ESP-IDF version
-# per chip (container_of), v5.3.6 for all but the ESP32-P4 (v5.5.4) and the
-# ESP32-S31 (v6.1), whose images run in a container of their own. IDF_LOCAL=1 builds
+# per chip (container_of), v5.3.6 for all but the ESP32-C6 and the ESP32-P4
+# (v5.5.4) and the ESP32-S31 (v6.1), whose images run in a container of their own. IDF_LOCAL=1 builds
 # with the ESP-IDF of the calling shell instead (export.sh sourced), for
 # iteration; goldens come from the container build only, because a local IDF
 # need not be the pinned one (plan §7). Every build directory records how it
@@ -36,10 +36,11 @@ set -eu
 
 IDF_VERSION=v5.3.6
 CONTAINER=espressif/idf:$IDF_VERSION@sha256:cee52f0c4fdaf088992a7a739f5993154e95cf1d3ab61c24f5b40e6d56a3a070
-# The ESP32-P4 needs ESP-IDF v5.5.x: v5.3.6's images do not get past the ROM
-# in esp32sim, and v5.5.4 is the release esp32sim checks its P4 against.
-P4_IDF_VERSION=v5.5.4
-P4_CONTAINER=espressif/idf:$P4_IDF_VERSION@sha256:b9f2d6ea1c19e0c9f7959bdb74a9e3c775642f9d0f3b841937c5fa3363db892b
+# The ESP32-C6 and the ESP32-P4 need ESP-IDF v5.5.x: esp32sim's C6 hooks Bluetooth
+# LE only in an image of v5.5.x, v5.3.6's P4 images do not get past the ROM in
+# esp32sim, and v5.5.4 is the release esp32sim checks both against.
+V55_IDF_VERSION=v5.5.4
+V55_CONTAINER=espressif/idf:$V55_IDF_VERSION@sha256:b9f2d6ea1c19e0c9f7959bdb74a9e3c775642f9d0f3b841937c5fa3363db892b
 # The ESP32-S31 is a target of ESP-IDF v6.1 on, as a preview.
 S31_IDF_VERSION=v6.1
 S31_CONTAINER=espressif/idf:$S31_IDF_VERSION@sha256:81893c71bb5e570088901f21def8684c25cd2a9020281bd01b843a7655edb18c
@@ -58,7 +59,7 @@ for chip in esp32s3 esp32c3 esp32c6; do
 	CHIP_IMAGES="$CHIP_IMAGES softap@$chip"
 done
 # Bluetooth LE: ESP-IDF's Bluedroid GATT examples, which the LE peers of tests/test_ble.py drive.
-for chip in esp32s3 esp32c3; do
+for chip in esp32s3 esp32c3 esp32c6; do
 	for image in gatt_server gatt_client gatt_security_server; do
 		CHIP_IMAGES="$CHIP_IMAGES $image@$chip"
 	done
@@ -133,7 +134,7 @@ die() {
 # The container, and so the ESP-IDF version, that builds for the target $1.
 container_of() {
 	case $1 in
-	esp32p4) echo "$P4_CONTAINER" ;;
+	esp32c6 | esp32p4) echo "$V55_CONTAINER" ;;
 	esp32s31) echo "$S31_CONTAINER" ;;
 	*) echo "$CONTAINER" ;;
 	esac
@@ -159,7 +160,6 @@ project_of() {
 	hello_world | hello_world_psram | hello_world_8mb | hello_world_rev1)
 		echo "$IDF_PATH/examples/get-started/hello_world"
 		;;
-	sdspi) echo "$IDF_PATH/examples/storage/sd_card/sdspi" ;;
 	deep_sleep) echo "$IDF_PATH/examples/system/deep_sleep" ;;
 	gatt_server | gatt_client | gatt_security_server)
 		echo "$IDF_PATH/examples/bluetooth/bluedroid/ble/$1"
@@ -167,14 +167,19 @@ project_of() {
 	bt_spp_initiator | bt_spp_initiator_psram)
 		echo "$IDF_PATH/examples/bluetooth/bluedroid/classic_bt/bt_spp_initiator"
 		;;
-	http_request)
-		# Copied, unchanged, into the output: its component manager writes
-		# dependencies.lock into the project, and ESP-IDF's own examples are
-		# read-only in the container. One copy per ESP-IDF version, made once.
-		source=$out/.http_request-$idf_version
+	http_request | sdspi)
+		# Copied, unchanged, into the output: their component manager writes
+		# dependencies.lock into the project (sdspi's from ESP-IDF v5.5 on), and
+		# ESP-IDF's own examples are read-only in the container. One copy per
+		# ESP-IDF version, made once.
+		case $1 in
+		http_request) example=protocols/http_request ;;
+		sdspi) example=storage/sd_card/sdspi ;;
+		esac
+		source=$out/.$1-$idf_version
 		if [ ! -d "$source" ]; then
 			rm -rf "$source.partial"
-			cp -Rp "$IDF_PATH/examples/protocols/http_request" "$source.partial"
+			cp -Rp "$IDF_PATH/examples/$example" "$source.partial"
 			mv "$source.partial" "$source"
 		fi
 		echo "$source"
@@ -323,7 +328,7 @@ fi
 idf_version=$(idf.py --version | sed -n 's/^ESP-IDF //p')
 [ -n "$idf_version" ] || die "'idf.py --version' printed no ESP-IDF version"
 if [ "$container" = null ]; then
-	echo "firmware/build.sh: IDF_LOCAL=1, ESP-IDF $idf_version at $IDF_PATH; not for goldens, which come from the containers ($IDF_VERSION; $P4_IDF_VERSION for the ESP32-P4, $S31_IDF_VERSION for the ESP32-S31)" >&2
+	echo "firmware/build.sh: IDF_LOCAL=1, ESP-IDF $idf_version at $IDF_PATH; not for goldens, which come from the containers ($IDF_VERSION; $V55_IDF_VERSION for the ESP32-C6 and the ESP32-P4, $S31_IDF_VERSION for the ESP32-S31)" >&2
 fi
 
 json_string() {

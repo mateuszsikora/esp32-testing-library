@@ -34,9 +34,9 @@ the containers, and once inside each, which builds. With `IDF_LOCAL=1` it runs o
    An invalid or empty selection fails before Docker or output writes; an empty shard reports
    `firmware/build.sh: shard K/N selects no images`. The host passes only selected names to
    the container, so they are not sharded again. Without the option, every image is selected.
-   CI uses four validation shards, three example shards, three chip shards of the S3's, C3's and
-   C6's images (`--chip esp32s3,esp32c3,esp32c6`) and one group each for the P4's and the S31's
-   (`--chip esp32p4`, `--chip esp32s31`); adding a project automatically assigns it to one shard. Each shard still shares compiler-cache hits within its container.
+   CI uses four validation shards, three example shards, three chip shards of the S3's and C3's
+   images (`--chip esp32s3,esp32c3`), one group for v5.5.4's, the P4's and the C6's
+   (`--chip esp32p4,esp32c6`), and one for the S31's (`--chip esp32s31`); adding a project automatically assigns it to one shard. Each shard still shares compiler-cache hits within its container.
 
    **Image names.** Each argument must be in `IMAGES`, or the script dies before anything is
    written. With no arguments, the list is all of `IMAGES`. With `--chips`, `IMAGES` is
@@ -44,7 +44,7 @@ the containers, and once inside each, which builds. With `IDF_LOCAL=1` it runs o
    `nmea_reader`, `nvs_reader` and `http_request` on each of `esp32s3`, `esp32c3` and `esp32c6`,
    then `hello_world_psram@esp32s3`, then `softap` on each of `esp32s3`, `esp32c3` and `esp32c6`
    (`project_of`: `$PWD/firmware/softap`), then `gatt_server`, `gatt_client` and
-   `gatt_security_server` on `esp32s3`, then the same three on `esp32c3` (`project_of`:
+   `gatt_security_server` on `esp32s3`, then the same three on `esp32c3` and on `esp32c6` (`project_of`:
    `$IDF_PATH/examples/bluetooth/bluedroid/ble/<image>`), then `hello_world_8mb` on each of
    `esp32s3`, `esp32c3` and `esp32c6`, then `console_repl_usb@esp32s3`, `@esp32c3` and `@esp32c6`
    (`project_of`: `$PWD/firmware/console_repl_usb`, whose own `sdkconfig.defaults` ESP-IDF reads as
@@ -55,7 +55,7 @@ the containers, and once inside each, which builds. With `IDF_LOCAL=1` it runs o
    `timer_wake` on each of `esp32s3`, `esp32c3` and `esp32c6` (`project_of`:
    `$PWD/firmware/timer_wake`), then `i2c_devices` on each of `esp32s3`, `esp32c3` and `esp32c6`
    (`project_of`: `$PWD/firmware/i2c_devices`), then `sdspi` on each of `esp32s3`, `esp32c3` and
-   `esp32c6` (`project_of`: ESP-IDF's `storage/sd_card/sdspi`), then `rgb_panel@esp32s3`,
+   `esp32c6` (`project_of`: a copy of ESP-IDF's `storage/sd_card/sdspi`, as for `http_request`), then `rgb_panel@esp32s3`,
    `rgb_panel_psram@esp32s3` and `rgb_panel_bounce@esp32s3` (`project_of`:
    `$PWD/firmware/rgb_panel`, the second with `firmware/rgb_panel_psram/sdkconfig.defaults`, the
    third with `firmware/rgb_panel_bounce/sdkconfig.defaults`), then `persistence@esp32s31`
@@ -77,7 +77,7 @@ the containers, and once inside each, which builds. With `IDF_LOCAL=1` it runs o
    the caller's), created, and made absolute with `pwd -P`. The script then changes to the
    repository root.
 4. **Host side** (container build only): the container of an entry is its chip's (`container_of`
-   of `target_of`: `P4_CONTAINER`, `espressif/idf:v5.5.4@sha256:b9f2d6e…`, for `esp32p4`,
+   of `target_of`: `V55_CONTAINER`, `espressif/idf:v5.5.4@sha256:b9f2d6e…`, for `esp32c6` and `esp32p4`,
    `S31_CONTAINER`, `espressif/idf:v6.1@sha256:81893c7…`, for `esp32s31`, `CONTAINER`, v5.3.6,
    for the others and for every entry without `@CHIP`). For each container the selected entries
    need, in the order they first need it, `docker run` with that container's entries, after the
@@ -134,10 +134,10 @@ the containers, and once inside each, which builds. With `IDF_LOCAL=1` it runs o
    - `idf.py --version` gives the ESP-IDF version, the text after `ESP-IDF `. A local build says
      on stderr that it is not for goldens.
    - For each image, in the order of `IMAGES`: the project is `project_of IMAGE`
-     (`hello_world` is `$IDF_PATH/examples/get-started/hello_world`, `sdspi` is
-     `$IDF_PATH/examples/storage/sd_card/sdspi`, `http_request` is a copy of
-     `$IDF_PATH/examples/protocols/http_request` at `$out/.http_request-$idf_version`
-     ([`http_request`](#http_request)), `pppos_client` what `firmware/pppos_client/prepare.py`
+     (`hello_world` is `$IDF_PATH/examples/get-started/hello_world`, `http_request` and `sdspi`
+     are copies of `$IDF_PATH/examples/protocols/http_request` and
+     `$IDF_PATH/examples/storage/sd_card/sdspi` at `$out/.http_request-$idf_version` and
+     `$out/.sdspi-$idf_version` ([`http_request`](#http_request)), `pppos_client` what `firmware/pppos_client/prepare.py`
      prints ([Pinned esp-protocols source](#pinned-esp-protocols-source)), `nmea_reader` is `$PWD/firmware/nmea_reader`,
      `gpio_echo` `$PWD/firmware/gpio_echo`, `sd_remount` `$PWD/firmware/sd_remount`, `modem_at`
      `$PWD/firmware/modem_at`, `modem_recovery` `$PWD/firmware/modem_recovery`, `nvs_reader` `$PWD/firmware/nvs_reader`, `websocket_client` `$PWD/firmware/websocket_client`, `uart_rate_switch` `$PWD/firmware/uart_rate_switch`, `reset_reasons` `$PWD/firmware/reset_reasons`, `rtc_watchdog` `$PWD/firmware/rtc_watchdog`, `i2c_devices` `$PWD/firmware/i2c_devices`, `rgb_panel`, `rgb_panel_psram` and `rgb_panel_bounce` `$PWD/firmware/rgb_panel`, and `softap` `$PWD/firmware/softap`, the working directory being the repository's
@@ -524,7 +524,8 @@ the same three boots, reset reasons and wake causes as esp32sim (mikroverk/esp32
 `docs/evidence/deep-sleep-s3-c3-c6`). With ESP-IDF v5.3.6 at the pin `dbd421a`, the boots are
 2.022 s apart on the S3, 2.017 s on the C3 and 2.021 s on the C6 on the board's clock, and each wake
 comes 1.999 to 2.001 s after its sleep's `latest`, which `board.sleeps` puts 17 to 23 ms after the
-boot's start; all within the bounds `tests/test_timer_wake.py` holds the classic chip to.
+boot's start; the C6's image built with v5.5.4 at the pin `b6d2b84` (#403) gives the same: 2.021 s,
+2.000 s after `latest`, 20 to 21 ms after the boot's start; all within the bounds `tests/test_timer_wake.py` holds the classic chip to.
 
 ## `reset_reasons`
 
@@ -941,13 +942,19 @@ example (`EXAMPLE_CONNECT_WIFI=y`, `EXAMPLE_WIFI_SSID="myssid"`, `EXAMPLE_WIFI_P
 from `protocol_examples_common`'s Kconfig). Its `main/idf_component.yml` takes
 `protocol_examples_common` from `$IDF_PATH/examples/common_components` through the component
 manager, which writes `dependencies.lock` into the project directory. In the container that
-directory is in the image's read-only `IDF_PATH`, so `project_of http_request` copies it first:
+directory is in the image's read-only `IDF_PATH`, so `project_of http_request` copies it first.
+`sdspi` gets the same, because from ESP-IDF v5.5 on it too writes `dependencies.lock` (v5.3.6 does
+not; the C6's v5.5.4 build failed on the read-only directory before the copy):
 
 ```sh
-source=$out/.http_request-$idf_version
+case $1 in
+http_request) example=protocols/http_request ;;
+sdspi) example=storage/sd_card/sdspi ;;
+esac
+source=$out/.$1-$idf_version
 if [ ! -d "$source" ]; then
 	rm -rf "$source.partial"
-	cp -Rp "$IDF_PATH/examples/protocols/http_request" "$source.partial"
+	cp -Rp "$IDF_PATH/examples/$example" "$source.partial"
 	mv "$source.partial" "$source"
 fi
 ```
@@ -955,7 +962,9 @@ fi
 The copy is made once per ESP-IDF version and then reused; one interrupted halfway leaves only the
 `.partial` directory, which the next build removes. The copy's path is the `project` that
 `esp32tl-build.json` records, so a build of another ESP-IDF version has another project and builds
-from scratch. `.gitignore` ignores `firmware/.http_request-*/`.
+from scratch: `sdspi` for the classic chip, the S3 and the C3, built from `IDF_PATH` before, was
+built anew when it moved to `.sdspi-v5.3.6`. `.gitignore` ignores `firmware/.http_request-*/` and
+`firmware/.sdspi-*/`.
 
 `tests/test_firmware_images.py::test_http_request_is_esp_idfs_example_with_its_default_wifi` checks
 target `esp32`, the flash files `0x1000` `bootloader/bootloader.bin`, `0x8000`
@@ -963,8 +972,9 @@ target `esp32`, the flash files `0x1000` `bootloader/bootloader.bin`, `0x8000`
 Wi-Fi options in `config/sdkconfig.json`. `tests/test_http_request.py` and
 `tests/test_determinism.py::test_wifi_http` run it against the access point of the `wifi` fixture
 ([network](network-technical.md)). `tests/test_firmware_build.py` gives the fake `IDF_PATH` an
-`examples/protocols/http_request` and checks that the local build builds it from
-`.http_request-v9.9.9` under the output directory, a copy of the fake example.
+`examples/protocols/http_request` and an `examples/storage/sd_card/sdspi`, and checks that the
+local build builds them from `.http_request-v9.9.9` and `.sdspi-v9.9.9` under the output directory,
+copies of the fake examples.
 
 ## `http_server`
 
@@ -1353,7 +1363,7 @@ write their arguments to `$FAKE_LOG`, with a `PATH` holding only them and `cat`,
   each message verbatim, exit 1, and no output directory created;
 - `test_build_starts_the_pinned_container`: the `docker run` arguments, exactly;
 - `test_local_build_runs_idf_py_and_records_how`: with no image named, every image in order,
-  `hello_world` and `sdspi` from the fake `IDF_PATH`, `nmea_reader`, `gpio_echo`, `sd_remount`,
+  `hello_world` from the fake `IDF_PATH`, `sdspi` from its copy, `.sdspi-v9.9.9`, `nmea_reader`, `gpio_echo`, `sd_remount`,
   `modem_at`, `modem_recovery` and `nvs_reader` from `firmware/`, `pppos_client` from what a fake `python3` prints,
   `mqtt_session`, `http_server`, `websocket_client`, `persistence`, `ota_state`, `timer_wake`,
   `reset_reasons`, `rtc_watchdog` and `i2c_devices` from `firmware/`,

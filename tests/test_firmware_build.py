@@ -20,7 +20,7 @@ BUILD_SH = ROOT / "firmware" / "build.sh"
 CONTAINER = (
     "espressif/idf:v5.3.6@sha256:cee52f0c4fdaf088992a7a739f5993154e95cf1d3ab61c24f5b40e6d56a3a070"
 )
-P4_CONTAINER = (
+V55_CONTAINER = (
     "espressif/idf:v5.5.4@sha256:b9f2d6ea1c19e0c9f7959bdb74a9e3c775642f9d0f3b841937c5fa3363db892b"
 )
 S31_CONTAINER = (
@@ -86,9 +86,11 @@ def local_idf(tmp_path: Path) -> dict[str, str]:
     """The environment of an IDF_LOCAL=1 build with the fake idf.py."""
     script(tmp_path / "bin", "idf.py", FAKE_IDF_PY)
     script(tmp_path / "bin", "python3", '#!/bin/sh\nprintf "%s\\n" "$2/pppos-source"\n')
-    example = tmp_path / "idf" / "examples" / "protocols" / "http_request"
-    example.mkdir(parents=True)
-    (example / "CMakeLists.txt").write_text("project(http_request)\n")
+    # the examples build.sh copies before building them
+    for name, example in (("http_request", "protocols"), ("sdspi", "storage/sd_card")):
+        project = tmp_path / "idf" / "examples" / example / name
+        project.mkdir(parents=True)
+        (project / "CMakeLists.txt").write_text(f"project({name})\n")
     return {
         "PATH": minimal_path(tmp_path / "bin"),
         "FIRMWARE_OUT": str(tmp_path / "out"),
@@ -265,7 +267,8 @@ def test_local_build_runs_idf_py_and_records_how(tmp_path: Path, local_idf: dict
         "console_repl": str(ROOT / "firmware" / "console_repl"),
         "nmea_reader": str(ROOT / "firmware" / "nmea_reader"),
         "gpio_echo": str(ROOT / "firmware" / "gpio_echo"),
-        "sdspi": f"{tmp_path}/idf/examples/storage/sd_card/sdspi",
+        # copied, unchanged, once per ESP-IDF version, as http_request is
+        "sdspi": f"{(tmp_path / 'out').resolve()}/.sdspi-v9.9.9",
         "sd_remount": str(ROOT / "firmware" / "sd_remount"),
         "modem_at": str(ROOT / "firmware" / "modem_at"),
         "modem_recovery": str(ROOT / "firmware" / "modem_recovery"),
@@ -462,7 +465,7 @@ def test_chip_images_build_their_projects_for_the_chip(
     ble = f"{tmp_path}/idf/examples/bluetooth/bluedroid/ble"
     entries += [
         (image, chip, f"{ble}/{image}")
-        for chip in ("esp32s3", "esp32c3")
+        for chip in ("esp32s3", "esp32c3", "esp32c6")
         for image in ("gatt_server", "gatt_client", "gatt_security_server")
     ]
     entries += [("hello_world_8mb", chip, hello) for chip in ("esp32s3", "esp32c3", "esp32c6")]
@@ -487,7 +490,7 @@ def test_chip_images_build_their_projects_for_the_chip(
     entries += [("timer_wake", chip, timer_wake) for chip in ("esp32s3", "esp32c3", "esp32c6")]
     i2c = str(ROOT / "firmware" / "i2c_devices")
     entries += [("i2c_devices", chip, i2c) for chip in ("esp32s3", "esp32c3", "esp32c6")]
-    sdspi = f"{tmp_path}/idf/examples/storage/sd_card/sdspi"
+    sdspi = f"{out}/.sdspi-v9.9.9"
     entries += [("sdspi", chip, sdspi) for chip in ("esp32s3", "esp32c3", "esp32c6")]
     rgb = str(ROOT / "firmware" / "rgb_panel")
     entries += [
@@ -546,7 +549,7 @@ def test_chip_build_forwards_the_mode_into_the_pinned_container(tmp_path: Path) 
 
 
 def test_each_chip_s_images_are_built_in_its_own_container(tmp_path: Path) -> None:
-    # v5.3.6 for the S3, C3 and C6, v5.5.4 for the P4, v6.1 for the S31: one run of the
+    # v5.3.6 for the S3 and C3, v5.5.4 for the C6 and P4, v6.1 for the S31: one run of the
     # container for each, in the order the images first need them
     script(tmp_path / "bin", "docker", FAKE_DOCKER_RUNS)
     log = tmp_path / "docker.log"
@@ -556,7 +559,7 @@ def test_each_chip_s_images_are_built_in_its_own_container(tmp_path: Path) -> No
         "FAKE_LOG": str(log),
     }
     entries = ["hello_world@esp32p4", "gpio_echo@esp32s3", "nvs_reader@esp32s31"]
-    entries += ["hello_world_rev1@esp32p4"]
+    entries += ["gpio_echo@esp32c6", "hello_world_rev1@esp32p4"]
     result = run_build(env, "--chips", *entries)
     assert result.returncode == 0, result.stderr
     runs: list[list[str]] = [[]]
@@ -566,13 +569,13 @@ def test_each_chip_s_images_are_built_in_its_own_container(tmp_path: Path) -> No
         else:
             runs[-1].append(argument)
     runs.pop()
-    p4 = ["hello_world@esp32p4", "hello_world_rev1@esp32p4"]
+    v55 = ["hello_world@esp32p4", "gpio_echo@esp32c6", "hello_world_rev1@esp32p4"]
     assert [run[run.index("firmware/build.sh") - 1 :] for run in runs] == [
-        [P4_CONTAINER, "firmware/build.sh", "--chips", *p4],
+        [V55_CONTAINER, "firmware/build.sh", "--chips", *v55],
         [CONTAINER, "firmware/build.sh", "--chips", "gpio_echo@esp32s3"],
         [S31_CONTAINER, "firmware/build.sh", "--chips", "nvs_reader@esp32s31"],
     ]
-    assert [f"ESP32TL_CONTAINER={P4_CONTAINER}" in run for run in runs] == [True, False, False]
+    assert [f"ESP32TL_CONTAINER={V55_CONTAINER}" in run for run in runs] == [True, False, False]
 
 
 def test_chip_filter_keeps_the_images_of_the_chips_it_names(tmp_path: Path) -> None:
@@ -608,7 +611,7 @@ def test_chip_filter_keeps_the_images_of_the_chips_it_names(tmp_path: Path) -> N
 
 @pytest.mark.parametrize(
     "family, count",
-    [((), 4), (("--examples",), 3), (("--chips", "--chip", "esp32s3,esp32c3,esp32c6"), 3)],
+    [((), 4), (("--examples",), 3), (("--chips", "--chip", "esp32s3,esp32c3"), 3)],
 )
 def test_build_shards_partition_the_complete_family(
     tmp_path: Path, family: tuple[str, ...], count: int
