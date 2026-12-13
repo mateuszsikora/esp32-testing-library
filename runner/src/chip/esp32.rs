@@ -14,7 +14,7 @@ pub const PROFILE: Profile = Profile {
     cpu_hz: esp32::periph::CPU_HZ,
     // 0 to 39 but 24 and 28 to 31, as the board profiles have them (`esp32tl/boards`, `GPIOS`).
     // esp32sim's `gpio_state` also leaves out GPIO 20, which only some packages bond
-    // (`esp32/src/soc.rs:231`), but its `set_input` takes a level there; it ignores one on 40
+    // (`esp32/src/soc.rs:249`), but its `set_input` takes a level there; it ignores one on 40
     // and above (`esp32/src/periph.rs:411-414`).
     gpios: ((1 << 40) - 1) & !(1 << 24 | 0xf << 28),
     // GPIO 34 to 39
@@ -106,8 +106,6 @@ pub(crate) mod rtc {
     /// SLP_TIMER0 and SLP_TIMER1: the sleep timer's target, 48 bits of RTC slow ticks.
     pub const SLP_TIMER0: u32 = 0x04;
     pub const SLP_TIMER1: u32 = 0x08;
-    /// STATE0: SLEEP_EN, bit 31, set to sleep; esp32sim clears it at the wake.
-    pub const STATE0: u32 = 0x18;
     /// WAKEUP_STATE, whose WAKEUP_ENA, `[21:11]`, has RTC_TIMER_TRIG_EN as its bit 3.
     pub const WAKEUP_ENA: u32 = 0x34;
     pub const TIMER_TRIG_EN: u32 = 1 << (11 + 3);
@@ -125,11 +123,13 @@ pub(crate) mod rtc {
             (1 << (11 + 9), Wake::Ulp),
         ]
     };
-    /// DIG_PWC: DG_WRAP_PD_EN, bit 31, the digital domain powered down, which makes the sleep a
-    /// deep one (`esp32/src/sleep.rs`, `enter_deep_sleep`).
-    pub const DIG_PWC: u32 = 0x84;
-    /// WDTCONFIG0: the RTC watchdog, enabled with bit 31.
+    /// WDTCONFIG0: the RTC watchdog, enabled with bit 31, and WDT_PAUSE_IN_SLP, bit 7, which
+    /// holds it in deep sleep (ESP-IDF v5.5.5 `rtc_cntl_reg.h:1694`; esp32sim's `ClassicRtc::tick`,
+    /// `esp32/src/periph.rs:769-773`, from mikroverk/esp32sim#491 on). ESP-IDF's `wdt_hal_init`
+    /// sets it.
     pub const WDTCONFIG0: u32 = 0x8c;
+    pub const WDT_EN: u32 = 1 << 31;
+    pub const WDT_PAUSE_IN_SLP: u32 = 1 << 7;
     /// Bus cycles in one RTC slow tick: the divider of esp32sim's `RtcSlow` clock domain, 1600 at
     /// the pin, for 150 kHz (`esp32/src/periph.rs`, `device_set!`). A pin without the domain fails
     /// the build here.
@@ -177,14 +177,18 @@ pub(crate) mod lact {
     }
 }
 
-/// Whether the classic chip is in deep sleep: what esp32sim's `enter_deep_sleep` asks of the RTC
-/// registers, SLEEP_EN set with the digital domain powered down, and what its `peripheral_event`
-/// does to the cores then (`esp32/src/soc.rs`).
+/// Whether the classic chip is in deep sleep: esp32sim's `RtcCntl::deep_sleep`, which its
+/// `enter_deep_sleep` sets when SLEEP_EN is written with the digital domain powered down
+/// (`esp32/src/sleep.rs:37`, from mikroverk/esp32sim#491 on) and which `reboot` makes anew,
+/// false, at every reset, with every core parked as its `peripheral_event` leaves them
+/// (`esp32/src/soc.rs`). Not SLEEP_EN and DG_WRAP_PD_EN themselves: a reset other than the wake's
+/// and the RTC watchdog's RTC reset (16) keeps RTC_CNTL, so a warm reset from the peer in the
+/// middle of a sleep leaves both bits set through the next boot, whose cores run.
 fn in_deep_sleep(machine: &esp32::Machine) -> bool {
-    let rtc = &machine.bus.periph.rtc.0;
-    rtc.ram.read(rtc::STATE0) & 1 << 31 != 0
-        && rtc.ram.read(rtc::DIG_PWC) & 1 << 31 != 0
-        && machine.cores.iter().all(|c| c.waiting && c.intenable == 0)
+    super::rtc_cntl::asleep(
+        &machine.bus.periph.rtc.0,
+        machine.cores.iter().all(|c| c.waiting && c.intenable == 0),
+    )
 }
 
 impl Guest for esp32::Machine {
@@ -318,10 +322,14 @@ impl Guest for esp32::Machine {
         Ok(())
     }
     fn sleeps_through(&self) -> bool {
-        // a reset not yet taken ends the sleep, and the RTC watchdog counts through it, so a
-        // stage due in a long step would fire at the step's end, up to 9 s late
+        // a reset not yet taken ends the sleep, and the RTC watchdog counts through it unless
+        // WDT_PAUSE_IN_SLP holds it, so a stage due in a long step would fire at the step's end,
+        // up to 9 s late
         let rtc = &self.bus.periph.rtc.0;
-        in_deep_sleep(self) && !rtc.sw_reset && rtc.ram.read(rtc::WDTCONFIG0) & 1 << 31 == 0
+        let config = rtc.ram.read(rtc::WDTCONFIG0);
+        in_deep_sleep(self)
+            && !rtc.sw_reset
+            && (config & rtc::WDT_EN == 0 || config & rtc::WDT_PAUSE_IN_SLP != 0)
     }
     fn deep_sleep(&self) -> Option<Vec<crate::protocol::Wake>> {
         // esp32sim's wake clears SLEEP_EN and asks for the reset, DEEPSLEEP_RESET, which the run

@@ -155,7 +155,7 @@ def test_build_refuses_an_unknown_image(tmp_path: Path) -> None:
         " hello_world console_repl nmea_reader gpio_echo sdspi sd_remount modem_at"
         " modem_recovery nvs_reader"
         " pppos_client mqtt_session http_request http_server websocket_client persistence"
-        " ota_state timer_wake reset_reasons i2c_devices deep_sleep"
+        " ota_state timer_wake reset_reasons rtc_watchdog i2c_devices deep_sleep"
         " bt_spp_initiator bt_spp_ota bt_spp_initiator_psram hello_world_8mb uart_rate_switch"
         " bt_spp_ota_v2\n"
     )
@@ -280,6 +280,7 @@ def test_local_build_runs_idf_py_and_records_how(tmp_path: Path, local_idf: dict
         "ota_state": str(ROOT / "firmware" / "ota_state"),
         "timer_wake": str(ROOT / "firmware" / "timer_wake"),
         "reset_reasons": str(ROOT / "firmware" / "reset_reasons"),
+        "rtc_watchdog": str(ROOT / "firmware" / "rtc_watchdog"),
         "i2c_devices": str(ROOT / "firmware" / "i2c_devices"),
         "deep_sleep": f"{tmp_path}/idf/examples/system/deep_sleep",
         "bt_spp_initiator": (

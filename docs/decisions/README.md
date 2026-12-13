@@ -399,7 +399,8 @@ guide](../guides/documentation.md#decisions-docsdecisionsdomainmd) says how to a
 
 | Decision | File | Status |
 |---|---|---|
-| [esp32sim is pinned past the IO_MUX reset state](runner.md#esp32sim-is-pinned-past-the-io_mux-reset-state) | `runner.md` | decided (#229) |
+| [esp32sim is pinned past the classic RTC watchdog's deep-sleep model](runner.md#esp32sim-is-pinned-past-the-classic-rtc-watchdogs-deep-sleep-model) | `runner.md` | decided (#401) |
+| [esp32sim is pinned past the IO_MUX reset state](runner.md#esp32sim-is-pinned-past-the-io_mux-reset-state) | `runner.md` | superseded (#401) |
 | [esp32sim is pinned past the S31's flash read while the guest runs](runner.md#esp32sim-is-pinned-past-the-s31s-flash-read-while-the-guest-runs) | `runner.md` | superseded (#229) |
 | [esp32sim is pinned past GP-SPI RX DMA on the S3, C3 and C6](runner.md#esp32sim-is-pinned-past-gp-spi-rx-dma-on-the-s3-c3-and-c6) | `runner.md` | superseded (#299) |
 | [esp32sim is pinned past the S3, C3 and C6 virtual station](runner.md#esp32sim-is-pinned-past-the-s3-c3-and-c6-virtual-station) | `runner.md` | superseded (8 December 2026) |

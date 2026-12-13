@@ -5731,11 +5731,17 @@ short of its alarm](runner.md#a-deep-sleep-runs-in-long-steps-of-the-rtc-to-just
 and a test that asserts on the interval wants the time the chip slept, not what the register says.
 `wakes` says what was armed, also the sources esp32sim does not wake on, EXT1, touch and the ULP, so
 that a test can check what the firmware asked for; WAKEUP_ENA's light-sleep bits are left out. A
-sleep with the RTC watchdog on is a sleep too, though the runner does not step through it, and the
-detection does not depend on `--realtime`. After a reset other than the wake ends a sleep, as the
-RTC watchdog's, esp32sim leaves `SLEEP_EN` and `DG_WRAP_PD_EN` set, and only the cores' clause, both
-waiting with no interrupt enabled, keeps the next boot from counting as asleep; the runner leaves
-the bit as it is ([runner](../features/runner-technical.md#when-each-boot-goes-into-deep-sleep)).
+sleep the RTC watchdog counts through is a sleep too, though the runner does not step through it,
+and the detection does not depend on `--realtime`. After a reset other than the wake ends a sleep,
+as a warm reset from the peer, esp32sim leaves `SLEEP_EN` and `DG_WRAP_PD_EN` set, and the runner
+leaves the bits as they are.
+
+Amended with the pin `b6d2b84` (#401): on the classic chip the runner tells a sleep by esp32sim's
+own `RtcCntl::deep_sleep`, which `reboot` clears at every reset, so a boot after such a reset
+never counts as asleep, whatever its cores do. The RTC watchdog's RESET_SYSTEM stage no longer
+ends a sleep, and its RESET_RTC stage, cause 16, clears both bits, as on the board
+(mikroverk/esp32sim#491; [runner](../features/runner-technical.md#deep-sleep-on-each-chip)).
+What follows is the probe against the earlier model.
 The [#317 hardware probe](../stage0-findings.md#rtc-watchdog-during-classic-esp32-deep-sleep)
 qualifies that result. The classic ESP32 rev. 1.0 reached the timer wake with the watchdog set to
 reset the digital system. Resetting the RTC domain too produced cause 16 and both bits read zero
@@ -6068,10 +6074,15 @@ chip resets as after a panic, cause 12 with their hint (`int_wdt.c`,
 `task_wdt_impl_timergroup.c`). Their second stage resets the system only when the panic handler
 does not finish in time, a hang inside the handler, not the watchdog event a test means.
 
-**Postponed:** resetting the RTC domain for `"rtc_wdt"`. On the chip cause 16 resets the RTC
-registers and the RTC timer, which esp32sim's chip reset keeps for every cause; the runner sends
-the hint 0 the chip leaves, and the user documentation says the rest stays. Clearing them would
-need each chip's RTC register map in the runner, and no test has needed it yet.
+**Postponed:** resetting the RTC domain for `"rtc_wdt"` on the S3, the C3, the C6 and the P4. On
+the chip cause 16 resets the RTC registers and the RTC timer, which esp32sim's chip reset keeps for
+every cause on those chips; the runner sends the hint 0 the chip leaves, and the user
+documentation says the rest stays. Clearing them would need each chip's RTC register map in the
+runner, where it belongs in esp32sim's reset, and no test has needed it yet. Amended with the pin
+`b6d2b84` (#401): on the classic ESP32 esp32sim's reset does it from mikroverk/esp32sim#491 on,
+measured on two ESP32-D0WDQ6 boards: RTC_CNTL, its STORE registers and the RTC slow-clock counter
+return to their power-on values, and RTC slow memory is kept; `tests/test_rtc_watchdog.py` holds
+it.
 
 **Postponed:** a kind for the second stage, causes 7 and 8. No test has needed a hang inside the
 panic handler yet; the protocol already carries the cause, so it is a row in the kind table.

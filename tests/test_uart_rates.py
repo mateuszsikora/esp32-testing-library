@@ -22,7 +22,7 @@ ROOT = Path(__file__).resolve().parent.parent
 RATE_SWITCH = ROOT / "firmware" / "uart_rate_switch"
 PROFILE = ROOT / "tests" / "boards" / "aux-uart-9600.toml"
 AUX = Wire(tx=26, rx=27, baud=DEFAULT_BAUD)
-HELLO = RunnerHello(2, "esp32", recording.EMULATED, "dbd421aef19322325c9a2def1774826ffce27e1b")
+HELLO = RunnerHello(2, "esp32", recording.EMULATED, "b6d2b8430d8d1ebff5c8bc51b3b368835c73c0db")
 ANSWER = RateSwitchingPart.answer_after
 FAST = 115200
 # What the firmware's UART1 runs at when told 115200, as the runner reports it: its clock divider,
