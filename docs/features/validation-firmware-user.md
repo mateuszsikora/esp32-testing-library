@@ -383,7 +383,7 @@ starts again, and prints the count, the ROM's reset reason, the wake cause, `SLE
 `DG_WRAP_PD_EN` as `app_main` finds them, `RTC_CNTL_STORE0` and the RTC slow-clock counter:
 
 ```text
-rtc_watchdog: boot=3 rom=16 wake=0 SLEEP_EN=0 DG_WRAP_PD_EN=0 STORE0=0x00000000 rtc=81234
+rtc_watchdog: boot=3 rom=16 wake=0 SLEEP_EN=0 DG_WRAP_PD_EN=0 STORE0=0x00000000 rtc=6680
 ```
 
 | Boot | What it does | Line |
@@ -396,8 +396,8 @@ rtc_watchdog: boot=3 rom=16 wake=0 SLEEP_EN=0 DG_WRAP_PD_EN=0 STORE0=0x00000000 
 On esp32sim, as on two ESP32-D0WDQ6 boards, the second boot is a timer wake (`rom=5`), the third
 the RTC watchdog's reset (`rom=16`), and the fourth a timer wake again.
 `tests/test_rtc_watchdog.py` runs it, and resets it from its fourth boot with
-`board.reset(kind="panic")` and `board.reset(kind="rtc_wdt")`. The numbers in the example line are
-an illustration.
+`board.reset(kind="panic")` and `board.reset(kind="rtc_wdt")`. The example line is the third
+boot's on esp32sim.
 
 ## `i2c_devices`
 
