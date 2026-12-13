@@ -368,6 +368,38 @@ def test_build_replaces_a_build_directory_made_another_way(
     assert json.loads((build / "esp32tl-build.json").read_text())["container"] is None
 
 
+def test_a_build_that_loses_the_race_for_a_copy_builds_from_the_winner_s(
+    tmp_path: Path, local_idf: dict[str, str]
+) -> None:
+    # make -j can start sdspi for several chips at once: here another build publishes the copy
+    # while this one is still copying, so this one's rename finds the copy already there
+    out = (tmp_path / "out").resolve()
+    real_cp = shutil.which("cp")
+    script(
+        tmp_path / "race",
+        "cp",
+        f"""#!/bin/sh
+for last; do :; done
+case $last in
+*.partial.*)
+	winner=${{last%.partial.*}}
+	"{real_cp}" -Rp "$2" "$winner" && echo winner >"$winner/WINNER"
+	;;
+esac
+exec "{real_cp}" "$@"
+""",
+    )
+    env = {**local_idf, "PATH": f"{tmp_path / 'race'}:{local_idf['PATH']}"}
+    result = run_build(env, "sdspi")
+    assert result.returncode == 0, result.stderr
+    copy = out / ".sdspi-v9.9.9"
+    # the winner's copy, with nothing of the loser's left inside it or beside it
+    assert sorted(p.name for p in copy.iterdir()) == ["CMakeLists.txt", "WINNER"]
+    assert sorted(p.name for p in out.iterdir() if p.name.startswith(".sdspi")) == [".sdspi-v9.9.9"]
+    record = json.loads((out / "sdspi" / "build" / "esp32tl-build.json").read_text())
+    assert record["project"] == str(copy)
+
+
 def test_build_fails_without_flasher_args(tmp_path: Path, local_idf: dict[str, str]) -> None:
     result = run_build({**local_idf, "FAKE_NO_FLASHER_ARGS": "1"})
     assert result.returncode == 1

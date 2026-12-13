@@ -176,11 +176,17 @@ project_of() {
 		http_request) example=protocols/http_request ;;
 		sdspi) example=storage/sd_card/sdspi ;;
 		esac
+		# make -j builds an image for several chips at once, each of which may be the first to
+		# need the copy: each copies into a directory of its own and renames it into place.
+		# rename(2) of a directory is atomic and refuses a target that exists, which mv then
+		# takes for a directory to move into: a copy that lost the race is removed from there.
 		source=$out/.$1-$idf_version
 		if [ ! -d "$source" ]; then
-			rm -rf "$source.partial"
-			cp -Rp "$IDF_PATH/examples/$example" "$source.partial"
-			mv "$source.partial" "$source"
+			partial=$source.partial.$$
+			rm -rf "$partial"
+			cp -Rp "$IDF_PATH/examples/$example" "$partial"
+			mv "$partial" "$source"
+			rm -rf "$partial" "$source/${partial##*/}"
 		fi
 		echo "$source"
 		;;

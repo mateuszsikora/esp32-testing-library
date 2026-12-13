@@ -953,14 +953,21 @@ sdspi) example=storage/sd_card/sdspi ;;
 esac
 source=$out/.$1-$idf_version
 if [ ! -d "$source" ]; then
-	rm -rf "$source.partial"
-	cp -Rp "$IDF_PATH/examples/$example" "$source.partial"
-	mv "$source.partial" "$source"
+	partial=$source.partial.$$
+	rm -rf "$partial"
+	cp -Rp "$IDF_PATH/examples/$example" "$partial"
+	mv "$partial" "$source"
+	rm -rf "$partial" "$source/${partial##*/}"
 fi
 ```
 
-The copy is made once per ESP-IDF version and then reused; one interrupted halfway leaves only the
-`.partial` directory, which the next build removes. The copy's path is the `project` that
+The copy is made once per ESP-IDF version and then reused. `make -j test` can start several builds
+that need the same copy at once, `sdspi` for the classic chip, the S3 and the C3 among them, so
+each copies into a directory of its own, `.partial.<pid>`, and renames it into place. The rename of
+a directory is atomic and fails onto one that exists, which `mv` then takes for a directory to move
+into: a build that lost the race finds its copy inside the winner's and removes it, and builds from
+the winner's. A build interrupted halfway leaves its `.partial.<pid>` directory, which git ignores
+and no later build reads. The copy's path is the `project` that
 `esp32tl-build.json` records, so a build of another ESP-IDF version has another project and builds
 from scratch: `sdspi` for the classic chip, the S3 and the C3, built from `IDF_PATH` before, was
 built anew when it moved to `.sdspi-v5.3.6`. `.gitignore` ignores `firmware/.http_request-*/` and
@@ -1362,6 +1369,10 @@ write their arguments to `$FAKE_LOG`, with a `PATH` holding only them and `cat`,
   ESP-IDF) and `ESP32TL_CONTAINER` on the host (skipped when the suite itself runs in Docker):
   each message verbatim, exit 1, and no output directory created;
 - `test_build_starts_the_pinned_container`: the `docker run` arguments, exactly;
+- `test_a_build_that_loses_the_race_for_a_copy_builds_from_the_winner_s`: a fake `cp` publishes
+  `.sdspi-v9.9.9` while the build is still copying into its `.partial.<pid>` directory; the build
+  succeeds, records the winner's copy as its project, and leaves nothing of its own inside it or
+  beside it;
 - `test_local_build_runs_idf_py_and_records_how`: with no image named, every image in order,
   `hello_world` from the fake `IDF_PATH`, `sdspi` from its copy, `.sdspi-v9.9.9`, `nmea_reader`, `gpio_echo`, `sd_remount`,
   `modem_at`, `modem_recovery` and `nvs_reader` from `firmware/`, `pppos_client` from what a fake `python3` prints,
