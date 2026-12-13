@@ -478,3 +478,4 @@ guide](../guides/documentation.md#decisions-docsdecisionsdomainmd) says how to a
 | [The I2C devices sit in the runner, on its command line, and their transfers are not events](runner.md#the-i2c-devices-sit-in-the-runner-on-its-command-line-and-their-transfers-are-not-events) | `runner.md` | decided (#378) |
 | [The RGB panel's frames cross the socket as changes, and their pixels through a file](runner.md#the-rgb-panels-frames-cross-the-socket-as-changes-and-their-pixels-through-a-file) | `runner.md` | decided (#379) |
 | [The S31's flash is read through esp32sim's read_flash, with no reset](runner.md#the-s31s-flash-is-read-through-esp32sims-read_flash-with-no-reset) | `runner.md` | decided (#299) |
+| [The run loop keeps its slice bounds under esp32sim's idle skip](runner.md#the-run-loop-keeps-its-slice-bounds-under-esp32sims-idle-skip) | `runner.md` | decided (#402) |
