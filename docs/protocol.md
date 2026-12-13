@@ -908,8 +908,9 @@ before the reset, a backtrace or `Rebooting...`, does not happen. Nor does the r
 cause changes beyond the cause and the hint: esp32sim's chip reset does what it does for that
 cause. On the classic ESP32 cause 16 (`RTCWDT_RTC_RESET`) returns RTC_CNTL, its STORE registers and
 the RTC slow-clock counter to their power-on values and keeps RTC memory, as the chip does
-(mikroverk/esp32sim#491); on the other chips every cause keeps the RTC or LP domain, so there cause
-16, which resets that domain on the chip, keeps its registers and its timer. Cause 5
+(mikroverk/esp32sim#491); on the S3, the C3, the C6 and the P4 every cause keeps the RTC or LP
+domain, so there cause 16, which resets that domain on the chip, keeps its registers and its timer.
+Cause 5
 (`DEEPSLEEP_RESET`) has the ROM take the wake path with whatever the wake-stub registers hold. On the ESP32-S31 esp32sim's chip reset makes SRAM and the LP
 memory again, at every reset of the chip, the guest's own included ([runner technical
 documentation](features/runner-technical.md#chips)).

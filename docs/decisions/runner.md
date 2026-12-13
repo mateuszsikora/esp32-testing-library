@@ -835,8 +835,9 @@ does not step through a sleep under `--realtime`, which paces the sleep to wall 
 RTC watchdog on, which counts through the sleep in esp32sim: a stage due in a step would fire at
 the step's end, up to 9 s late, with its reset. On the classic chip a watchdog held by
 `WDT_PAUSE_IN_SLP` counts nothing in the sleep from the pin `b6d2b84` on, so that sleep is stepped
-through ([the pin](#esp32sim-is-pinned-past-the-classic-rtc-watchdogs-deep-sleep-model)). Such a sleep keeps an awake chip's slice ends, so
-that a signal still ends its slice within a millisecond.
+through ([the pin](#esp32sim-is-pinned-past-the-classic-rtc-watchdogs-deep-sleep-model)). A sleep
+that is not stepped through keeps an awake chip's slice ends, so that a signal still ends its slice
+within a millisecond.
 The wake comes in esp32sim's first round at or after the alarm's tick either way, but the rounds end
 at other cycles after a skip: a wake can come up to one round, 512 CPU cycles, from where it would
 without one, a few microseconds of emulated time.
