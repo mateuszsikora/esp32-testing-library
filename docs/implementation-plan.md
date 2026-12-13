@@ -25,7 +25,7 @@ Each item names the fact, where it was checked, and what changes.
 
 2. **The stock esp32sim CLI cannot attach an out-of-process board on the classic chip.** `--board`
    on `esp32` accepts `none`, `bare`, `esp32dev`, `ttgo-tdisplay` and `ai-thinker-cam`
-   (`cli/src/lib.rs:562`). Issue mikroverk/esp32sim#325 is open with no comments. *Consequence:*
+   (`cli/src/lib.rs:551`). Issue mikroverk/esp32sim#325 is open with no comments. *Consequence:*
    the first milestone goes through esp32tl's own runner crate, as the spec's fallback already
    says. This is the main path, not a contingency, until #325 lands.
 
@@ -217,7 +217,7 @@ whatever happens upstream (finding 10).
 |---|---|---|
 | both | `hello` | `version`, `chip`, `clock` (`emulated-fifo-write` or `wall`); the harness adds `board` (the runner does not know the profile, its board is the socket) |
 | runner → harness | `uart_tx` | `seq`, `t`, `port`, `tx_pins`, `baud`, `data` (base64). The trait fires per byte; the runner coalesces consecutive bytes on one route into one message, `t` being the first byte's, and flushes at the latest at the block point of rule 1 and on any route change |
-| runner → harness | `uart_cfg` *ext* | `seq`, `t`, `port`, `tx_pins`, `rx_pin`, `baud`: sent when a route's configuration changes, so a peer on a receive-only route (the GNSS case: the firmware never transmits) learns the baud instead of trusting the profile; a mismatch is otherwise a silent `FRM_ERR`. The runner reads `bus.periph.uart_route(port)` (public, `esp32/src/periph.rs:942`) in `advance_to` and sends the message when the result changes. `baud` and `rx_pin` are `null` until the firmware configures them; that is the valid initial state, not an error |
+| runner → harness | `uart_cfg` *ext* | `seq`, `t`, `port`, `tx_pins`, `rx_pin`, `baud`: sent when a route's configuration changes, so a peer on a receive-only route (the GNSS case: the firmware never transmits) learns the baud instead of trusting the profile; a mismatch is otherwise a silent `FRM_ERR`. The runner reads `bus.periph.uart_route(port)` (public, `esp32/src/periph.rs:939`) in `advance_to` and sends the message when the result changes. `baud` and `rx_pin` are `null` until the firmware configures them; that is the valid initial state, not an error |
 | runner → harness | `gpio_out` | `seq`, `t`, `changes: [[pin, level]]`, `enabled`, `output` |
 | runner → harness | `reset` | `seq`, `t`, `cause` |
 | runner → harness | `sync` | `t` (how far emulated time has advanced) |
@@ -556,7 +556,7 @@ and the runner keeps a wall clock of its own for the wait at the block point.*
 
 - Design, written into docs before code: a real device on a host serial port, the runner under
   `--realtime` (`machine.rt.enabled`, public, which is all the CLI flag sets:
-  `cli/src/lib.rs:841`), and each received byte stamped with the emulated cycle current at the
+  `cli/src/lib.rs:829`), and each received byte stamped with the emulated cycle current at the
   `advance_to` in which it arrived; transmitted bytes leave at their `uart_tx` time, which under
   `--realtime` tracks wall time. The recording header says `clock: wall`. Two more sentences
   belong in that design so they do not surface in the implementation: a real device does not
@@ -609,7 +609,7 @@ PWRKEY and RI lines and the tap stay as described here.*
 
 - Wi-Fi: the runner exposes esp32sim's `--wifi`/`--wifi-nearby`/`--net` through
   `m.bus.attach_wifi(cfg, nat)` and `StationLink`, both public (the CLI calls them on the classic
-  machine from another crate, `cli/src/lib.rs:598`, `esp-soc/src/wifi.rs:531`); the `wifi`
+  machine from another crate, `cli/src/lib.rs:587`, `esp-soc/src/wifi.rs:531`); the `wifi`
   fixture configures them and puts link events on the scenario timeline. Validation: an IDF
   example that joins and fetches from a local server. *Update, 2026-11-02:* done in #31, with
   section 11's network instead of esp32sim's: the runner's `--wifi` and `--wifi-nearby`, the
