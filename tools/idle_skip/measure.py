@@ -92,7 +92,8 @@ def main() -> int:
     parser.add_argument("workloads", nargs="*", metavar="WORKLOAD")
     parser.add_argument("--pairs", type=int, default=3)
     parser.add_argument("--out", type=Path, default=ROOT / "build" / "idle-skip")
-    args = parser.parse_args()
+    args = parser.parse_intermixed_args()
+    args.out = args.out.resolve()
     unknown = sorted(set(args.workloads) - set(WORKLOADS))
     if unknown:
         parser.error(f"unknown workload {unknown[0]}: not one of {', '.join(WORKLOADS)}")

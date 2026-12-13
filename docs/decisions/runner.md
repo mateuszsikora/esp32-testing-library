@@ -2040,12 +2040,15 @@ runner's CPU per emulated second by about 68 % on an idle image and on a modem s
 left, and at one slice per millisecond the boundaries would be about 7 % of an idle run's.
 
 **Rejected:** a longer slice while the guest idles. The millisecond is what the protocol promises
-the peer: the console is stamped at the end of the slice that brought it, at most 1 ms after the
-guest wrote it, and an `uptime` load is placed between two boundaries
-([protocol 6.1](../protocol.md#61-how-the-runner-meets-the-block-point), 5.24). The `latency`
-bound is there because the callback that records an event cannot stop `run`: a longer slice
-would carry the guest past `B = t + latency`, and a peer's answer stamped there would be late
-(protocol 6, rule 2).
+the peer: a UART message whose next byte has not come goes out at the next boundary, at most 1 ms
+later, stamped with its first byte's cycle (5.2); a console esp32sim keeps no time of,
+USB-Serial/JTAG's or UART0's on the P4 and the S31, whose UARTs have no pins, is stamped at the end
+of the slice that brought it, at most 1 ms after the guest wrote it (5.7); a route change is seen at
+most 1 ms after the firmware made it (5.3); and an `uptime` load is placed between two boundaries
+(5.24; [protocol 6.1](../protocol.md#61-how-the-runner-meets-the-block-point)). The `latency` bound
+is there because the callback that records an event cannot stop `run`: a longer slice would carry
+the guest past `B = t + latency`, and a peer's answer stamped there would be late (protocol 6, rule
+2).
 
 **Postponed:** ending a slice at an event the guest makes rather than at `latency` ahead of it,
 which needs esp32sim to let a board callback stop `run` at a cycle (#229, P4). With `bt` that is
