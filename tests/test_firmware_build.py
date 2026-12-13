@@ -66,7 +66,7 @@ def minimal_path(bin_dir: Path) -> str:
     """A PATH with only the tools build.sh needs besides Docker or ESP-IDF, and whatever
     bin_dir already holds."""
     bin_dir.mkdir(exist_ok=True)
-    for tool in ("cat", "cp", "dirname", "id", "mkdir", "mv", "rm", "sed"):
+    for tool in ("cat", "cp", "dirname", "id", "mkdir", "mktemp", "mv", "rm", "sed"):
         found = shutil.which(tool)
         assert found is not None, tool
         (bin_dir / tool).symlink_to(found)
