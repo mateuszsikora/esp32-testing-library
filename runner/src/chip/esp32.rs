@@ -313,7 +313,7 @@ impl Guest for esp32::Machine {
         self.rt.resyncs
     }
     fn flash(&self) -> Cow<'_, [u8]> {
-        super::flash_without_trampoline(&self.bus.flash, &self.bus.ble.original_flash)
+        super::flash_without_trampoline(&self.bus.flash, SocBus::flash_patch(&self.bus))
     }
     fn write_flash(&mut self, offset: usize, data: &[u8]) -> Result<(), String> {
         super::fits(self.bus.flash.len(), offset, data.len())?;

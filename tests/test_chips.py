@@ -257,12 +257,10 @@ def on_chip(chip: str, profile: str, banner: str) -> type:
             _, direction, first = tap.events[0]
             assert (direction, first) == ("out", bytes.fromhex("01030c00"))
             # the flash holds the application as built, not esp32sim's trampoline over
-            # esp_bt_controller_init (chip::flash_without_trampoline); the C6's dump still
-            # holds it: the runner does not read esp32sim's flash_patch there (#229, G5)
+            # esp_bt_controller_init (chip::flash_without_trampoline, from SocBus::flash_patch)
             assert board.app.app_image is not None
             built = board.app.app_image.read_bytes()
-            factory = board.flash().partition("factory")[: len(built)]
-            assert (factory == built) is (chip != "esp32c6")
+            assert board.flash().partition("factory")[: len(built)] == built
 
         def test_without_bt_the_controller_s_start_ends_the_run_naming_board_bluetooth(
             self, pytester: pytest.Pytester

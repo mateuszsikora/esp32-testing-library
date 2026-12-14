@@ -260,14 +260,12 @@ impl Guest for esp32c6::Machine {
         self.rt.resyncs
     }
     fn flash(&self) -> Cow<'_, [u8]> {
-        // the C6's copy of the code under esp32sim's trampoline (`ble.original_flash`) is
-        // `pub(crate)`, and the runner does not read it through `SocBus::flash_patch` yet
-        // (#229, G5): with `--bt` the dump holds the trampoline
-        Cow::Borrowed(&self.bus.flash)
+        super::flash_without_trampoline(&self.bus.flash, SocBus::flash_patch(&self.bus))
     }
     fn write_flash(&mut self, offset: usize, data: &[u8]) -> Result<(), String> {
-        // the C6's copy of the code under the trampoline is esp32sim's alone (`flash` above):
-        // bytes written over it would go when `reboot()` puts the code back
+        // the C6's copy of the code under the trampoline is read-only to the runner
+        // (`SocBus::flash_patch`, which `flash` above reads): bytes written over it go when
+        // `reboot()` puts the code back, and `flash` shows the code instead (#229, G5)
         super::fits(self.bus.flash.len(), offset, data.len())?;
         esp_soc::SocBus::write_flash(&mut self.bus, offset, data)
     }

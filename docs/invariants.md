@@ -2189,9 +2189,13 @@ that references to its number keep their meaning.
 - **190.** A `flash_dump` writes the guest's flash as it is at that turn, not the build's, and the
      turn goes on: no time moves, no slice runs and no turn is counted, for the runner and for
      `board.flash()`. Its answer starts `--peer-timeout` again. With `--bt`, the code esp32sim's
-     controller trampoline covers in the flash is written in its place.
+     controller trampoline covers in the flash is written in its place, on the classic ESP32, the
+     S3, the C3 and the C6 alike.
      `runner/src/session/tests.rs::a_flash_dump_writes_the_flash_of_the_turn_and_the_turn_goes_on`,
      `runner/src/session/tests.rs::on_the_emulator_the_flash_read_has_the_code_esp32sims_trampoline_covers`,
+     `runner/src/chip/tests.rs::the_c6_dump_has_the_code_under_the_trampoline`,
+     `tests/test_chips.py::TestOnESP32C6::test_a_ble_host_gets_through_its_controller_on_the_air`
+     (and on the S3 and C3),
      `runner/src/session/tests.rs::a_flash_dump_moves_no_time_and_runs_no_guest`,
      `runner/src/session/tests.rs::each_flash_dump_ack_starts_the_peer_timeout_again`,
      `tests/test_clock.py::test_a_flash_dump_is_answered_in_the_turn_the_link_is_held_at_and_moves_no_time`,
