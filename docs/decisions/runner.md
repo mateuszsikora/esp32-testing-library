@@ -181,11 +181,13 @@ alone, so nothing of it changes. `SpiPins`, `HciController` and emu-core are as 
   classic ESP32, the S3, C3 and C6, `flash_patch`, which gives `Ble::original_flash` for an image
   saved without the VHCI trampoline (`esp-soc/src/flash.rs`, `guest_image`). On every chip but the
   S31, `read_flash` reads `bus.flash`, which `Guest::flash` already reads; the runner keeps its own
-  `chip::flash_without_trampoline` on the classic ESP32, the S3 and the C3, which read
-  `Ble::original_flash` directly. On the C6, whose `original_flash` is private to its crate,
-  `flash_patch` is the first way to it; the runner does not use it yet, so the C6's `flash()` still
-  holds the trampoline. The rest of #470 is the command line's `--flash-file` and
-  signal handling, in the crate the runner does not depend on.
+  `chip::flash_without_trampoline`, which until #407 read `Ble::original_flash` directly on the
+  classic ESP32, the S3 and the C3, and nothing on the C6, whose `original_flash` is private to
+  its crate and reachable only through `flash_patch`. Since #407 it takes `flash_patch` on all four
+  chips, and the C6's `flash()` has the code too; what stays esp32sim's is writing into that copy,
+  so a `flash_write` under the C6's trampoline goes at the next `reboot()` (#229, G5). The rest of
+  #470 is the command line's `--flash-file` and signal handling, in the crate the runner does not
+  depend on.
 - **The S31's flash, mikroverk/esp32sim#471:** `read_flash` and `write_flash` above, and
   `set_flash_size` drops the cache's array (`esp32s31/src/soc.rs:909-912`); the runner sets the
   size in `Target::new`, before any write, so that changes nothing for it.
@@ -1856,9 +1858,10 @@ runs ESP-IDF's controller. `add_elf` gives the run `--bt` anyway. And a firmware
 image after it started its controller finds esp32sim's trampoline in it until the next reset; that
 needs esp32sim to keep the trampoline out of the guest's flash reads. On the ESP32-C6, hooks that
 change while the trampoline is in the flash leave it there for good: its `Ble` forgets
-`original_flash` at a new `enable` and keeps it `pub(crate)`, so the runner cannot put the code
-back as it does on the other chips; that needs esp32sim to expose the C6's `restore_flash`. Nothing
-makes the hooks change while an app runs, so no run reaches it.
+`original_flash` at a new `enable` and keeps it `pub(crate)`, which `flash_patch` gives read-only,
+so the runner cannot put the code back as it does on the other chips; that needs esp32sim to
+expose the C6's `restore_flash`. Nothing makes the hooks change while an app runs, so no run
+reaches it.
 
 ## A Bluetooth controller esp32sim cannot start ends the run
 

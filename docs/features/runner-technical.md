@@ -159,7 +159,11 @@ anything reads it, and `chip::selected()` is the classic chip's until then, as i
 `chip::ap_on_air`, `chip::ap_leave` and `chip::flash_without_trampoline` hold what the four chips
 with a radio share, and each of their `Guest`s calls them: all four use esp_soc's `StationLink`
 and, but for the C6, esp_soc's VHCI `Ble`, so the classic chip's tests of the access point leaving and of the flash
-dump in `runner/src/session/tests.rs` cover the code the others run.
+dump in `runner/src/session/tests.rs` cover the code the others run. `flash_without_trampoline`
+takes what `SocBus::flash_patch` gives on each of the four, the offset of the trampoline and the
+code under it (`Ble::original_flash`: `esp32/src/soc.rs:171`, `esp32s3/src/soc.rs:151`,
+`esp32c3/src/soc.rs:115`, `esp32c6/src/soc.rs:99`); on the C6 that is the only way to the copy,
+which its crate keeps `pub(crate)`.
 
 | | `esp32` | `esp32s3` | `esp32c3` | `esp32c6` |
 |---|---|---|---|---|
@@ -173,7 +177,8 @@ dump in `runner/src/session/tests.rs` cover the code the others run.
 | Deep sleep: what keeps it from long steps | RTC_CNTL_WDTCONFIG0 (`0x8c`) enabled without `WDT_PAUSE_IN_SLP` | RTC_CNTL_WDTCONFIG0 (`0x98`), a frame in the radio's queue or the relay, a running RGB panel | RTC_CNTL_WDTCONFIG0 (`0x90`), a frame in the radio's queue or the relay | a frame in the radio's queue or the relay; esp32sim's LP watchdog counts nothing |
 | Deep sleep: the alarm `sleep_until` stops short of | SLP_TIMER0/1 with `RTC_TIMER_TRIG_EN` in WAKEUP_ENA, a target of 0 never written | SLP_TIMER0/1 with MAIN_TIMER_ALARM_EN and `RTC_TIMER_TRIG_EN` | the same | LP_TIMER_TAR0_LOW/HIGH with MAIN_TIMER_TAR_EN0 and `PMU_LP_TIMER_WAKEUP_EN` in `LpSys::wake_ena` |
 | `deep_sleep()`: the wakes | WAKEUP_ENA, `chip::esp32::rtc::WAKES`: `ext0`, `ext1`, `timer`, `touch`, `ulp` | WAKEUP_ENA, `chip::esp32s3::WAKES`: `ext0`, `ext1`, `timer`, `touch`, `ulp` (ULP FSM or RISC-V) | WAKEUP_ENA, `chip::esp32c3::WAKES`: `gpio`, `timer` | PMU_SLP_WAKEUP_CNTL2 as entry kept it (`LpSys::wake_ena`), `chip::esp32c6::WAKES`: `ext1`, `gpio`, `timer`, `ulp` (LP core) |
-| `flash()` without the trampoline | yes | yes | yes | no: the runner does not read esp32sim's `flash_patch`, which gives the C6's `ble.original_flash` from the pin `f788546` on |
+| `flash()` without the trampoline | yes | yes | yes | yes |
+| `write_flash()` into the code under the trampoline | yes | yes | yes | no: esp32sim's `flash_patch` gives the C6's `ble.original_flash` read-only (#229, G5) |
 | `uptime()` | TIMG0's LACTCONFIG and LACTLOAD through `Device::read` on `periph.timg[0]` (`chip::esp32::lact`): `Counting`, LACTLOAD's 64 bits and a tick of LACT_DIVIDER times `lact::apb_tick`, 3 or 6 bus cycles | `chip::systimer_uptime` on `periph.systimer`, 15 bus cycles a tick | the same, 10 a tick | the same, 10 a tick |
 
 The ESP32-P4 and the ESP32-S31 (`chip::esp32p4`, `chip::esp32s31`) have no radio in esp32sim's
@@ -493,9 +498,10 @@ on the bus, which `--flash-at` uses too: on the classic ESP32 it lets go of the 
 the pages it writes, on the S3 of the flash it writes (`note_written`), on the S31 of all of it,
 and on the C3, the C6 and the P4 of none. On the classic ESP32, the S3 and the C3,
 `chip::under_trampoline` then copies the bytes that fall under esp32sim's Bluetooth trampoline into
-`Ble::original_flash`, which `reboot()` puts back; the C6 keeps that copy inside esp32sim, and the
-P4 and the S31 have no trampoline. The default, a scripted guest's, has no flash and refuses every
-write.
+`Ble::original_flash`, which `reboot()` puts back; the C6 gives that copy read-only
+(`SocBus::flash_patch`), so bytes written there go at its next `reboot()` and `Guest::flash`
+shows the code over them until then (#229, G5), and the P4 and the S31 have no trampoline. The
+default, a scripted guest's, has no flash and refuses every write.
 
 The S31's esp32sim model keeps the guest's program and erase results in its cache's NOR array and
 copies that array into `bus.flash` only in `reboot()`. The S31's `Guest::flash` therefore reads
@@ -1026,8 +1032,12 @@ flash, the bus writes into `m.bus.flash` itself and esp32sim keeps the code it c
 `Ble::original_flash`, which `reboot()` puts back (`Ble::restore_flash`, `esp32/src/soc.rs:178`).
 `Guest::flash`, which `flash_dump` and the end of the run write (protocol 5.21), returns a copy
 with the code in place while `original_flash` holds it, and the flash itself otherwise; the guest
-goes on running the trampoline. `Guest::write_flash`, for `flash_write` (protocol 5.25), writes
-the copy too where the bytes fall under it, so that `reboot()` puts the peer's bytes back.
+goes on running the trampoline. `Guest::flash` reads the copy through `SocBus::flash_patch`,
+which gives it on the C6 too (`esp32c6/src/soc.rs:99`, its `install` at
+`esp32c6/src/ble.rs:238-248`).
+`Guest::write_flash`, for `flash_write` (protocol 5.25), writes the copy too where the bytes fall
+under it, so that `reboot()` puts the peer's bytes back; on the C6, whose copy the runner can only
+read, it does not.
 
 **The app the bootloader started.** The hooks are at the addresses of one ELF, and an app built
 from another, one an OTA update wrote into another app partition, has its functions elsewhere:
@@ -1540,8 +1550,11 @@ a guest that programs a byte between two dumps;
 in the turn of the `power` that switched the supply off and in a later one;
 `a_flash_write_with_the_supply_on_is_a_protocol_error`, from the start and after the supply came
 back in the same turn; and `a_flash_write_that_cannot_be_done_says_why_and_the_run_goes_on`; in
-`runner/src/chip/tests.rs` by `the_<chip>_writes_its_flash_for_the_peer` for each chip and
-`a_flash_write_over_the_trampoline_lasts_through_the_reboot`; and in `tests/test_runner_link.py`
+`runner/src/chip/tests.rs` by `the_<chip>_writes_its_flash_for_the_peer` for each chip,
+`a_flash_write_over_the_trampoline_lasts_through_the_reboot` and
+`the_c6_dump_has_the_code_under_the_trampoline` (esp32sim's C6 `Ble` enabled with Bluedroid's VHCI
+symbols and its init hook run: the dump has the code under the trampoline, a write there is in
+the flash and goes at `reboot()`); and in `tests/test_runner_link.py`
 against the real binary. The rest:
 
 - `runner/src/chip/tests.rs`: each chip's machine on the emulator itself.

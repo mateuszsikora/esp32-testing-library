@@ -1169,10 +1169,12 @@ for answers that never come.
 
 `flash_dump` and the end of the run (5.21) write the flash as the guest has it: from the guest's
 `esp_bt_controller_init` on, esp32sim's controller task runs from a trampoline it wrote into the
-flash over the function's code (`install`, `esp-soc/src/ble/vhci.rs:179-202`), and the runner
-writes the code esp32sim keeps for `reboot()` to put back (`Ble::original_flash`) in its place. A
+flash over the function's code (`install`, `esp-soc/src/ble/vhci.rs:179-202`; on the C6
+`esp32c6/src/ble.rs:238-248`), and the runner writes the code esp32sim keeps for `reboot()` to put
+back (`Ble::original_flash`, which `SocBus::flash_patch` gives) in its place, on every chip. A
 `flash_write` (5.25) over the trampoline writes that copy too, so that `reboot()` puts the peer's
-bytes back.
+bytes back; on the C6, whose copy esp32sim gives the runner only to read, the peer's bytes there
+go at the next `reboot()`.
 
 `esp_bt_controller_enable` takes the mode of the config given to `esp_bt_controller_init`, and no
 other, as ESP-IDF does (`esp-soc/src/ble/vhci.rs:263-277`, from mikroverk/esp32sim#347): a
@@ -1356,8 +1358,8 @@ does, so the guest's bytes outside the write stay (`esp32s31/src/soc.rs:288-301`
 The runner writes through esp32sim's `write_flash`, as it writes the `--flash-at` files at the
 start; on the classic ESP32, the ESP32-S3 and the ESP32-C3, bytes over esp32sim's Bluetooth
 trampoline also go into the copy of the code `reboot()` puts back (5.22). On the ESP32-C6
-esp32sim keeps that copy to itself, so bytes written over the trampoline there go at the next
-power-on.
+esp32sim gives the runner that copy only to read (`SocBus::flash_patch`), so bytes written over the
+trampoline there go at the next power-on, and a `flash_dump` before then has the code there.
 
 `flash_write_ack`, from the runner, says the flash holds the file: `t` is the `sync`'s, and `error`,
 `null` or absent unless nothing was written, says why, as the path and the error: the file could

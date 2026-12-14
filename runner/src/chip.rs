@@ -251,19 +251,22 @@ pub fn bt_controller_failed(line: &str) -> bool {
         .any(|start| line.starts_with(start))
 }
 
-/// `Guest::flash` on a chip whose Bluetooth is esp32sim's VHCI: with `--bt`, from the guest's
+/// `Guest::flash` on a chip whose Bluetooth is esp32sim's: with `--bt`, from the guest's
 /// `esp_bt_controller_init` until the next `reboot()`, esp32sim's trampoline sits in the flash
-/// over the function's code (`install`, `esp-soc/src/ble/vhci.rs:179-202`), which the guest never
-/// wrote: the copy has the code.
+/// over the function's code (`install`: `esp-soc/src/ble/vhci.rs:179-202` on the VHCI chips,
+/// `esp32c6/src/ble.rs:238-248` on the C6), which the guest never wrote. `patch` is what
+/// `SocBus::flash_patch` gives: the offset of the trampoline and the code it covers, which every
+/// chip with a trampoline keeps in its `Ble::original_flash` (`esp32/src/soc.rs:171`,
+/// `esp32s3/src/soc.rs:151`, `esp32c3/src/soc.rs:115`, `esp32c6/src/soc.rs:99`).
 pub(crate) fn flash_without_trampoline<'a>(
     flash: &'a [u8],
-    original: &Option<(usize, Vec<u8>)>,
+    patch: Option<(usize, &[u8])>,
 ) -> std::borrow::Cow<'a, [u8]> {
-    let Some((offset, code)) = original else {
+    let Some((offset, code)) = patch else {
         return std::borrow::Cow::Borrowed(flash);
     };
     let mut copy = flash.to_vec();
-    copy[*offset..*offset + code.len()].copy_from_slice(code);
+    copy[offset..offset + code.len()].copy_from_slice(code);
     std::borrow::Cow::Owned(copy)
 }
 
@@ -297,8 +300,8 @@ pub(crate) fn app_elf_sha256(bus: &mut impl emu_core::Bus, desc: u32) -> Option<
 /// On a chip whose `Ble` lets the runner put back the code under esp32sim's trampoline
 /// (`follow_app!(restore)`: the VHCI chips), `bt_hooks` puts it back first, which a new `Ble`
 /// would otherwise forget and `reboot()` never restore. The C6's `Ble` forgets it too at a new
-/// `enable`, but its `original_flash` is `pub(crate)` in esp32sim, so the runner cannot put the code
-/// back first (`docs/decisions/runner.md`).
+/// `enable`, but its `original_flash` is `pub(crate)` in esp32sim, which gives it read-only
+/// (`SocBus::flash_patch`), so the runner cannot put the code back first (`docs/decisions/runner.md`).
 macro_rules! follow_app {
     () => {
         super::follow_app!(@ keep_trampoline);
@@ -357,7 +360,8 @@ pub(crate) fn fits(flash: usize, offset: usize, len: usize) -> Result<(), String
 /// `Guest::write_flash` on a chip whose Bluetooth is esp32sim's VHCI, after the bytes are in the
 /// flash: those that fall under esp32sim's trampoline go into its copy of the code there too, the
 /// copy `reboot()` puts back, so that the next boot, and `flash_without_trampoline`, find what the
-/// peer wrote.
+/// peer wrote. The C6 keeps its copy read-only to the runner (`SocBus::flash_patch`), so its
+/// `write_flash` does not call this (#229, G5).
 pub(crate) fn under_trampoline(
     original: &mut Option<(usize, Vec<u8>)>,
     offset: usize,

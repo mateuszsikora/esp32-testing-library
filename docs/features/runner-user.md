@@ -910,9 +910,12 @@ tracks each gap.
   (`esp-periph/src/timg.rs`): ESP-IDF's task watchdog and interrupt watchdog never fire, and a
   firmware that starves either runs on. The RTC watchdog resets the chip, with causes 9, 13 and 16
   ([protocol 5.5](../protocol.md#55-reset)).
-- **The flash dump with `--bt` on the C6** holds esp32sim's trampoline over
-  `esp_bt_controller_init`, which the other chips' dumps do not: the runner does not read the C6's
-  copy of the code under it, which esp32sim gives through `flash_patch` (#229, G5).
+- **Flash writes under the trampoline with `--bt` on the C6.** A `flash_write` whose bytes fall
+  under esp32sim's trampoline over `esp_bt_controller_init` does not last: at the next power-on
+  esp32sim puts back over them the code it kept, and a `flash_dump` before then shows that code.
+  esp32sim gives the runner that copy to read (`flash_patch`), not to write (#229, G5); on the
+  other chips the peer's bytes go into it and the guest finds them at its next boot. The
+  `flash_dump` itself has the guest's code there, not the trampoline, on every chip.
 - **Images for the P4 and the S31** need ESP-IDF v5.5 or later for the P4 and v6.1 for the S31
   (`idf.py --preview set-target esp32s31`): the validation images are built with v5.5.4 and v6.1
   ([validation firmware](validation-firmware-user.md)).

@@ -763,6 +763,62 @@ fn a_flash_write_over_the_trampoline_lasts_through_the_reboot() {
     assert_eq!(&m.bus.flash[0x0fffe..0x1000c], b"peeriginalnext");
 }
 
+/// On the C6 esp32sim keeps the code under its trampoline where the runner can only read it
+/// (`SocBus::flash_patch`): the dump has that code, and the flash elsewhere, from the guest's
+/// `esp_bt_controller_init` until `reboot()` puts the code back (#407).
+#[test]
+fn the_c6_dump_has_the_code_under_the_trampoline() {
+    use ::esp32c6::bus::{FLASH_LOW, MMU_VALID, SRAM_LOW};
+    let mut m = <::esp32c6::Machine as Target>::new(4 << 20);
+    // the first 64 KiB page of the flash at the start of the flash window; a pattern in its first
+    // 4 KiB, around the controller init
+    m.bus.mmu[0] = MMU_VALID;
+    for (i, b) in m.bus.flash[..0x1000].iter_mut().enumerate() {
+        *b = i as u8;
+    }
+    let guest = m.bus.flash.clone();
+    // Bluedroid's VHCI symbols, the controller init at 0x100 with room for the trampoline
+    let entry = FLASH_LOW + 0x100;
+    let mut symbols =
+        std::collections::HashMap::from([("esp_bt_controller_init".to_string(), entry)]);
+    for (i, name) in [
+        "esp_bt_controller_enable",
+        "esp_vhci_host_register_callback",
+        "esp_vhci_host_send_packet",
+        "calloc",
+        "xTaskCreatePinnedToCore",
+        "vTaskDelay",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        symbols.insert(name.to_string(), FLASH_LOW + 0x800 + 4 * i as u32);
+    }
+    m.bus.ble.enable(&symbols, 0x400, "v5.5.4").unwrap();
+    // the guest calls esp_bt_controller_init(&config)
+    let (cores, bus) = (&mut m.cores, &mut m.bus);
+    cores[0].pc = entry;
+    cores[0].x[10] = SRAM_LOW + 0x4000;
+    assert!(<::esp32c6::soc::C6 as esp_soc::Soc>::function_hook(
+        &mut cores[0],
+        bus
+    ));
+    let (offset, code) = SocBus::flash_patch(&m.bus).expect("the trampoline is in");
+    assert_eq!(offset, 0x100);
+    assert_ne!(&m.bus.flash[..0x1000], &guest[..0x1000]);
+    assert_eq!(code, &guest[offset..offset + code.len()]);
+    assert_eq!(&*Guest::flash(&m), &guest[..]);
+    // a write over it lands in the flash, under the trampoline, and goes at the reboot
+    Guest::write_flash(&mut m, offset - 2, b"peer").unwrap();
+    assert_eq!(
+        &Guest::flash(&m)[offset - 2..offset + 2],
+        &[b'p', b'e', 0, 1]
+    );
+    m.reboot();
+    assert_eq!(SocBus::flash_patch(&m.bus), None);
+    assert_eq!(&m.bus.flash[offset - 2..offset + 2], &[b'p', b'e', 0, 1]);
+}
+
 /// On the S31 what the guest programs and erases goes into esp32sim's cache NOR array, which
 /// esp32sim copies into its outer flash only at a chip reset. `flash` reads that array while the
 /// guest runs, without resetting it, and a `write_flash` with the supply off keeps the guest's
