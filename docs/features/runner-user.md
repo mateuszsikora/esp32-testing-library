@@ -649,11 +649,10 @@ esp32tl-runner: end: the guest called esp_bt_controller_init, and the run has no
 
 and exit code 5. What the guest did in the rest of that slice, as `bt_spp_initiator`'s
 `app_main initialize controller failed: ESP_ERR_NOT_SUPPORTED`, still reaches the peer. The same
-holds on the ESP32-S3 and the ESP32-C3, where `gatt_server` ends the run at 0.033 s; no image here
-starts the controller on the ESP32-C6, whose esp32sim hooks want ESP-IDF v5.5.x (#229, G5), but the
-runner takes `--no-bt` there as well. A guest that never calls the function runs as it would
-without the flag, and an ELF without the symbol gets no stub and the line `esp32tl-runner: --no-bt:
-ELF has no esp_bt_controller_init, nothing to stop`.
+holds on the ESP32-S3 and the ESP32-C3, where `gatt_server` ends the run at 0.033 s, and on the
+ESP32-C6, where `gatt_server` built with ESP-IDF v5.5.4 ends it at 0.049 s. A guest that never
+calls the function runs as it would without the flag, and an ELF without the symbol gets no stub
+and the line `esp32tl-runner: --no-bt: ELF has no esp_bt_controller_init, nothing to stop`.
 
 A stub ends a block at every address of its bucket of esp32sim's 64-bit bloom of hooked PCs: on
 `bt_spp_initiator`'s boot loop without `--bt`, a stub at an address the guest never runs took the
@@ -842,7 +841,7 @@ tracks each gap.
 | `esp32` | `esp32` (two LX6 cores) | 240 MHz | 0 to 39 but 24 and 28 to 31; 34 to 39 input only | 3 | `esp32_rev300_rom.elf` | |
 | `esp32s3` | `esp32s3` (two LX7 cores) | 240 MHz | 0 to 21 and 26 to 48 | 3 | `esp32s3_rev0_rom.elf` | the digital peripherals' power-down in deep sleep, and wakes other than the timer |
 | `esp32c3` | `esp32c3` (one RISC-V core) | 160 MHz | 0 to 21 | 2 | `esp32c3_rev3_rom.elf` | as the S3, and PSRAM |
-| `esp32c6` | `esp32c6` (one RISC-V core) | 160 MHz | 0 to 30 | 2 | `esp32c6_rev0_rom.elf` | as the C3; `--bt` needs an image built with ESP-IDF v5.5.x, which esp32sim checks |
+| `esp32c6` | `esp32c6` (one RISC-V core) | 160 MHz | 0 to 30 | 2 | `esp32c6_rev0_rom.elf` | as the C3; `--bt` needs an image built with ESP-IDF v5.5.x, which esp32sim checks, and takes NimBLE's native transport or Bluedroid's VHCI, whichever the ELF links |
 | `esp32p4` | `esp32p4`, rev < 3 or rev ≥ 3 as the images are built (two RISC-V cores) | 360 MHz | 0 to 54 | 2 | `esp32p4_rev300_rom.elf` for rev ≥ 3, `esp32p4_rev0_rom.elf` for rev < 3 | deep sleep; the pins of every UART, so no UART route, and UART0's console without its pins; `--sd-spi`; the pins of its I2C controller, so `--i2c-device`; `--wifi`, `--wifi-sta` and `--bt`: the chip has no radio |
 | `esp32s31` | `esp32s31` (two RISC-V cores) | 320 MHz | 0 to 61 but 29 and 41 | 1 (UART0) | `esp32s31_rev0_rom.elf` | as the P4, with no Wi-Fi relay and no Bluetooth in esp32sim |
 
@@ -912,8 +911,8 @@ tracks each gap.
   firmware that starves either runs on. The RTC watchdog resets the chip, with causes 9, 13 and 16
   ([protocol 5.5](../protocol.md#55-reset)).
 - **The flash dump with `--bt` on the C6** holds esp32sim's trampoline over
-  `esp_bt_controller_init`, which the other chips' dumps do not: esp32sim keeps the C6's copy of
-  the code under it to itself.
+  `esp_bt_controller_init`, which the other chips' dumps do not: the runner does not read the C6's
+  copy of the code under it, which esp32sim gives through `flash_patch` (#229, G5).
 - **Images for the P4 and the S31** need ESP-IDF v5.5 or later for the P4 and v6.1 for the S31
   (`idf.py --preview set-target esp32s31`): the validation images are built with v5.5.4 and v6.1
   ([validation firmware](validation-firmware-user.md)).

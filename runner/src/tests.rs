@@ -236,6 +236,7 @@ fn the_lines_of_a_controller_esp32sim_cannot_start_are_known_by_their_start() {
         "VHCI packet exceeds 261 bytes; dropping",
         "native event allocation failed; retrying",
         "native receive callback failed: 1",
+        "VHCI packet type 0x01 is not an event or ACL; dropping",
         // the C6's packet refusals begin as its init refusals do
         "BLE invalid packet pointer or length",
         "BLE invalid mbuf chain",

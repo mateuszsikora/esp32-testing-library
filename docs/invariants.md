@@ -2704,7 +2704,8 @@ clones, and rejection of serial distributed execution before accessing hardware.
   `tests/test_pytest_plugin.py::test_runner_command_gives_no_bluetooth_where_esp32sim_has_none_or_the_build_no_elf`,
   `tests/test_bt_spp_initiator.py::test_a_test_that_gives_the_board_no_bluetooth_fails_naming_board_bluetooth`,
   `tests/test_chips.py::TestOnESP32S3::test_without_bt_the_controller_s_start_ends_the_run_naming_board_bluetooth`,
-  `tests/test_chips.py::TestOnESP32C3::test_without_bt_the_controller_s_start_ends_the_run_naming_board_bluetooth`
+  `tests/test_chips.py::TestOnESP32C3::test_without_bt_the_controller_s_start_ends_the_run_naming_board_bluetooth`,
+  `tests/test_chips.py::TestOnESP32C6::test_without_bt_the_controller_s_start_ends_the_run_naming_board_bluetooth`
 - **312.** A Bluetooth controller esp32sim cannot start ends the run: under `--bt`, a slice in which
   esp32sim notes one of the lines of `chip::BT_CONTROLLER_FAILURES` ends there, with `stats`
   `end: bt_controller_failed`, the first such line as `detail`, and exit code 6, and the test
@@ -2864,12 +2865,14 @@ clones, and rejection of serial distributed execution before accessing hardware.
   `tests/test_ble_peer.py::test_out_of_range_both_ends_fall_at_the_supervision_timeout_and_reconnect_in_range`,
   `tests/test_ble_peer.py::test_an_update_of_a_connection_that_lost_contact_never_completes`,
   `tests/test_ble.py::TestBleOnESP32S3::test_a_central_out_of_range_falls_at_its_timeout_and_reconnects`,
-  `tests/test_ble.py::TestBleOnESP32C3::test_a_central_out_of_range_falls_at_its_timeout_and_reconnects`
+  `tests/test_ble.py::TestBleOnESP32C3::test_a_central_out_of_range_falls_at_its_timeout_and_reconnects`,
+  `tests/test_ble.py::TestBleOnESP32C6::test_a_central_out_of_range_falls_at_its_timeout_and_reconnects`
 - **271.** A `BleCentral` that bonded with `gatt_security_server` encrypts its next connection to
   it with the kept keys after a reset of the firmware, at the firmware's new resolvable private
   address, without pairing again.
   `tests/test_ble.py::TestBleOnESP32S3::test_just_works_pairing_bonds_across_a_firmware_reset`,
-  `tests/test_ble.py::TestBleOnESP32C3::test_just_works_pairing_bonds_across_a_firmware_reset`
+  `tests/test_ble.py::TestBleOnESP32C3::test_just_works_pairing_bonds_across_a_firmware_reset`,
+  `tests/test_ble.py::TestBleOnESP32C6::test_just_works_pairing_bonds_across_a_firmware_reset`
 
 ## What the device asked NTP and DNS
 

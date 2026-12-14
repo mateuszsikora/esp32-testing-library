@@ -1368,7 +1368,11 @@ JSON crate.
 the `Bus` trait whose `tick` runs a deep sleep in long steps and for
 `Stop::CostModelLifecycle` in a test) from
 `https://github.com/mikroverk/esp32sim`, with `esp-periph` for the SD card's image store, each at
-`rev = "b6d2b8430d8d1ebff5c8bc51b3b368835c73c0db"`: the merge of mikroverk/esp32sim#492, past
+`rev = "b6d2b8430d8d1ebff5c8bc51b3b368835c73c0db"`: the merge of mikroverk/esp32sim#492, with
+which the ESP32-C6's BLE hooks take Bluedroid's VHCI functions (`esp_vhci_host_send_packet`,
+`esp_vhci_host_register_callback`) when the ELF links no NimBLE transport, for ESP-IDF v5.5.x images
+only (`supported_idf`, `esp32c6/src/ble.rs:191`), so that ESP-IDF's Bluedroid GATT examples run on
+the C6 as on the S3 and C3 ([Bluetooth on the C6](runner-user.md#chips)); past
 mikroverk/esp32sim#491, which makes the classic chip's RTC watchdog in deep sleep and its RTC reset
 (cause 16) what two ESP32-D0WDQ6 boards measured ([deep sleep on each
 chip](#deep-sleep-on-each-chip)), and mikroverk/esp32sim#489, which lets the classic chip's idle

@@ -1257,7 +1257,7 @@ instants.
   and without the descriptor; one UUID in its two forms, and a malformed one; manufacturer data too
   long for an AD structure; a refused encryption with kept keys; a peripheral switched off while
   connected.
-- `tests/test_ble.py`: on the ESP32-S3 and the ESP32-C3, `gatt_server` found, connected to, read,
+- `tests/test_ble.py`: on the ESP32-S3, the ESP32-C3 and the ESP32-C6, `gatt_server` found, connected to, read,
   written and notifying, the tap's LE packets, also in the btsnoop file `dumps_btsnoop` makes of
   them, the report's events; out of range at its 4 s timeout and reconnected; `gatt_client` finding
   the peripheral, subscribing, writing 35 bytes and notified, then the peripheral switched off;

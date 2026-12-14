@@ -16,7 +16,10 @@ rust-version = "1.95"
 # reset stages resetting nothing there, WDT_PAUSE_IN_SLP holding it, and its
 # RTC reset (cause 16) returning RTC_CNTL and the slow-clock counter to their
 # power-on values. It adds #489: the classic chip's idle rounds skip to the
-# bus's next deadline, still within the run loop's slice.
+# bus's next deadline, still within the run loop's slice, and #492: on the
+# ESP32-C6 the BLE hooks take Bluedroid's VHCI when the ELF links no NimBLE
+# transport, so ESP-IDF v5.5.x's Bluedroid GATT examples run there as on the S3
+# and C3.
 # It retains #472: IO_MUX starts at its reset values on the ESP32, S3, C3 and
 # C6, so U0RXD has its input and the console its RX route after every reset
 # without the runner writing the pad, and #487: the S3, C3 and C6 wake from

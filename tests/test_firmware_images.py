@@ -23,9 +23,10 @@ FIRMWARE = Path(__file__).resolve().parent.parent / "firmware"
 
 
 def pinned(chip: str = "esp32") -> tuple[str, str]:
-    """The ESP-IDF version and container that firmware/build.sh pins for `chip`: its own for the
-    ESP32-P4 (P4_) and the ESP32-S31 (S31_), the one of every other chip otherwise."""
-    prefix = {"esp32p4": "P4_", "esp32s31": "S31_"}.get(chip, "")
+    """The ESP-IDF version and container that firmware/build.sh pins for `chip`: v5.5.x's for the
+    ESP32-C6 and the ESP32-P4 (V55_), its own for the ESP32-S31 (S31_), the one of every other chip
+    otherwise."""
+    prefix = {"esp32c6": "V55_", "esp32p4": "V55_", "esp32s31": "S31_"}.get(chip, "")
     script = (FIRMWARE / "build.sh").read_text()
     version = re.search(rf"^{prefix}IDF_VERSION=(\S+)$", script, re.MULTILINE)
     container = re.search(rf"^{prefix}CONTAINER=(\S+)$", script, re.MULTILINE)
@@ -88,7 +89,7 @@ CHIP_IMAGES = [
 ] + [("hello_world_psram", "esp32s3")]
 CHIP_IMAGES += [
     (image, chip)
-    for chip in ("esp32s3", "esp32c3")
+    for chip in ("esp32s3", "esp32c3", "esp32c6")
     for image in ("gatt_server", "gatt_client", "gatt_security_server")
 ]
 CHIP_IMAGES += [("hello_world_8mb", chip) for chip in ("esp32s3", "esp32c3", "esp32c6")]

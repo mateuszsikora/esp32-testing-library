@@ -68,9 +68,9 @@ whatever `FIRMWARE_OUT` the shell exports, because the tests read the images the
 
 `firmware/build.sh --chips` builds some of the same projects for the ESP32-S3, ESP32-C3,
 ESP32-C6, ESP32-P4 and ESP32-S31, which the runner also emulates ([runner](runner-user.md#chips)),
-each into `firmware/<image>/build-<chip>/`. The S3's, C3's and C6's are built in the same container
-and at the same ESP-IDF version as the classic chip's; the P4's with ESP-IDF v5.5.4 and the S31's
-with v6.1 ([what it needs](#what-it-needs-docker)), which ESP-IDF builds for the S31 as a preview
+each into `firmware/<image>/build-<chip>/`. The S3's and C3's are built in the same container
+and at the same ESP-IDF version as the classic chip's; the C6's and the P4's with ESP-IDF v5.5.4
+and the S31's with v6.1 ([what it needs](#what-it-needs-docker)), which ESP-IDF builds for the S31 as a preview
 target (`idf.py --preview`). A test names one with its build directory and the chip's devkit
 profile:
 
@@ -90,9 +90,9 @@ profile:
 | `softap` | the three | Not built for the classic ESP32, whose SoftAP tests run `arduino_shell`: `firmware/softap`, an ESP-IDF SoftAP that a virtual station joins ([below](#softap)) |
 | `hello_world_psram` | `esp32s3`, `esp32p4`, `esp32s31` | ESP-IDF's `hello_world` with `firmware/hello_world_psram/sdkconfig.defaults`, `CONFIG_SPIRAM=y`, and on the S3 `sdkconfig.defaults.esp32s3`, `CONFIG_SPIRAM_MODE_OCT=y`, the octal PSRAM of the S3 devkit's N8R8 module. On the P4 and the S31 the build names the PSRAM driver (`-DCOMPONENTS=main;esp_psram`), which `hello_world`'s minimal build leaves out from ESP-IDF v5.5 on |
 | `hello_world_8mb` | the three | Nothing: as on the classic ESP32, `hello_world` built for an 8 MB flash |
-| `gatt_server` | `esp32s3`, `esp32c3` | ESP-IDF's `examples/bluetooth/bluedroid/ble/gatt_server`, unmodified, with its own `sdkconfig.defaults`: a BLE GATT server that advertises as `ESP_GATTS_DEMO`. Not for the C6, whose BLE esp32sim runs only for ESP-IDF v5.5.x images ([below](#gatt_server-gatt_client-and-gatt_security_server)) |
-| `gatt_client` | `esp32s3`, `esp32c3` | ESP-IDF's `examples/bluetooth/bluedroid/ble/gatt_client`, unmodified: a BLE GATT client that scans for `ESP_GATTS_DEMO` and connects to it ([below](#gatt_server-gatt_client-and-gatt_security_server)) |
-| `gatt_security_server` | `esp32s3`, `esp32c3` | ESP-IDF's `examples/bluetooth/bluedroid/ble/gatt_security_server`, unmodified: a BLE heart rate server that advertises from a resolvable private address and asks a central to pair, Just Works, bonded ([below](#gatt_server-gatt_client-and-gatt_security_server)) |
+| `gatt_server` | the three | ESP-IDF's `examples/bluetooth/bluedroid/ble/gatt_server`, unmodified, with its own `sdkconfig.defaults`: a BLE GATT server that advertises as `ESP_GATTS_DEMO` ([below](#gatt_server-gatt_client-and-gatt_security_server)) |
+| `gatt_client` | the three | ESP-IDF's `examples/bluetooth/bluedroid/ble/gatt_client`, unmodified: a BLE GATT client that scans for `ESP_GATTS_DEMO` and connects to it ([below](#gatt_server-gatt_client-and-gatt_security_server)) |
+| `gatt_security_server` | the three | ESP-IDF's `examples/bluetooth/bluedroid/ble/gatt_security_server`, unmodified: a BLE heart rate server that advertises from a resolvable private address and asks a central to pair, Just Works, bonded ([below](#gatt_server-gatt_client-and-gatt_security_server)) |
 | `console_repl_usb` | the three, `esp32p4`, `esp32s31` | Not built for the classic ESP32, which has no USB-Serial/JTAG controller: `firmware/console_repl_usb`, `console_repl` with its console on the chip's USB-Serial/JTAG controller ([below](#console_repl_usb)) |
 | `hello_world`, `console_repl`, `gpio_echo`, `nvs_reader` | `esp32p4`, `esp32s31` | As for the three; the P4's are built for chip revision v3.0 and later, ESP-IDF's default |
 | `reset_reasons` | the three, `esp32p4`, `esp32s31` | Nothing; the deep sleep of its fourth boot wakes on the three as on the classic ESP32, and on the P4 and the S31, whose deep sleep esp32sim does not model, it does not wake, so `tests/test_chips.py` runs it to its end on the three and to the sleep on those two ([below](#reset_reasons)) |
@@ -127,11 +127,13 @@ test's LE peers.
 
 ## `gatt_server`, `gatt_client` and `gatt_security_server`
 
-ESP-IDF v5.3.6's Bluedroid BLE examples, unmodified, each with its own `sdkconfig.defaults` and its
+ESP-IDF's Bluedroid BLE examples, unmodified, each with its own `sdkconfig.defaults` and its
 `sdkconfig.defaults.<chip>`, which build Bluedroid with the BLE 4.2 features
 (`CONFIG_BT_BLE_42_FEATURES_SUPPORTED=y`, `CONFIG_BT_BLE_50_FEATURES_SUPPORTED` not set): legacy
 advertising and scanning, which the harness's link carries. Built for the ESP32-S3 and the
-ESP32-C3. What `tests/test_ble.py` asks of each, on both chips:
+ESP32-C3 at v5.3.6, and for the ESP32-C6 at v5.5.4, the only version whose C6 Bluetooth esp32sim
+hooks (`--bt …: C6 BLE requires esp_app_desc.idf_ver v5.5.x` for another). What
+`tests/test_ble.py` asks of each, on all three chips:
 
 - **`gatt_server`** advertises as `ESP_GATTS_DEMO`, from its public address, with services `0x00FF`
   and `0x00EE`, each with one characteristic, `0xFF01` and `0xEE01`; `0xFF01` reads `de ed be ef`
@@ -153,10 +155,10 @@ ESP32-C3. What `tests/test_ble.py` asks of each, on both chips:
   `board.reset()` it advertises from a new address, and a central that kept the keys encrypts the
   link with them, without pairing again.
 
-Not for the ESP32-C6, whose hooks in esp32sim take images of ESP-IDF v5.5.x
-([issue #229](https://github.com/mateuszsikora/esp32-testing-library/issues/229), G5). NimBLE's
-`bleprph` and `blecent` are not built. TODO(owner): whether they run through esp32sim's VHCI hooks;
-not tried.
+NimBLE's `bleprph` and `blecent` are not built. On the C6, `bleprph` at v5.5.4 ran through
+esp32sim's native transport hooks with `CONFIG_BT_NIMBLE_50_FEATURE_SUPPORT=n`
+([decision](../decisions/firmware.md#each-chips-images-are-built-with-the-esp-idf-its-model-needs)).
+TODO(owner): whether they run through esp32sim's VHCI hooks on the S3 and C3; not tried.
 
 ## `console_repl_usb`
 
@@ -660,6 +662,15 @@ and the image holds `FOO.TXT` and `NIHAO.TXT`. A card without a file system ends
 `Failed to initialize the card (ESP_ERR_TIMEOUT). Make sure SD card lines have pull-up resistors in place.`
 `tests/test_sdspi.py` runs all three ([pytest plugin](pytest-plugin-user.md#the-fixtures)).
 
+The build copies the example, unchanged, to `firmware/.sdspi-<version>/` for the ESP-IDF version
+that builds it (`.sdspi-v5.3.6`, and `.sdspi-v5.5.4` for the ESP32-C6; under `FIRMWARE_OUT` when
+that is set; git ignores it) and builds the copy, as it does
+[`http_request`](#http_request): from ESP-IDF v5.5 on the example takes the `sd_card` component
+(`examples/storage/sd_card/sdmmc/components/sd_card`, in its `main/idf_component.yml`) through the
+component manager, which writes `dependencies.lock` into the project, and ESP-IDF's examples are
+read-only in the container. At v5.5.4 the card's line reads `Type: SDHC` where v5.3.6 prints
+`Type: SDHC/SDXC`.
+
 ## `sd_remount`
 
 `sd_remount` keeps writing to an SD card that may come and go. Build it with
@@ -796,8 +807,8 @@ build directory is reused for the next build made the same way, its `sdkconfig` 
 
 ## What it needs: Docker
 
-The build runs in `espressif/idf:v5.3.6`, pinned by digest, and the ESP32-P4's images in
-`espressif/idf:v5.5.4`, the ESP32-S31's in `espressif/idf:v6.1`, each pinned by digest too:
+The build runs in `espressif/idf:v5.3.6`, pinned by digest, and the ESP32-C6's and the ESP32-P4's
+images in `espressif/idf:v5.5.4`, the ESP32-S31's in `espressif/idf:v6.1`, each pinned by digest too:
 `firmware/build.sh` starts one container for each version the images it builds need. It needs
 Docker Desktop or a rootful Docker Engine whose daemon answers `docker info`:
 
@@ -805,7 +816,7 @@ Docker Desktop or a rootful Docker Engine whose daemon answers `docker info`:
 - With SELinux in enforcing mode, the container cannot read the repository.
 
 Neither is supported. The first build pulls the image, 7 GB once unpacked, and the first build of
-the P4's or the S31's images pulls theirs, about 8.5 GB each; on a machine that has it, building
+the C6's, the P4's or the S31's images pulls theirs, about 8.5 GB each; on a machine that has it, building
 `hello_world` from scratch takes a couple of minutes.
 
 ## Build with a local ESP-IDF
@@ -820,7 +831,7 @@ That ESP-IDF need not be v5.3.6, so it is not for goldens: those come from the c
 only. The build says so on stderr, with the version `idf.py --version` reports and `$IDF_PATH`:
 
 ```text
-firmware/build.sh: IDF_LOCAL=1, ESP-IDF VERSION at IDF_PATH; not for goldens, which come from the containers (v5.3.6; v5.5.4 for the ESP32-P4, v6.1 for the ESP32-S31)
+firmware/build.sh: IDF_LOCAL=1, ESP-IDF VERSION at IDF_PATH; not for goldens, which come from the containers (v5.3.6; v5.5.4 for the ESP32-C6 and the ESP32-P4, v6.1 for the ESP32-S31)
 ```
 
 `esp32tl-build.json` then records `"container": null`. Switching between a local and a container

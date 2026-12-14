@@ -428,7 +428,8 @@ def on_chip(chip: str) -> type:
             sd_card.insert(image)
             board.power_on()
             console.expect_exact("example: Filesystem mounted", timeout=TIMEOUT)
-            for line in ("Name: SIMSD", "Type: SDHC/SDXC", "Size: 32MB"):
+            # ESP-IDF v5.3.6 prints "Type: SDHC/SDXC", v5.5.4 (the C6's) "Type: SDHC"
+            for line in ("Name: SIMSD", "Type: SDHC", "Size: 32MB"):
                 console.expect_exact(line, timeout=TIMEOUT)
             console.expect_exact("example: Read from file: 'Hello SIMSD!'", timeout=TIMEOUT)
             console.expect_exact("example: Read from file: 'Nihao SIMSD!'", timeout=TIMEOUT)

@@ -199,7 +199,8 @@ reports is the chip's, which it takes from the board profile's `chip`:
   `LE_Read_Buffer_Size` v2 or `LE_Read_Local_P-256_Public_Key`, and `Command_Complete` otherwise,
   as `Inquiry`. The chip sends no LE event while the host's event mask leaves out LE Meta (bit
   61), as the specification's default does; Bluedroid sets it, and the guest sends them either
-  way. No image runs Bluetooth on the C6 in esp32sim yet (#229, G5).
+  way. ESP-IDF's Bluedroid GATT examples, built with v5.5.4, the version esp32sim's C6 hooks want,
+  run against it as on the S3 and C3 (`tests/test_ble.py`).
 
   On every LE-only chip, its address stays `24:6F:28:00:11:24`, where a real chip's is its base
   MAC plus 2.
@@ -718,11 +719,16 @@ own coroutine's callbacks, is prefixed with asyncio's description of where it wa
 
 ## Bluetooth LE: `BlePeripheral` and `BleCentral`
 
-On a chip whose controller is LE only (the ESP32-S3, the ESP32-C3; the ESP32-C6 once esp32sim's
-hooks take its images, #229 G5), the firmware's Bluedroid talks LE to the harness's controller,
-and the test puts LE devices beside the board. ESP-IDF's `gatt_server`, `gatt_client` and
-`gatt_security_server`, unmodified, run against them on both chips (`tests/test_ble.py`;
+On a chip whose controller is LE only (the ESP32-S3, the ESP32-C3 and the ESP32-C6), the firmware's
+Bluedroid talks LE to the harness's controller, and the test puts LE devices beside the board.
+ESP-IDF's `gatt_server`, `gatt_client` and `gatt_security_server`, unmodified, run against them on
+all three chips (`tests/test_ble.py`;
 [validation firmware](validation-firmware-user.md#gatt_server-gatt_client-and-gatt_security_server)).
+On the C6 the firmware must be built with ESP-IDF v5.5.x: esp32sim hooks the C6's controller in no
+other (`--bt …: C6 BLE requires esp_app_desc.idf_ver v5.5.x, got "v5.3.6"` at `board.power_on()`).
+Bluedroid at v5.5.4 sends the same HCI commands on the C6 as on the S3 but one field: the CE length
+of LE Create Connection, 0 on the C6 and 5 on the S3 and C3 (Bluedroid's `BLE_CE_LEN_MIN`, 5 on the
+S3 and C3 with multi-connection on, as the GATT examples build it, 0 otherwise).
 
 ### The firmware as a central: `BlePeripheral`
 

@@ -209,14 +209,15 @@ The matrix runs these independent commands on separate standard VMs:
 | `idf-K`, K=1..4 | `firmware/build.sh --shard K/4` | `build/ci/firmware-idf-K.tar` |
 | `platformio` | `firmware/build-platformio.sh`: each image's environment, `arduino_shell`'s `esp32dev` and `esp32s3_usb`, into `firmware/<image>/.pio/build/<env>/` | `build/ci/firmware-platformio.tar` |
 | `examples-K`, K=1..3 | `firmware/build.sh --examples --shard K/3` | `build/ci/firmware-examples-K.tar` |
-| `chips-K`, K=1..3 | `firmware/build.sh --chips --chip esp32s3,esp32c3,esp32c6 --shard K/3`: the images of the ESP32-S3, ESP32-C3 and ESP32-C6, into `firmware/<image>/build-<chip>/` | `build/ci/firmware-chips-K.tar` |
-| `chips-p4` | `firmware/build.sh --chips --chip esp32p4 --shard 1/1`: the ESP32-P4's images, in the ESP-IDF v5.5.4 container alone | `build/ci/firmware-chips-p4.tar` |
+| `chips-K`, K=1..3 | `firmware/build.sh --chips --chip esp32s3,esp32c3 --shard K/3`: the images of the ESP32-S3 and ESP32-C3, into `firmware/<image>/build-<chip>/` | `build/ci/firmware-chips-K.tar` |
+| `chips-p4` | `firmware/build.sh --chips --chip esp32p4,esp32c6 --shard 1/1`: the images of the ESP32-P4 and the ESP32-C6, in the ESP-IDF v5.5.4 container alone; the group keeps the name it had when it built the P4's alone, a required check | `build/ci/firmware-chips-p4.tar` |
 | `chips-s31` | `firmware/build.sh --chips --chip esp32s31 --shard 1/1`: the ESP32-S31's images, in the ESP-IDF v6.1 container alone | `build/ci/firmware-chips-s31.tar` |
 
 A chips group's chips come from its name (`CHIPS` in the build step), not from a matrix field, so
 that the names of the three `chips-K` checks, which branch protection requires, did not change
-when the P4 and the S31 came. Each new group pulls one ESP-IDF image, about 8.5 GB, which is why
-the P4's and the S31's images are not spread over the `chips-K` shards.
+when the P4 and the S31 came, nor when the C6 moved to the P4's ESP-IDF v5.5.4 (#403). Each group
+other than `chips-K` pulls one ESP-IDF image, about 8.5 GB, which is why the P4's, the C6's and the
+S31's images are not spread over the `chips-K` shards.
 
 `FIRMWARE_OUT` is empty, preserving the default repository paths. Each shard keeps
 its shared in-container ccache across its selected images. All projects still build; no image list is copied

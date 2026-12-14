@@ -915,8 +915,8 @@ proving serial-only validation does not reach the simulator.
   test of `bt_spp_initiator` without `board.bluetooth`: it fails with `RunEnded` naming
   `board.bluetooth` and code 5, after one boot. In `tests/test_chips.py`,
   `test_without_bt_the_controller_s_start_ends_the_run_naming_board_bluetooth` does the same with
-  `gatt_server` on the ESP32-S3 and the ESP32-C3, where the stub returns through the LX7's and the
-  RISC-V core's own `return_from_stub`.
+  `gatt_server` on the ESP32-S3, the ESP32-C3 and the ESP32-C6, where the stub returns through the
+  LX7's and the RISC-V cores' own `return_from_stub`.
 `tests/test_flash_size.py` covers the flash size:
 `test_the_runner_gets_the_profile_s_flash_else_the_header_s` the size `runner_flash_mb` returns and
 the `--flash-mb` before `--psram-mb`, `test_without_a_size_the_command_has_no_flash_mb` the pair
