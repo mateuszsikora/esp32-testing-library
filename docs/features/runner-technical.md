@@ -163,8 +163,10 @@ dump in `runner/src/session/tests.rs` cover the code the others run. `flash_with
 takes what `SocBus::flash_patch` gives on each of the four, the offset of the trampoline and the
 code under it (`Ble::original_flash`: `esp32/src/soc.rs:177`, `esp32s3/src/soc.rs:158`,
 `esp32c3/src/soc.rs:122`, `esp32c6/src/soc.rs:107`); on the C6 that is the only way to the copy,
-which its crate keeps `pub(crate)`. The runner writes that copy on none of them: esp32sim's
-`SocBus::write_flash` and `SocBus::restore_flash_patch` do it the same way on all four.
+which its crate keeps `pub(crate)`. The runner touches that copy on none of them, and esp32sim
+handles it the same way on all four: `SocBus::write_flash` puts a host's bytes that fall under the
+trampoline into the copy, and `SocBus::restore_flash_patch` writes the copy back into the flash and
+drops it.
 
 | | `esp32` | `esp32s3` | `esp32c3` | `esp32c6` |
 |---|---|---|---|---|
