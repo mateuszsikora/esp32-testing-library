@@ -14,7 +14,7 @@ pub const PROFILE: Profile = Profile {
     cpu_hz: esp32::periph::CPU_HZ,
     // 0 to 39 but 24 and 28 to 31, as the board profiles have them (`esp32tl/boards`, `GPIOS`).
     // esp32sim's `gpio_state` also leaves out GPIO 20, which only some packages bond
-    // (`esp32/src/soc.rs:249`), but its `set_input` takes a level there; it ignores one on 40
+    // (`esp32/src/soc.rs:258`), but its `set_input` takes a level there; it ignores one on 40
     // and above (`esp32/src/periph.rs:411-414`).
     gpios: ((1 << 40) - 1) & !(1 << 24 | 0xf << 28),
     // GPIO 34 to 39
@@ -192,7 +192,7 @@ fn in_deep_sleep(machine: &esp32::Machine) -> bool {
 }
 
 impl Guest for esp32::Machine {
-    super::follow_app!(restore);
+    super::follow_app!();
     fn cycles(&self) -> u64 {
         self.bus.cycles
     }
@@ -317,9 +317,7 @@ impl Guest for esp32::Machine {
     }
     fn write_flash(&mut self, offset: usize, data: &[u8]) -> Result<(), String> {
         super::fits(self.bus.flash.len(), offset, data.len())?;
-        esp_soc::SocBus::write_flash(&mut self.bus, offset, data)?;
-        super::under_trampoline(&mut self.bus.ble.original_flash, offset, data);
-        Ok(())
+        esp_soc::SocBus::write_flash(&mut self.bus, offset, data)
     }
     fn sleeps_through(&self) -> bool {
         // a reset not yet taken ends the sleep, and the RTC watchdog counts through it unless

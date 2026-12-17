@@ -3,9 +3,57 @@
 Why the `esp32tl-runner` crate in `runner/`, its esp32sim pin and the link protocol it speaks
 with the harness ([`docs/protocol.md`](../protocol.md)) are the way they are.
 
+## esp32sim is pinned past the Bluetooth trampoline's flash writes
+
+Status: decided (#409)
+
+`runner/Cargo.toml` takes every esp32sim crate from `85926b6c8c664081783b8dc7d30120190bc269dd`,
+the merge of mikroverk/esp32sim#501 on 2026-12-17. From #501 on, on the classic ESP32, the S3, the
+C3 and the C6, esp32sim does for a host what the runner did for itself on three of them and could
+not do on the C6 (#229, G5):
+
+- **A host's write under the trampoline goes into esp32sim's copy.** `SocBus::write_flash` puts
+  the bytes that fall under the Bluetooth trampoline into the copy of the guest's code there
+  (`esp_soc::ble::write_around_patch`, `esp-soc/src/ble.rs:38-49`), not into the array, which keeps
+  the trampoline while the hooks are live; the next reset puts them in. `Guest::write_flash` is
+  now `chip::fits` and `SocBus::write_flash` on every chip, and `chip::under_trampoline`, which
+  wrote `Ble::original_flash` after the write on the VHCI chips, is gone. Before, at `b6d2b84`,
+  `SocBus::write_flash` wrote over the trampoline itself, so the runner also had to write the copy;
+  on the C6, whose copy is `pub(crate)`, a `flash_write` there was lost at the next reset.
+- **New hooks put the code back first, through esp32sim.** `SocBus::enable_ble` puts back the
+  code under an old trampoline once it accepts the new ELF, and a refused ELF changes nothing: the
+  old hooks, their trampoline and its copy stay (`esp32/src/soc.rs:81-89`, the same on the S3, C3
+  and C6). For an image no ELF has, `Guest::bt_hooks` calls the new
+  `SocBus::restore_flash_patch` before it drops the `Ble`. `follow_app!` has one form again: the
+  VHCI chips' `follow_app!(restore)`, which called `Ble::restore_flash` before `enable_ble` even
+  when `enable_ble` then refused the ELF, and the C6's `keep_trampoline` are gone.
+
+`runner/src/tests.rs`'s `on_the_<chip>_the_trampoline_keeps_flash_writes_and_goes_before_new_hooks`
+tests hold both on the four chips (invariant 340), the C6's with esp32sim's own trampoline
+(`tests::c6_trampoline`), the VHCI chips' with the trampoline set as `install` leaves it.
+
+`b6d2b84..85926b6` has two first-parent merges, #501 and #494, the CO5300 panel's display state on
+the Waveshare AMOLED 1.75 board, which the runner does not use. Every esp32sim line the current
+documentation cites was checked at `85926b6` and moved where it had.
+
+**Rejected:** upstream's newest merge when the pin moved, which adds mikroverk/esp32sim#493 (the
+ESP32-C5) and #490 (SPI DMA): neither is needed here, and each would bring its own checks; the
+next pin bump takes them. Keeping `follow_app!(restore)` for the VHCI chips: it restored the
+flash before `enable_ble` knew whether it would accept the ELF, so a refused ELF took the old
+trampoline out of the flash while its hooks, and a controller task running from it, stayed.
+
+**Postponed:** an end-to-end run on the C6 of `tests/test_ble.py`'s `gatt_server` with a
+`flash_write` under `esp_bt_controller_init` and a reset. The runner tests cover the runner's part
+on each chip, and upstream's `esp32c6/tests/ble_flash_patch.rs` covers esp32sim's; a run on the
+image would need the trampoline's offset in the image, and would cover no path the runner tests
+leave out.
+
 ## esp32sim is pinned past the classic RTC watchdog's deep-sleep model
 
-Status: decided (#401)
+Status: superseded (#409)
+
+Replaced by [the pin past the Bluetooth trampoline's flash writes](#esp32sim-is-pinned-past-the-bluetooth-trampolines-flash-writes).
+The following records the earlier pin.
 
 `runner/Cargo.toml` takes every esp32sim crate from `b6d2b8430d8d1ebff5c8bc51b3b368835c73c0db`,
 the merge of mikroverk/esp32sim#492 on 2026-12-13, upstream's newest merge when the pin moved. It
@@ -15,7 +63,7 @@ RESET_SYSTEM stage there resets nothing and the next stage starts counting, so t
 chip with cause 5 (`esp-periph/src/rtc_cntl.rs:54-58`); a RESET_RTC stage ends the sleep with cause
 16; `WDT_PAUSE_IN_SLP`, which ESP-IDF's `wdt_hal_init` sets, holds the watchdog through the sleep
 (`esp32/src/periph.rs:769-773`); and cause 16 returns RTC_CNTL, its STORE registers and the RTC
-slow-clock counter to their power-on values and keeps RTC memory (`esp32/src/soc.rs:192-202`), so
+slow-clock counter to their power-on values and keeps RTC memory (`esp32/src/soc.rs:201-211`), so
 `SLEEP_EN` and `DG_WRAP_PD_EN` read 0 after it. This is #229's G8, which #317 measured on a LOLIN32
 ([classic RTC watchdog probe](#the-classic-rtc-watchdog-probe-leaves-reset-modelling-to-esp32sim)).
 
@@ -50,7 +98,7 @@ the bare machine.
 
 - **The classic chip's idle skip, mikroverk/esp32sim#489:** while every core sleeps and nothing
   untimed runs, an idle round goes to the bus's next deadline (`idle_skip_limit`,
-  `esp32/src/soc.rs:141-144`) where it went 512 CPU cycles (`IDLE_CHUNK`). It is still bounded by
+  `esp32/src/soc.rs:147-150`) where it went 512 CPU cycles (`IDLE_CHUNK`). It is still bounded by
   `max_cycles` (`esp-soc/src/machine.rs:739`), the end of the run loop's slice, and is off under
   `--realtime` (`rt.enabled`) and in deep sleep, so the run loop's slices and its long steps
   through a sleep are as they were. Measuring what it saves in the runner is #402. CI's
@@ -59,7 +107,7 @@ the bare machine.
   gets its controller through VHCI (`esp32c6/src/ble.rs`, `install` and `init_next`, which now
   runs only steps 6, 7 and 11 for VHCI). Its two new failure lines, `VHCI initialization reached
   step N, which it does not run` and `VHCI initialization step N returned invalid result R`
-  (`:255`, `:295`), are in `chip::BT_CONTROLLER_FAILURES` as `VHCI initialization `, so a C6
+  (`:257`, `:297`), are in `chip::BT_CONTROLLER_FAILURES` as `VHCI initialization `, so a C6
   Bluedroid controller esp32sim cannot start ends the run with `bt_controller_failed`, as a native
   one does. The rest of the runner's C6 Bluetooth with Bluedroid is #403.
 - **TIMG on the clock its chip selects, mikroverk/esp32sim#480:** the S3's and the C3's timer
@@ -121,7 +169,7 @@ back. This is #229's G3.
   `board.sleeps` stays empty; `board.wait_for_wake` returns the wake, and `board.watch_resets()`
   takes a `DEEPSLEEP_RESET` there as a wake by its cause alone. `tests/test_chips.py` now
   expects `firmware/reset_reasons`' fifth boot, the wake, on the three. The C3's `reboot` now
-  keeps RTC_CNTL, the reset-reason hint's register with it (`esp32c3/src/soc.rs:177-182`), so
+  keeps RTC_CNTL, the reset-reason hint's register with it (`esp32c3/src/soc.rs:185-190`), so
   the C3's `chip_reset` no longer writes the hint back, and
   `chip::tests::esp32sim_keeps_the_c3_reset_hint_but_not_the_s31_one` pins what esp32sim does.
 - **The S3's wafer revision, mikroverk/esp32sim#475:** RD_MAC_SPI_SYS_3 gives it, so
@@ -172,7 +220,7 @@ read_flash](#the-s31s-flash-is-read-through-esp32sims-read_flash-with-no-reset))
 changed only its git `source` lines; upstream is still edition 2021 with no `rust-version`.
 `SocBus` gained `read_flash` and `flash_len`, which every chip implements, `flash_patch` and
 `touch_contact_input` with defaults, and `BoardModel` gained `touch_contact` with a default
-(`esp-soc/src/soc.rs:193-201`, `:239-240`, `esp-soc/src/board.rs:115`): the runner implements `BoardModel`
+(`esp-soc/src/soc.rs:200-213`, `:258-259`, `esp-soc/src/board.rs:115`): the runner implements `BoardModel`
 alone, so nothing of it changes. `SpiPins`, `HciController` and emu-core are as they were.
 
 `2601f2a..f788546` has 24 non-merge commits, in six pull requests. These reach the runner:
@@ -185,7 +233,9 @@ alone, so nothing of it changes. `SpiPins`, `HciController` and emu-core are as 
   classic ESP32, the S3 and the C3, and nothing on the C6, whose `original_flash` is private to
   its crate and reachable only through `flash_patch`. Since #407 it takes `flash_patch` on all four
   chips, and the C6's `flash()` has the code too; what stays esp32sim's is writing into that copy,
-  so a `flash_write` under the C6's trampoline goes at the next `reboot()` (#229, G5). The rest of
+  so a `flash_write` under the C6's trampoline goes at the next `reboot()` (#229, G5); from the pin
+  `85926b6` on esp32sim writes it on all four chips ([the
+  pin](#esp32sim-is-pinned-past-the-bluetooth-trampolines-flash-writes)). The rest of
   #470 is the command line's `--flash-file` and signal handling, in the crate the runner does not
   depend on.
 - **The S31's flash, mikroverk/esp32sim#471:** `read_flash` and `write_flash` above, and
@@ -258,7 +308,7 @@ every trait it changed (`SocBus`) gained methods with defaults; `BoardModel`, `S
   (`esp-soc/src/wifi.rs:144-175,504-517`), where message 3 used to go out under the wrong key. A
   station with a wrong password still takes no lease.
 - **Bluetooth, mikroverk/esp32sim#455:** `Ble::reset` drains the session's log
-  (`esp-soc/src/ble/vhci.rs:146-155`); the runner's controller never connects esp32sim's peer, so
+  (`esp-soc/src/ble/vhci.rs:147-156`); the runner's controller never connects esp32sim's peer, so
   no new `[ble]` line comes, and those that end a run (`chip::BT_CONTROLLER_FAILURES`) are the same.
 - **S31, mikroverk/esp32sim#392 and #452:** TIMG T0 and T1 count and interrupt, and SPI1 takes the
   mask ROM's DIO and QIO reads; ESP-IDF's images leave T0 and T1 off.
@@ -272,7 +322,7 @@ Web Bluetooth (#454, #456, #457), the raw ATT seam of #455, `--uart-tcp` (#406),
 and audio (#417), and test-only changes (#448).
 
 The reset-hint workaround stays: the C3's and the S31's `reboot` still make the reset-reason hint's
-register anew (`esp32c3/src/soc.rs:151`, `esp32s31/src/soc.rs:745`), so the runner still writes it
+register anew (`esp32c3/src/soc.rs:159`, `esp32s31/src/soc.rs:745`), so the runner still writes it
 back. Every esp32sim line the current documentation cites was checked at `2601f2a` and moved where
 it had.
 
@@ -293,7 +343,7 @@ Status: superseded (8 December 2026)
 the merge of mikroverk/esp32sim#390 on 2026-12-01, upstream's newest merge when the pin moved. It
 is past mikroverk/esp32sim#379 (merged 2026-11-23), which gives the ESP32-S3, C3, C6 and S31 the
 virtual station that joins the guest's SoftAP (`SocBus::attach_wifi_station`,
-`esp32s3/src/soc.rs:82-88`, `esp32c3/src/soc.rs:66-71`, `esp32c6/src/soc.rs:56-59`,
+`esp32s3/src/soc.rs:90-96`, `esp32c3/src/soc.rs:73-78`, `esp32c6/src/soc.rs:64-67`,
 `esp32s31/src/soc.rs:595-598`): the runner takes `--wifi-sta` on the S3, C3 and C6 from this pin
 on, and the harness `wifi.station(...)` there (#229, G4). The S31 stays refused: it still has no
 Ethernet relay for the harness's network (G7). `runner/Cargo.lock` changed only its 22 git
@@ -339,7 +389,7 @@ builds it.
   USB-Serial/JTAG's unless the firmware gives it to OTG through RTC_CNTL_USB_CONF
   (`Peripherals::usb_phy_to_otg`, `route_usb_phy`, `esp32s3/src/periph.rs:408-422`). esp32sim's
   `reboot` keeps that register, as a chip reset does, and routes the PHY by it again
-  (`esp32s3/src/soc.rs:200`). The runner's S3 `power_on_reset` then makes a new RTC_CNTL, whose
+  (`esp32s3/src/soc.rs:210`). The runner's S3 `power_on_reset` then makes a new RTC_CNTL, whose
   USB_CONF gives the PHY back to USB-Serial/JTAG, so it routes the PHY again too: without that, a
   firmware that gave the PHY to OTG kept the console disconnected through `board.power_off()`
   and `power_on()`, which a real power-on does not
@@ -354,7 +404,7 @@ line's host controls (#378, all unset under the runner), the BMP280 and stackabl
 S31 WAKEUP_ENABLE (#396) and the waveshare-ros-driver board (#390).
 
 The reset-hint workaround stays: the C3's and the S31's `reboot` still make the reset-reason hint's
-register anew (`esp32c3/src/soc.rs:148`, `esp32s31/src/soc.rs:689`), so the runner still writes it
+register anew (`esp32c3/src/soc.rs:156`, `esp32s31/src/soc.rs:689`), so the runner still writes it
 back. The `[ble]` lines that end a run (`chip::BT_CONTROLLER_FAILURES`) are the same; their
 citations moved. Every esp32sim line the current documentation cites was checked at `cecd69c`
 and moved where it had.
@@ -376,7 +426,7 @@ Status: superseded (#374)
 2026-11-15. `v0.4.0` now exists: its annotated tag resolves to this same commit, not a later one.
 The pin remains the merge SHA. It brings `VirtualSta`, `StationLink::attach_station`
 (`esp-soc/src/wifi.rs:649-654`) and `SocBus::attach_wifi_station`
-(`esp32/src/soc.rs:97-100`), for a virtual station joining the guest's own access point. Exposing
+(`esp32/src/soc.rs:103-106`), for a virtual station joining the guest's own access point. Exposing
 runner `--wifi-sta` and harness `wifi.station(...)` belongs to the next change.
 
 The range `3bdb958..357b0e54` contains 31 non-merge commits, grouped here in full (merge commits
@@ -517,7 +567,7 @@ Status: superseded (#180)
 from git at `c99fb286c4378fcfa6d304b754d31e542ba3035a`, the merge of mikroverk/esp32sim#347
 (2026-11-08, upstream issue mikroverk/esp32sim#346), with which `esp_bt_controller_enable` takes
 the mode of the config given to `esp_bt_controller_init`, as ESP-IDF does, and no other
-(`esp-soc/src/ble/vhci.rs:199-216` and `:258-272`), and says on stderr that esp32sim's own
+(`esp-soc/src/ble/vhci.rs:200-217` and `:259-273`), and says on stderr that esp32sim's own
 controller is LE-only when the mode is 2. On it, ESP-IDF's `bt_spp_initiator`, unmodified and
 built for BR/EDR alone, enables its controller in mode 2 and, with the `bt` fixture's controller in
 the harness, finds an `SppPeer`, pairs with its PIN and streams to it;
@@ -1863,16 +1913,23 @@ so the runner cannot put the code back as it does on the other chips; that needs
 expose the C6's `restore_flash`. Nothing makes the hooks change while an app runs, so no run
 reaches it.
 
+Amended with the pin `85926b6` (#409): esp32sim's `SocBus::enable_ble` puts the code under an old
+trampoline back once it accepts a new ELF, on all four chips, and `SocBus::restore_flash_patch`
+does it for an image with no ELF, so the C6's hooks leave no trampoline either and `follow_app!`
+restores through esp32sim on every chip
+([the pin](#esp32sim-is-pinned-past-the-bluetooth-trampolines-flash-writes)). A firmware reading
+its own image under the trampoline is still postponed.
+
 ## A Bluetooth controller esp32sim cannot start ends the run
 
 Status: decided (#355)
 
 Under `--bt`, when esp32sim cannot start the guest's Bluetooth controller, it notes one `[ble]` line
 and gives the guest's `esp_bt_controller_init` an error: its trampoline refused or not written into
-the guest's memory (`install`, `esp-soc/src/ble/vhci.rs:184-200`), its task not created (`:259`),
-or on the C6 its trampoline refused (`install`, `esp32c6/src/ble.rs:240`, `:242`) or its native
+the guest's memory (`install`, `esp-soc/src/ble/vhci.rs:185-201`), its task not created (`:260`),
+or on the C6 its trampoline refused (`install`, `esp32c6/src/ble.rs:242`, `:244`) or its native
 initialization, or from `b6d2b84` on its VHCI one for a Bluedroid host, failed (`init_next`,
-`:249-296`); lines at the pin, `b6d2b84`.
+`:251-298`); lines at the pin, `85926b6`.
 The guest then runs on with no controller. A firmware that takes a missing controller as a runtime
 fault, retrying or reporting its peer lost, does what it would on a board whose peer is gone, and a
 test passes on that, or fails much later on a timeout that does not say why. A consumer's OTA
@@ -1897,7 +1954,7 @@ pin bump checks again. esp32sim leaves no structural sign the run loop can read 
 both, so telling the two apart would mean hooking `esp_bt_controller_init`'s return as well.
 
 `Ble::enable` carries the kept lines over to the `Ble` it builds
-(`next.lines = std::mem::take(&mut self.lines)`, `esp-soc/src/ble/vhci.rs:141`), so `keep()`
+(`next.lines = std::mem::take(&mut self.lines)`, `esp-soc/src/ble/vhci.rs:142`), so `keep()`
 need not come after it; the runner calls it after anyway.
 
 The failure is not always esp32sim's alone: `xTaskCreatePinnedToCore` or the C6's `calloc` can

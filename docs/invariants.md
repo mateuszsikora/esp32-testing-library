@@ -410,13 +410,16 @@ that references to its number keep their meaning.
      leaves no fault on the bus. The first app the bootloader starts keeps the application's
      hooks when its SHA-256 is none of the ELFs'. A later app built from none of them gets no
      hooks; one whose image records all zeros keeps those it had. Hooks that change put the code
-     under esp32sim's trampoline back in the flash first. An app booted from `ota_1`, its own image or another
-     build's named with `bluetooth.add_elf`, starts its controller at a power-on, a software reset
-     and a deep-sleep wake and talks to an `SppPeer` as from `ota_0`; without `add_elf`, another
-     build's gets no controller, and the runner says so.
+     under esp32sim's trampoline back in the flash first, on the classic ESP32, the S3, the C3 and
+     the C6 alike, and an ELF esp32sim refuses changes neither the hooks nor the flash. An app
+     booted from `ota_1`, its own image or another build's named with `bluetooth.add_elf`,
+     starts its controller at a power-on, a software reset and a deep-sleep wake and talks to an
+     `SppPeer` as from `ota_0`; without `add_elf`, another build's gets no controller, and the
+     runner says so.
      `runner/src/tests.rs::the_bluetooth_hooks_follow_the_app_the_bootloader_started`,
      `runner/src/tests.rs::the_first_app_keeps_the_application_s_hooks_when_its_elf_is_not_the_image_s`,
-     `runner/src/tests.rs::new_hooks_put_back_the_code_under_the_trampoline`,
+     `runner/src/tests.rs::on_the_esp32_the_trampoline_keeps_flash_writes_and_goes_before_new_hooks`
+     (and on the S3, C3 and C6),
      `runner/src/tests.rs::a_bt_elf_without_the_controller_is_refused_before_the_run`,
      `tests/test_bt_spp_ota.py::test_an_app_booted_from_ota_1_starts_its_controller_and_talks_to_the_peer`,
      `tests/test_bt_spp_ota.py::test_an_update_built_from_another_elf_gets_its_hooks_from_the_elf_the_test_names`,
@@ -2243,6 +2246,14 @@ that references to its number keep their meaning.
      booted, the entry `new` reads `pending_verify` and the one `pending_verify` reads `aborted`.
      `tests/test_ota_state.py::test_a_read_at_the_reset_sees_the_ota_data_the_boot_before_left`,
      `tests/test_ota_state.py::test_a_power_cycle_before_the_app_confirms_itself_boots_the_slot_before_it`
+- **340.** With `--bt`, a `flash_write` whose bytes fall under esp32sim's Bluetooth trampoline
+     survives the next reset, on the classic ESP32, the S3, the C3 and the C6 alike: a
+     `flash_dump` before it has the written bytes there, the guest goes on running the trampoline
+     until then, and the next boot runs them.
+     `runner/src/tests.rs::on_the_esp32_the_trampoline_keeps_flash_writes_and_goes_before_new_hooks`,
+     `runner/src/tests.rs::on_the_s3_the_trampoline_keeps_flash_writes_and_goes_before_new_hooks`,
+     `runner/src/tests.rs::on_the_c3_the_trampoline_keeps_flash_writes_and_goes_before_new_hooks`,
+     `runner/src/tests.rs::on_the_c6_the_trampoline_keeps_flash_writes_and_goes_before_new_hooks`
 
 ## The real source
 

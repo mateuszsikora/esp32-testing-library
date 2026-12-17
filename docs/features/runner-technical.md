@@ -22,7 +22,7 @@ Each module's unit tests are in a `tests.rs` of its own: `runner/src/tests.rs` f
 `HciController` of `esp_soc::ble`, and the JSON parser
 `esp_soc::json` the protocol module reads with), and takes the
 SD card's image store from a third, `esp-periph` (`esp_periph::sdmmc::{SdStore, FileStore}`). esp32sim lines below are at
-its pin, `b6d2b84`.
+its pin, `85926b6`.
 
 ## Data flow
 
@@ -161,9 +161,10 @@ with a radio share, and each of their `Guest`s calls them: all four use esp_soc'
 and, but for the C6, esp_soc's VHCI `Ble`, so the classic chip's tests of the access point leaving and of the flash
 dump in `runner/src/session/tests.rs` cover the code the others run. `flash_without_trampoline`
 takes what `SocBus::flash_patch` gives on each of the four, the offset of the trampoline and the
-code under it (`Ble::original_flash`: `esp32/src/soc.rs:171`, `esp32s3/src/soc.rs:151`,
-`esp32c3/src/soc.rs:115`, `esp32c6/src/soc.rs:99`); on the C6 that is the only way to the copy,
-which its crate keeps `pub(crate)`.
+code under it (`Ble::original_flash`: `esp32/src/soc.rs:177`, `esp32s3/src/soc.rs:158`,
+`esp32c3/src/soc.rs:122`, `esp32c6/src/soc.rs:107`); on the C6 that is the only way to the copy,
+which its crate keeps `pub(crate)`. The runner writes that copy on none of them: esp32sim's
+`SocBus::write_flash` and `SocBus::restore_flash_patch` do it the same way on all four.
 
 | | `esp32` | `esp32s3` | `esp32c3` | `esp32c6` |
 |---|---|---|---|---|
@@ -178,7 +179,7 @@ which its crate keeps `pub(crate)`.
 | Deep sleep: the alarm `sleep_until` stops short of | SLP_TIMER0/1 with `RTC_TIMER_TRIG_EN` in WAKEUP_ENA, a target of 0 never written | SLP_TIMER0/1 with MAIN_TIMER_ALARM_EN and `RTC_TIMER_TRIG_EN` | the same | LP_TIMER_TAR0_LOW/HIGH with MAIN_TIMER_TAR_EN0 and `PMU_LP_TIMER_WAKEUP_EN` in `LpSys::wake_ena` |
 | `deep_sleep()`: the wakes | WAKEUP_ENA, `chip::esp32::rtc::WAKES`: `ext0`, `ext1`, `timer`, `touch`, `ulp` | WAKEUP_ENA, `chip::esp32s3::WAKES`: `ext0`, `ext1`, `timer`, `touch`, `ulp` (ULP FSM or RISC-V) | WAKEUP_ENA, `chip::esp32c3::WAKES`: `gpio`, `timer` | PMU_SLP_WAKEUP_CNTL2 as entry kept it (`LpSys::wake_ena`), `chip::esp32c6::WAKES`: `ext1`, `gpio`, `timer`, `ulp` (LP core) |
 | `flash()` without the trampoline | yes | yes | yes | yes |
-| `write_flash()` into the code under the trampoline | yes | yes | yes | no: esp32sim's `flash_patch` gives the C6's `ble.original_flash` read-only (#229, G5) |
+| `write_flash()` into the code under the trampoline | yes | yes | yes | yes |
 | `uptime()` | TIMG0's LACTCONFIG and LACTLOAD through `Device::read` on `periph.timg[0]` (`chip::esp32::lact`): `Counting`, LACTLOAD's 64 bits and a tick of LACT_DIVIDER times `lact::apb_tick`, 3 or 6 bus cycles | `chip::systimer_uptime` on `periph.systimer`, 15 bus cycles a tick | the same, 10 a tick | the same, 10 a tick |
 
 The ESP32-P4 and the ESP32-S31 (`chip::esp32p4`, `chip::esp32s31`) have no radio in esp32sim's
@@ -355,7 +356,7 @@ before. Every command clears `access` along with `out`, as it ends a read under 
 
 `now` is the card's clock, in bus cycles: `SocketBoard::advance_to(cycle)`, which the bus calls at
 every tick through `advance_inputs_with_clock` in `deliver_board_inputs`
-(`esp32/src/bus.rs:392-394`, `:673-685`), passes it through `Slot::advance` to `SdCard::advance`. `bus.cycles` changes only
+(`esp32/src/bus.rs:392-394`, `:669-681`), passes it through `Slot::advance` to `SdCard::advance`. `bus.cycles` changes only
 in `tick`, so at the register write that starts a transaction (`run_gp_spi`, `:349-352`) `now` is
 `bus.cycles`. `CardBoard`, without `--board`, has no `advance_to`: no rule can reach its card.
 
@@ -496,12 +497,12 @@ loop goes on reading the same turn, with a new deadline
 own refusal, `flash image too large`, does not say where, then calls `esp_soc::SocBus::write_flash`
 on the bus, which `--flash-at` uses too: on the classic ESP32 it lets go of the code decoded from
 the pages it writes, on the S3 of the flash it writes (`note_written`), on the S31 of all of it,
-and on the C3, the C6 and the P4 of none. On the classic ESP32, the S3 and the C3,
-`chip::under_trampoline` then copies the bytes that fall under esp32sim's Bluetooth trampoline into
-`Ble::original_flash`, which `reboot()` puts back; the C6 gives that copy read-only
-(`SocBus::flash_patch`), so bytes written there go at its next `reboot()` and `Guest::flash`
-shows the code over them until then (#229, G5), and the P4 and the S31 have no trampoline. The
-default, a scripted guest's, has no flash and refuses every write.
+and on the C3, the C6 and the P4 of none. On the classic ESP32, the S3, the C3 and the C6, from
+mikroverk/esp32sim#501 on, the bytes that fall under esp32sim's Bluetooth trampoline go into its
+copy of the code there (`Ble::original_flash`, through `esp_soc::ble::write_around_patch`), not
+into `bus.flash`, which keeps the trampoline the guest runs; `Guest::flash` shows them, and the
+next `reboot()` puts them in the flash, so the next boot runs them. The P4 and the S31 have no
+trampoline. The default, a scripted guest's, has no flash and refuses every write.
 
 The S31's esp32sim model keeps the guest's program and erase results in its cache's NOR array and
 copies that array into `bus.flash` only in `reboot()`. The S31's `Guest::flash` therefore reads
@@ -674,7 +675,7 @@ stage starts counting, so the timer still wakes the chip with cause 5; a RESET_R
 the sleep with cause 16, after which RTC_CNTL, its STORE registers and the RTC slow-clock counter
 are at their power-on values, `SLEEP_EN` and `DG_WRAP_PD_EN` read 0, and RTC memory is kept;
 `WDT_PAUSE_IN_SLP` holds the watchdog until the wake (`esp-periph/src/rtc_cntl.rs:54-58`,
-`esp32/src/periph.rs:769-773`, `esp32/src/soc.rs:192-202`). The model's power-on values differ
+`esp32/src/periph.rs:769-773`, `esp32/src/soc.rs:201-211`). The model's power-on values differ
 from silicon in about twenty RTC_CNTL registers (`STATE0` among them), and SENS and RTC_IO keep
 their contents through cause 16, which was not measured on the chip. The S3's and the C3's
 `RtcCntl` still resets at a RESET_CPU or RESET_SYSTEM stage in deep sleep and ignores their
@@ -732,7 +733,7 @@ SRAM and LP memory with it, as at every chip reset there, the guest's own includ
 is put back. A cause-16 reset (the RTC watchdog's, which resets the RTC domain on the chip) returns
 the classic chip's RTC_CNTL, its STORE registers and the RTC slow-clock counter to their power-on
 values and keeps its RTC memory, as the chip does: esp32sim's `reboot` tells cause 16 apart there
-from mikroverk/esp32sim#491 on (`esp32/src/soc.rs:192-202`), and the hint register reads 0, which
+from mikroverk/esp32sim#491 on (`esp32/src/soc.rs:201-211`), and the hint register reads 0, which
 is also the peer's hint for it. On the S3, the C3, the C6 and the P4 esp32sim's `reboot` does not
 tell the causes apart, so cause 16 keeps the RTC registers and the RTC timer there. `chip::tests`
 resets each chip warm with cause 12 and a panic's hint and checks the cause, the hint and its RTC
@@ -873,16 +874,16 @@ station for a guest SoftAP, which the runner attaches instead of the access poin
 `StationLink::attach_new(cfg, None, debug)` (`:691-696`: the access point, and esp32sim's
 `VirtualNet` behind it without NAT) and then sets the networks around with `set_beacons`
 (`:850-861`), and turns the relay on (`SocBus::set_ethernet_relay(true)`,
-`esp32/src/soc.rs:109-112`). In relay mode `StationLink::net_step` does nothing (`:1028-1030`), so
+`esp32/src/soc.rs:115-118`). In relay mode `StationLink::net_step` does nothing (`:1028-1030`), so
 esp32sim's own network, with its DHCP server, DNS, NTP and NAT, never answers; the frames the
 access point passes on as data stay in the relay's queue, at most 64 of at most 1518 bytes
 (`RELAY_QUEUE`, `RELAY_FRAME_MAX`, `:653-654`; `station_tx`, `:865-889`, counts the rest in
-`tx_dropped`). `SocBus::attach_wifi` (`esp32/src/soc.rs:103-106`) does the same `attach_new` on the
+`tx_dropped`). `SocBus::attach_wifi` (`esp32/src/soc.rs:109-112`) does the same `attach_new` on the
 classic chip; the runner calls `attach_new` on the link directly. `Wifi::access_point` refuses no
 spec at run time: `cli::parse` has checked it, and an unparsable one is a panic.
 
 **Frames from the station.** `collect`, at every slice boundary, right before a chip reset and in
-`finish`, calls `Guest::take_eth_frames` (`SocBus::take_ethernet_frames`, `esp32/src/soc.rs:113`,
+`finish`, calls `Guest::take_eth_frames` (`SocBus::take_ethernet_frames`, `esp32/src/soc.rs:119`,
 which is `StationLink::take_relay_frames`, `esp-soc/src/wifi.rs:1079-1081`). The relay keeps no
 time, so every frame taken becomes an `Item::Eth` stamped with the cycle it was taken at, after the
 board's log of the same slice. `process_pending` turns each into an `eth_tx` event, counted in
@@ -894,7 +895,7 @@ own.
 **Frames for the station.** An `eth_rx` goes into the input queue as `Input::Eth`; when it comes
 due, `apply_inputs` appends it to `Session::eth`, the runner's own queue, and calls `deliver_eth`,
 which hands the frames at its front to `Guest::eth_input` (`SocBus::receive_ethernet_frame`,
-`esp32/src/soc.rs:114-116`, which is `StationLink::receive_relay_frame`,
+`esp32/src/soc.rs:120-122`, which is `StationLink::receive_relay_frame`,
 `esp-soc/src/wifi.rs:1084-1091`) in order, until one is refused because esp32sim's queue holds 64
 already. The rest wait in `Session::eth` and are offered again at every slice boundary (`boundary`
 calls `deliver_eth` after `deliver`). Each frame taken counts in `stats.wifi.eth_rx`. esp32sim then
@@ -951,7 +952,7 @@ switch and joins again once the access point is back (`tests/test_http_request.p
 **Counts.** `stats.wifi` is `Some` from the start with `--wifi` (`protocol::WifiStats`), and
 `protocol::stats` writes it after `rx_bytes_not_paced`, only then. esp32sim's `rx_dropped` and
 `tx_dropped` start again whenever the link is attached anew (`attach`) and at a chip reset
-(`surviving_reboot`, `esp-soc/src/wifi.rs:722-733`, from `reboot`, `esp32/src/soc.rs:188`), so
+(`surviving_reboot`, `esp-soc/src/wifi.rs:722-733`, from `reboot`, `esp32/src/soc.rs:197`), so
 `Guest::wifi_drops` is read and added up just before each: before `chip_reset`, before a fresh
 access point, in `leave` before the detach, and in `finish`. `eth_tx`, `eth_rx` and
 `eth_rx_dropped` are the runner's own counts.
@@ -966,35 +967,35 @@ With `--bt ELF`, the guest's Bluetooth controller is the peer's
 ([protocol, 5.22](../protocol.md#522-hci_tx-and-hci_rx-ext-34)). esp32sim's classic chip has no
 radio model for Bluetooth: its `--ble` hooks the controller functions of ESP-IDF's
 `components/bt` (`esp_bt_controller_init`, `esp_bt_controller_enable`, the VHCI functions and the
-others `Ble::enable` lists, `esp-soc/src/ble/vhci.rs:99-144`) and runs a controller task of its own
+others `Ble::enable` lists, `esp-soc/src/ble/vhci.rs:100-145`) and runs a controller task of its own
 in the guest, which hands H4 packets between the host and a boxed `HciController`
 (`esp-soc/src/ble.rs:18-24`) in `Ble::session`, an `esp_soc::ble::peer::Session`
 (`esp-soc/src/ble/peer.rs:792-838`). The runner uses the hooks and the task and replaces the
 controller.
 
 **Setup.** `main::bluetooth` reads the ELF, parses it with `esp_soc::elf::parse`, and calls
-`SocBus::enable_ble` (`esp32/src/soc.rs:81-83`), which takes the symbols and the size of
+`SocBus::enable_ble` (`esp32/src/soc.rs:81-89`), which takes the symbols and the size of
 `esp_bt_controller_init`. Only then does it set `m.bus.ble.session` to
 `Session::new(Box::new(Forwarder(hci)), Link::default())`: `Ble::enable` builds a fresh `Ble` and
 replaces the whole of it, its default session with esp32sim's virtual controller included
-(`*self = next`, `esp-soc/src/ble/vhci.rs:142`). The `Link` is the session's packet link to
+(`*self = next`, `esp-soc/src/ble/vhci.rs:143`). The `Link` is the session's packet link to
 esp32sim's scripted peer, which nothing drives here: that peer reacts only to what esp32sim's own
 controller puts on the link. Every error of the two calls ends the run before it starts, exit 2,
 as `--bt {path}: {error}`, `{error}` esp32sim's: `not an ELF file`, `BLE requires ELF symbol
 {name}`, `BLE controller init has no room for the guest task trampoline`, `BLE controller BSS is
 too small or outside DRAM`. A file that cannot be read is `{path}: {error}`, as for the other
-inputs. After the session, `forward_bt` calls `SocBus::ble_keep_log` (`esp32/src/soc.rs:87`), so
+inputs. After the session, `forward_bt` calls `SocBus::ble_keep_log` (`esp32/src/soc.rs:93`), so
 that esp32sim keeps its `[ble]` lines in `Ble::lines` (`BleLog`, `esp-soc/src/ble/log.rs`, at most
 1024, then one `dropped=N` line for those lost) rather than print them. `Ble::enable` carries the
-lines over to the `Ble` it builds (`next.lines = std::mem::take(&mut self.lines)`, `:141`), so the
+lines over to the `Ble` it builds (`next.lines = std::mem::take(&mut self.lines)`, `:142`), so the
 order of the two calls does not matter for them. `Guest::bt_hooks`, which puts in the hooks of
 the app the bootloader started (`follow_app!`), moves `Ble::lines` into the new `Ble` too, so the
 lines stay kept whatever app runs. The classic ESP32, the S3, the C3 and the C6 do this alike; the
 C6's `Ble` is its own native controller's (`esp32c6/src/ble.rs`) with the same `BleLog`.
 
 esp32sim checks the rest only when the guest calls `esp_bt_controller_init`, which installs the
-controller task's trampoline (`install`, `esp-soc/src/ble/vhci.rs:179-202`) and creates its task. A
-failure there gives the guest's call an error (`u32::MAX`, `:246-260`) and leaves it with no
+controller task's trampoline (`install`, `esp-soc/src/ble/vhci.rs:180-203`) and creates its task. A
+failure there gives the guest's call an error (`u32::MAX`, `:247-261`) and leaves it with no
 controller. At the end of every slice the run loop takes every kept line (`Guest::take_bt_line`,
 `SocBus::ble_log_take`) and prints it on stderr as `[ble] {line}`, as esp32sim would have, so the
 runner's output keeps every line it had before, a slice (at most one emulated millisecond) later. A
@@ -1003,18 +1004,18 @@ as `--no-bt` does: events not yet sent, then `stats` with `end: bt_controller_fa
 such line as `detail`, then the socket closes, exit code 6 (`End::BtControllerFailed`, protocol §9).
 The lines, at the pin, are `BLE controller init does not match the guest calling convention`, `BLE
 controller init crosses a noncontiguous flash mapping` and `BLE cannot read trampoline memory`
-(`install`'s refusals, `:184`, `:188`, `:194`), the errors of `install`'s three `load_bytes`
-(`:198-200`), `load: address {a:#010x} not mapped` (`esp32/src/bus.rs:631`,
-`esp32s3/src/bus.rs:715`, `esp32c3/src/bus.rs:537`) or, into the classic chip's PSRAM, `load:
-address {a:#010x}: {fault:?}` (`esp32/src/bus.rs:626`), which no other `[ble]` line begins as,
+(`install`'s refusals, `:185`, `:189`, `:195`), the errors of `install`'s three `load_bytes`
+(`:199-201`), `load: address {a:#010x} not mapped` (`esp32/src/bus.rs:627`,
+`esp32s3/src/bus.rs:715`, `esp32c3/src/bus.rs:536`) or, into the classic chip's PSRAM, `load:
+address {a:#010x}: {fault:?}` (`esp32/src/bus.rs:622`), which no other `[ble]` line begins as,
 `controller task creation failed: {arg:#x}` (the `Created` hook, `:259`, `arg` the result of
 `xTaskCreatePinnedToCore`, which an app running with the hooks of another build's ELF can get), and
 on the C6 `BLE init is not mapped to flash`, `BLE init crosses a noncontiguous flash mapping`
-(`esp32c6/src/ble.rs:240`, `:242`), `native initialization step {step} failed: {result:#x}` and
-`native initialization step {step} returned invalid result {result:#x}` (`:260`, `:295`), and for
+(`esp32c6/src/ble.rs:242`, `:244`), `native initialization step {step} failed: {result:#x}` and
+`native initialization step {step} returned invalid result {result:#x}` (`:262`, `:297`), and for
 a Bluedroid host through VHCI (mikroverk/esp32sim#492) `VHCI initialization reached step {step},
 which it does not run` and `VHCI initialization step {step} returned invalid result {result:#x}`
-(`:255`, `:295`). They are
+(`:257`, `:297`). They are
 known by their text: esp32sim leaves no other sign the run loop can read (`Ble::status` stays 0
 after a failed init, as before any init). A pin bump checks them again. Other lines end nothing: the
 LE-only note of a mode-2 enable, the `Send` and `Poll` hooks' refusals (protocol 5.22), the C6's
@@ -1029,15 +1030,15 @@ as for `MaxSeconds`. A chip without the hooks, and a run without `--bt`, keeps n
 
 **The flash.** `install` writes the trampoline over `esp_bt_controller_init`'s code. When that is in
 flash, the bus writes into `m.bus.flash` itself and esp32sim keeps the code it covered in
-`Ble::original_flash`, which `reboot()` puts back (`Ble::restore_flash`, `esp32/src/soc.rs:178`).
+`Ble::original_flash`, which `reboot()` puts back (`Ble::restore_flash`, `esp32/src/soc.rs:187`).
 `Guest::flash`, which `flash_dump` and the end of the run write (protocol 5.21), returns a copy
 with the code in place while `original_flash` holds it, and the flash itself otherwise; the guest
 goes on running the trampoline. `Guest::flash` reads the copy through `SocBus::flash_patch`,
-which gives it on the C6 too (`esp32c6/src/soc.rs:99`, its `install` at
-`esp32c6/src/ble.rs:238-248`).
-`Guest::write_flash`, for `flash_write` (protocol 5.25), writes the copy too where the bytes fall
-under it, so that `reboot()` puts the peer's bytes back; on the C6, whose copy the runner can only
-read, it does not.
+which gives it on the C6 too (`esp32c6/src/soc.rs:107`, its `install` at
+`esp32c6/src/ble.rs:240-250`).
+`Guest::write_flash`, for `flash_write` (protocol 5.25), calls `SocBus::write_flash`, which puts
+the bytes that fall under the trampoline into that copy and leaves the trampoline in the flash, so
+that `reboot()` puts the peer's bytes there, on all four chips (mikroverk/esp32sim#501).
 
 **The app the bootloader started.** The hooks are at the addresses of one ELF, and an app built
 from another, one an OTA update wrote into another app partition, has its functions elsewhere:
@@ -1063,12 +1064,12 @@ all zeros is the application's image's: when no ELF has it, `follow` gives it to
 ELF beside the ELF's own (`Images::started`, `Images::alias`), which keeps its hooks, and an app of
 the ELF's own SHA-256 still matches it, as when the bootloader only checked that first image, so that an ELF that is not byte for byte the file
 `elf2image` read, built again or processed after, keeps the hooks a single `--bt` always gave it.
-On the classic chip, the S3 and the C3 (`follow_app!(restore)`), `bt_hooks` first puts back the
-code under esp32sim's trampoline (`Ble::restore_flash`): the new `Ble` starts with no
-`original_flash`, and `reboot()` would leave the trampoline in the flash for good. The C6's `Ble`
-forgets its `original_flash` at a new `enable` too, and keeps it `pub(crate)`, so the runner
-cannot put the code back first and its hooks changing while the trampoline is in the flash would
-leave it there; nothing makes them change then. The bootloader maps at DROM's
+A new `Ble` starts with no `original_flash`, and `reboot()` would leave an old trampoline in the
+flash for good, so the code under it goes back first, the same on all four chips:
+`SocBus::enable_ble` puts it back once it accepts the new ELF, and a refused ELF changes nothing,
+the old hooks, their trampoline and its copy staying (from mikroverk/esp32sim#501 on); for an
+image no ELF has, `bt_hooks` calls `SocBus::restore_flash_patch` before it puts in
+`Ble::default()`. Both let go of the code the bus decoded from those bytes. The bootloader maps at DROM's
 start each image it checks (`bootloader_mmap`), and the app keeps its own descriptor mapped for as
 long as it runs (`esp_partition_mmap` takes other pages), so the hooks change only between a reset
 and the next handing over, long before the app calls `esp_bt_controller_init`: a slice is at most
@@ -1081,15 +1082,15 @@ says so on stderr, before they follow the one it starts; the trampoline is not i
 **The forwarder.** `hci::Hci`, shared as `hci::Shared` (`Rc<RefCell<Hci>>`) by the `Forwarder` in
 the machine and the session (`Options::hci`), holds `tx`, the host's packets with their bus cycle,
 and `rx`, the peer's packets that have come due. esp32sim's hooks move the controller to the bus's
-cycle before anything else (`intercept`, `esp-soc/src/ble/vhci.rs:228-229`, then
+cycle before anything else (`intercept`, `esp-soc/src/ble/vhci.rs:229-230`, then
 `Session::send`, `esp-soc/src/ble/peer.rs:831-834`), so `advance_to` stores the cycle and
 `send_h4` pushes each packet with it. `poll_h4` pops the front of `rx`. `next_deadline` is `None`:
 esp32sim does not schedule a wake from it anyway (`esp-soc/src/ble.rs:12-14`), and the peer's
 packets come due at slice boundaries. `reset` clears `rx` and keeps `tx`. esp32sim's `reboot()`
-calls `Ble::reset` (`esp32/src/soc.rs:175-179`), which resets the session and so the forwarder,
-and keeps the session itself and drains its log (`esp-soc/src/ble/vhci.rs:146-155`); the runner's chip reset and its
+calls `Ble::reset` (`esp32/src/soc.rs:184-188`), which resets the session and so the forwarder,
+and keeps the session itself and drains its log (`esp-soc/src/ble/vhci.rs:147-156`); the runner's chip reset and its
 power-on reset both go through `reboot()` (`Guest::power_on_reset` calls it first). The guest's
-`esp_bt_controller_deinit` resets the session too (`:283-295`).
+`esp_bt_controller_deinit` resets the session too (`:284-296`).
 
 **Packets from the host.** `collect` takes `tx` with the board's log, at every slice boundary, right
 before a chip reset or a power-on reset, before the supply goes off, and in `finish`. Each packet
@@ -1106,15 +1107,15 @@ any other. A packet sent in the slice that the block point ends goes out before 
 and `apply_inputs` pushes the packet onto `rx`. The guest's host reads it at its controller task's
 next VHCI poll: esp32sim's task polls, delivers at most one packet a poll and then makes its next
 poll return nothing (`yield_to_host`), and sleeps one FreeRTOS tick when a poll returns nothing
-(`vTaskDelay(1)`; the trampoline, `esp-soc/src/ble/vhci.rs:18-20`, and the `Poll` hook, `:331-354`).
+(`vTaskDelay(1)`; the trampoline, `esp-soc/src/ble/vhci.rs:18-20`, and the `Poll` hook, `:332-355`).
 At ESP-IDF's default `CONFIG_FREERTOS_HZ=100` that is one packet every 10 ms at most while packets
 wait; the runner changes nothing in that. A packet pushed while the supply is off waits in `rx` and
 is cleared by the power-on reset.
 
 The `Init` hook keeps the mode of the config the firmware hands `esp_bt_controller_init`
-(`take_mode`, `esp-soc/src/ble/vhci.rs:204-221`, reading `mode` at offset 20 of
+(`take_mode`, `esp-soc/src/ble/vhci.rs:205-222`, reading `mode` at offset 20 of
 `esp_bt_controller_config_t` on the classic chip, `esp32/src/ble.rs:23`), and the `Enable` hook
-takes that mode and no other, as ESP-IDF does (`esp-soc/src/ble/vhci.rs:263-277`, from
+takes that mode and no other, as ESP-IDF does (`esp-soc/src/ble/vhci.rs:264-278`, from
 mikroverk/esp32sim#347): a firmware built for BR/EDR alone enables mode 2 and
 reaches the forwarder, as `bt_spp_initiator` does
 ([validation firmware](validation-firmware-technical.md#bt_spp_initiator)). Before the pin had it the
@@ -1178,7 +1179,7 @@ While both cores wait in `waiti`, esp32sim's `Machine::run` moves time on in idl
 followed by the bus's `after_round`. A step is at most `Machine::idle_chunk` CPU cycles
 (`esp-soc/src/machine.rs:739`), and never past `max_cycles`, which `run_until` sets to the slice's
 end. On the classic ESP32, from the pin `b6d2b84` on (mikroverk/esp32sim#489), that bound is the
-bus's `idle_skip_limit` (`esp32/src/soc.rs:141-144`), 2³¹ − 1 bus cycles in CPU cycles, instead of
+bus's `idle_skip_limit` (`esp32/src/soc.rs:147-150`), 2³¹ − 1 bus cycles in CPU cycles, instead of
 `IDLE_CHUNK`, 512 CPU cycles (`esp32/src/soc.rs:24`): the step goes straight to the bus's
 `next_deadline` (timer groups, LEDC, RMT, queued UART input, the board), so an idle stretch is one
 step instead of one per 512 cycles. `idle_skip_limit` is 0, which keeps the 512-cycle chunk, in deep
@@ -1186,7 +1187,7 @@ sleep and while `untimed_activity` holds (`esp32/src/periph.rs:1251-1255`): an M
 an I2S port streaming, the RTC watchdog enabled (WDTCONFIG0 bit 31), or the Wi-Fi MAC clocked with
 something attached to the air side. `idle_chunk` also keeps the chunk while the machine has an
 observer, real-time pacing or esp32sim's web UI (`esp-soc/src/machine.rs:1045-1048`). The other
-chips have no `idle_skip_limit` (its default is 0, `esp-soc/src/soc.rs:180`) and keep their chunk:
+chips have no `idle_skip_limit` (its default is 0, `esp-soc/src/soc.rs:187`) and keep their chunk:
 512 CPU cycles on the S3 (`esp32s3/src/soc.rs:23`), 64 on the C3, the C6, the P4 and the S31.
 
 What that means for each configuration of the runner on the classic chip:
@@ -1378,10 +1379,13 @@ JSON crate.
 the `Bus` trait whose `tick` runs a deep sleep in long steps and for
 `Stop::CostModelLifecycle` in a test) from
 `https://github.com/mikroverk/esp32sim`, with `esp-periph` for the SD card's image store, each at
-`rev = "b6d2b8430d8d1ebff5c8bc51b3b368835c73c0db"`: the merge of mikroverk/esp32sim#492, with
+`rev = "85926b6c8c664081783b8dc7d30120190bc269dd"`: the merge of mikroverk/esp32sim#501, with
+which a host's `write_flash` under the Bluetooth trampoline goes into esp32sim's copy of the code
+there and `enable_ble` puts that code back once it accepts a new ELF, on the classic ESP32, the S3,
+the C3 and the C6 ([Bluetooth](#bluetooth-the-guests-hci-on-the-socket)); past mikroverk/esp32sim#492, with
 which the ESP32-C6's BLE hooks take Bluedroid's VHCI functions (`esp_vhci_host_send_packet`,
 `esp_vhci_host_register_callback`) when the ELF links no NimBLE transport, for ESP-IDF v5.5.x images
-only (`supported_idf`, `esp32c6/src/ble.rs:191`), so that ESP-IDF's Bluedroid GATT examples run on
+only (`supported_idf`, `esp32c6/src/ble.rs:193`), so that ESP-IDF's Bluedroid GATT examples run on
 the C6 as on the S3 and C3 ([Bluetooth on the C6](runner-user.md#chips)); past
 mikroverk/esp32sim#491, which makes the classic chip's RTC watchdog in deep sleep and its RTC reset
 (cause 16) what two ESP32-D0WDQ6 boards measured ([deep sleep on each
@@ -1550,12 +1554,16 @@ a guest that programs a byte between two dumps;
 in the turn of the `power` that switched the supply off and in a later one;
 `a_flash_write_with_the_supply_on_is_a_protocol_error`, from the start and after the supply came
 back in the same turn; and `a_flash_write_that_cannot_be_done_says_why_and_the_run_goes_on`; in
-`runner/src/chip/tests.rs` by `the_<chip>_writes_its_flash_for_the_peer` for each chip,
-`a_flash_write_over_the_trampoline_lasts_through_the_reboot` and
+`runner/src/chip/tests.rs` by `the_<chip>_writes_its_flash_for_the_peer` for each chip and
 `the_c6_dump_has_the_code_under_the_trampoline` (esp32sim's C6 `Ble` enabled with Bluedroid's VHCI
-symbols and its init hook run: the dump has the code under the trampoline, a write there is in
-the flash and goes at `reboot()`); and in `tests/test_runner_link.py`
-against the real binary. The rest:
+symbols and its init hook run, `tests::c6_trampoline`: the dump has the code under the
+trampoline); in `runner/src/tests.rs` by
+`on_the_<chip>_the_trampoline_keeps_flash_writes_and_goes_before_new_hooks` for the classic
+ESP32, the S3, the C3 and the C6 (on the VHCI chips the trampoline set as `install` leaves it,
+on the C6 esp32sim's own: a write across the trampoline is in `Guest::flash` while `bus.flash`
+keeps the trampoline, and in `bus.flash` after a chip reset; an ELF esp32sim refuses leaves the
+flash, the copy and the hooks; another app's hooks, and an app with no ELF, leave no trampoline);
+and in `tests/test_runner_link.py` against the real binary. The rest:
 
 - `runner/src/chip/tests.rs`: each chip's machine on the emulator itself.
   `every_chip_is_found_by_its_name_in_any_case` and `the_profiles_say_what_esp32sim_models` check
@@ -1654,9 +1662,9 @@ against the real binary. The rest:
   SHA-256 of neither, and none still for an image that records all zeros;
   `the_first_app_keeps_the_application_s_hooks_when_its_elf_is_not_the_image_s` checks that a
   single ELF keeps its hooks for a first app of another SHA-256, after one that records zeros,
-  none for a later app of a third, and its hooks again for that first SHA-256 and for its own; `new_hooks_put_back_the_code_under_the_trampoline` checks
-  that `bt_hooks` puts the code under the trampoline back in the flash and leaves no
-  `original_flash`; `a_bt_elf_without_the_controller_is_refused_before_the_run` checks `Images::check`'s message;
+  none for a later app of a third, and its hooks again for that first SHA-256 and for its own; the
+  `on_the_<chip>_the_trampoline_keeps_flash_writes_and_goes_before_new_hooks` tests (above) check
+  that `bt_hooks` leaves no trampoline in the flash on all four chips; `a_bt_elf_without_the_controller_is_refused_before_the_run` checks `Images::check`'s message;
   `sha256_gives_the_digests_of_the_standard_s_examples` checks `hci::sha256` against FIPS 180-4's
   examples and a million `a`.
 - `runner/src/protocol/tests.rs`: time conversion in both directions and past 76 emulated

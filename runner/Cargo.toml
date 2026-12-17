@@ -10,12 +10,18 @@ publish = false
 rust-version = "1.95"
 
 # esp32sim is not on crates.io, so its crates come from git, every one at the
-# same revision: b6d2b84, the merge of mikroverk/esp32sim#492 and upstream's
-# newest when the pin moved. It is past #491: the classic chip's RTC watchdog
+# same revision: 85926b6, the merge of mikroverk/esp32sim#501 on 2026-12-17.
+# From #501 on, on the classic ESP32, the S3, the C3 and the C6, a host's
+# `SocBus::write_flash` under the BLE trampoline goes into esp32sim's copy of
+# the code there, which the next reset puts in the flash, and `enable_ble`
+# puts that code back once it accepts a new app's ELF (`restore_flash_patch`
+# for an app with none), so the runner writes no copy of its own. It also
+# brings #494, the CO5300's display state on the amoled175 board.
+# It retains #491: the classic chip's RTC watchdog
 # resets during deep sleep as two ESP32-D0WDQ6 boards do, its CPU and system
 # reset stages resetting nothing there, WDT_PAUSE_IN_SLP holding it, and its
 # RTC reset (cause 16) returning RTC_CNTL and the slow-clock counter to their
-# power-on values. It adds #489: the classic chip's idle rounds skip to the
+# power-on values; #489: the classic chip's idle rounds skip to the
 # bus's next deadline, still within the run loop's slice, and #492: on the
 # ESP32-C6 the BLE hooks take Bluedroid's VHCI when the ELF links no NimBLE
 # transport, so ESP-IDF v5.5.x's Bluedroid GATT examples run there as on the S3
@@ -46,19 +52,19 @@ rust-version = "1.95"
 # `Uart` inside it, which drops it. This revision is the project's esp32sim pin;
 # changing it here changes it everywhere.
 [dependencies]
-esp32 = { git = "https://github.com/mikroverk/esp32sim", rev = "b6d2b8430d8d1ebff5c8bc51b3b368835c73c0db" }
-esp32s3 = { git = "https://github.com/mikroverk/esp32sim", rev = "b6d2b8430d8d1ebff5c8bc51b3b368835c73c0db" }
-esp32c3 = { git = "https://github.com/mikroverk/esp32sim", rev = "b6d2b8430d8d1ebff5c8bc51b3b368835c73c0db" }
-esp32c6 = { git = "https://github.com/mikroverk/esp32sim", rev = "b6d2b8430d8d1ebff5c8bc51b3b368835c73c0db" }
-esp32p4 = { git = "https://github.com/mikroverk/esp32sim", rev = "b6d2b8430d8d1ebff5c8bc51b3b368835c73c0db" }
-esp32s31 = { git = "https://github.com/mikroverk/esp32sim", rev = "b6d2b8430d8d1ebff5c8bc51b3b368835c73c0db" }
-esp-soc = { git = "https://github.com/mikroverk/esp32sim", rev = "b6d2b8430d8d1ebff5c8bc51b3b368835c73c0db" }
+esp32 = { git = "https://github.com/mikroverk/esp32sim", rev = "85926b6c8c664081783b8dc7d30120190bc269dd" }
+esp32s3 = { git = "https://github.com/mikroverk/esp32sim", rev = "85926b6c8c664081783b8dc7d30120190bc269dd" }
+esp32c3 = { git = "https://github.com/mikroverk/esp32sim", rev = "85926b6c8c664081783b8dc7d30120190bc269dd" }
+esp32c6 = { git = "https://github.com/mikroverk/esp32sim", rev = "85926b6c8c664081783b8dc7d30120190bc269dd" }
+esp32p4 = { git = "https://github.com/mikroverk/esp32sim", rev = "85926b6c8c664081783b8dc7d30120190bc269dd" }
+esp32s31 = { git = "https://github.com/mikroverk/esp32sim", rev = "85926b6c8c664081783b8dc7d30120190bc269dd" }
+esp-soc = { git = "https://github.com/mikroverk/esp32sim", rev = "85926b6c8c664081783b8dc7d30120190bc269dd" }
 # For the SD card's image: esp32sim's `SdStore` and its write-through `FileStore`.
-esp-periph = { git = "https://github.com/mikroverk/esp32sim", rev = "b6d2b8430d8d1ebff5c8bc51b3b368835c73c0db" }
+esp-periph = { git = "https://github.com/mikroverk/esp32sim", rev = "85926b6c8c664081783b8dc7d30120190bc269dd" }
 # For its `Bus` trait, whose `tick` moves a sleeping chip's clock on in long
 # steps, and `Stop::CostModelLifecycle` in a test; neither crate above
 # re-exports them.
-emu-core = { git = "https://github.com/mikroverk/esp32sim", rev = "b6d2b8430d8d1ebff5c8bc51b3b368835c73c0db" }
+emu-core = { git = "https://github.com/mikroverk/esp32sim", rev = "85926b6c8c664081783b8dc7d30120190bc269dd" }
 # SIGTERM and SIGINT end a run with `stats` (docs/protocol.md, section 9); std
 # has no way to handle a signal.
 signal-hook = { version = "0.4.5", default-features = false }

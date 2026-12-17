@@ -415,19 +415,149 @@ fn the_first_app_keeps_the_application_s_hooks_when_its_elf_is_not_the_image_s()
     assert_eq!(m.bus.ble.hooks.len(), ours);
 }
 
-/// Hooks that change while esp32sim's trampoline is in the flash put back the code under it
-/// first: the new `Ble` does not know it, and `reboot()` would never restore it.
-#[test]
-fn new_hooks_put_back_the_code_under_the_trampoline() {
-    let mut m = esp32::machine(chip::esp32::MAC, 4 << 20);
-    m.forward_bt(&controller_elf_at(0), hci::Shared::default())
-        .unwrap();
-    m.bus.flash[0x2_0000..0x2_0004].copy_from_slice(b"trmp");
-    m.bus.ble.original_flash = Some((0x2_0000, b"code".to_vec()));
-    crate::session::Guest::bt_hooks(&mut m, Some(&controller_elf_at(0x20))).unwrap();
-    assert_eq!(&m.bus.flash[0x2_0000..0x2_0004], b"code");
-    assert_eq!(m.bus.ble.original_flash, None);
+/// On a VHCI chip, esp32sim's trampoline as `install` leaves it after the hooks of `elf`: 8 bytes
+/// of it at 0x10000, the guest's bytes there in `Ble::original_flash`. Returns where it is.
+macro_rules! vhci_trampoline {
+    ($elf:expr) => {
+        |m: &mut _| {
+            let m: &mut _ = m;
+            esp_soc::SocBus::enable_ble(&mut m.bus, &$elf).unwrap();
+            let guest = m.bus.flash[0x1_0000..0x1_0008].to_vec();
+            m.bus.flash[0x1_0000..0x1_0008].copy_from_slice(b"TRAMPOLI");
+            m.bus.ble.original_flash = Some((0x1_0000, guest));
+            0x1_0000
+        }
+    };
 }
+
+/// On the C6, esp32sim's own trampoline: Bluedroid's VHCI symbols (mikroverk/esp32sim#492), the
+/// controller init at 0x100 of the flash, which the first 64 KiB page maps at the start of the
+/// flash window, and the guest's call of `esp_bt_controller_init`, whose hook installs it (`install`,
+/// `esp32c6/src/ble.rs:240-250`). The C6 keeps the guest's bytes under it in a `Ble::original_flash`
+/// of its crate's own. Returns where it is.
+pub(crate) fn c6_trampoline(m: &mut ::esp32c6::Machine) -> usize {
+    use ::esp32c6::bus::{FLASH_LOW, MMU_VALID, SRAM_LOW};
+    m.bus.mmu[0] = MMU_VALID;
+    let entry = FLASH_LOW + 0x100;
+    let mut symbols =
+        std::collections::HashMap::from([("esp_bt_controller_init".to_string(), entry)]);
+    for (i, name) in [
+        "esp_bt_controller_enable",
+        "esp_vhci_host_register_callback",
+        "esp_vhci_host_send_packet",
+        "calloc",
+        "xTaskCreatePinnedToCore",
+        "vTaskDelay",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        symbols.insert(name.to_string(), FLASH_LOW + 0x800 + 4 * i as u32);
+    }
+    m.bus.ble.enable(&symbols, 0x400, "v5.5.4").unwrap();
+    // the guest calls esp_bt_controller_init(&config)
+    let (cores, bus) = (&mut m.cores, &mut m.bus);
+    cores[0].pc = entry;
+    cores[0].x[10] = SRAM_LOW + 0x4000;
+    assert!(<::esp32c6::soc::C6 as esp_soc::Soc>::function_hook(
+        &mut cores[0],
+        bus
+    ));
+    let (offset, _) = esp_soc::SocBus::flash_patch(&m.bus).expect("the trampoline is in");
+    offset
+}
+
+/// Under `--bt`, on every chip with esp32sim's trampoline: bytes the peer writes over it
+/// (`Guest::write_flash`, protocol 5.25) go into esp32sim's copy of the code under it, which
+/// `Guest::flash` shows and the next reset puts in the flash, while the guest goes on running the
+/// trampoline; the hooks of another app put the code back first (`SocBus::enable_ble`), as does an
+/// app with no ELF (`SocBus::restore_flash_patch`); an ELF esp32sim refuses changes nothing.
+macro_rules! trampoline_test {
+    ($name:ident, $machine:ty, $trampoline:expr, $other:expr) => {
+        #[test]
+        fn $name() {
+            use esp_soc::SocBus;
+            use session::Guest;
+            let mut m = <$machine as chip::Target>::new(4 << 20);
+            let install: fn(&mut $machine) -> usize = $trampoline;
+            let at = install(&mut m);
+            let code = SocBus::flash_patch(&m.bus).unwrap().1.to_vec();
+            let end = at + code.len();
+            let trampoline = m.bus.flash[at..end].to_vec();
+            assert_ne!(trampoline, code);
+            // a write across the trampoline's start, and one past its end
+            Guest::write_flash(&mut m, at - 2, b"peer").unwrap();
+            Guest::write_flash(&mut m, end, b"next").unwrap();
+            let mut written = b"pe".to_vec();
+            written.extend_from_slice(b"er");
+            written.extend_from_slice(&code[2..]);
+            written.extend_from_slice(b"next");
+            assert_eq!(&Guest::flash(&m)[at - 2..end + 4], &written[..]);
+            assert_eq!(
+                &m.bus.flash[at..end],
+                &trampoline[..],
+                "the guest still runs the trampoline"
+            );
+            assert_eq!(&m.bus.flash[at - 2..at], b"pe");
+            assert_eq!(&m.bus.flash[end..end + 4], b"next");
+            // the next boot runs what the peer wrote
+            Guest::chip_reset(&mut m);
+            assert_eq!(SocBus::flash_patch(&m.bus), None);
+            assert_eq!(&m.bus.flash[at - 2..end + 4], &written[..]);
+
+            // an ELF esp32sim refuses leaves the old hooks, their trampoline and its copy
+            install(&mut m);
+            let state = |m: &$machine| {
+                (
+                    m.bus.flash.to_vec(),
+                    SocBus::flash_patch(&m.bus).map(|(at, code)| (at, code.to_vec())),
+                    m.bus.ble.hooks.clone(),
+                )
+            };
+            let before = state(&m);
+            assert!(!before.2.is_empty());
+            assert!(Guest::bt_hooks(&mut m, Some(&esp_soc::elf::Elf::default())).is_err());
+            assert!(state(&m) == before, "a refused ELF changes nothing");
+            // another app's hooks leave no trampoline
+            Guest::bt_hooks(&mut m, Some(&$other)).unwrap();
+            assert_eq!(SocBus::flash_patch(&m.bus), None);
+            assert_eq!(&m.bus.flash[at - 2..end + 4], &written[..]);
+            // nor does an app with no ELF
+            Guest::chip_reset(&mut m);
+            install(&mut m);
+            assert_eq!(&m.bus.flash[at..end], &trampoline[..]);
+            Guest::bt_hooks(&mut m, None).unwrap();
+            assert_eq!(SocBus::flash_patch(&m.bus), None);
+            assert!(!SocBus::ble_enabled(&m.bus));
+            assert_eq!(&m.bus.flash[at - 2..end + 4], &written[..]);
+        }
+    };
+}
+
+trampoline_test!(
+    on_the_esp32_the_trampoline_keeps_flash_writes_and_goes_before_new_hooks,
+    ::esp32::Machine,
+    vhci_trampoline!(controller_elf_at(0)),
+    controller_elf_at(0x20)
+);
+trampoline_test!(
+    on_the_s3_the_trampoline_keeps_flash_writes_and_goes_before_new_hooks,
+    ::esp32s3::Machine,
+    vhci_trampoline!(le_controller_elf(0x4038_8000)),
+    le_controller_elf(0x4038_8020)
+);
+trampoline_test!(
+    on_the_c3_the_trampoline_keeps_flash_writes_and_goes_before_new_hooks,
+    ::esp32c3::Machine,
+    vhci_trampoline!(le_controller_elf(0x4038_0000)),
+    le_controller_elf(0x4038_0020)
+);
+trampoline_test!(
+    on_the_c6_the_trampoline_keeps_flash_writes_and_goes_before_new_hooks,
+    ::esp32c6::Machine,
+    c6_trampoline,
+    c6_controller_elf()
+);
 
 #[test]
 fn a_bt_elf_without_the_controller_is_refused_before_the_run() {

@@ -135,7 +135,7 @@ fn cores_parked(m: &esp32s3::Machine) -> bool {
 }
 
 impl Guest for esp32s3::Machine {
-    super::follow_app!(restore);
+    super::follow_app!();
     fn cycles(&self) -> u64 {
         self.bus.cycles
     }
@@ -297,9 +297,7 @@ impl Guest for esp32s3::Machine {
     }
     fn write_flash(&mut self, offset: usize, data: &[u8]) -> Result<(), String> {
         super::fits(self.bus.flash.len(), offset, data.len())?;
-        esp_soc::SocBus::write_flash(&mut self.bus, offset, data)?;
-        super::under_trampoline(&mut self.bus.ble.original_flash, offset, data);
-        Ok(())
+        esp_soc::SocBus::write_flash(&mut self.bus, offset, data)
     }
     // `run_until` and each step of `sleep_until` flush the devices' time, so the RTC's state read
     // here is current.

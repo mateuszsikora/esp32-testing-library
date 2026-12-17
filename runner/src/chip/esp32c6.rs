@@ -263,9 +263,6 @@ impl Guest for esp32c6::Machine {
         super::flash_without_trampoline(&self.bus.flash, SocBus::flash_patch(&self.bus))
     }
     fn write_flash(&mut self, offset: usize, data: &[u8]) -> Result<(), String> {
-        // the C6's copy of the code under the trampoline is read-only to the runner
-        // (`SocBus::flash_patch`, which `flash` above reads): bytes written over it go when
-        // `reboot()` puts the code back, and `flash` shows the code instead (#229, G5)
         super::fits(self.bus.flash.len(), offset, data.len())?;
         esp_soc::SocBus::write_flash(&mut self.bus, offset, data)
     }

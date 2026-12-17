@@ -115,7 +115,7 @@ fn cores_parked(m: &esp32c3::Machine) -> bool {
 }
 
 impl Guest for esp32c3::Machine {
-    super::follow_app!(restore);
+    super::follow_app!();
     fn cycles(&self) -> u64 {
         self.bus.cycles
     }
@@ -257,9 +257,7 @@ impl Guest for esp32c3::Machine {
     }
     fn write_flash(&mut self, offset: usize, data: &[u8]) -> Result<(), String> {
         super::fits(self.bus.flash.len(), offset, data.len())?;
-        esp_soc::SocBus::write_flash(&mut self.bus, offset, data)?;
-        super::under_trampoline(&mut self.bus.ble.original_flash, offset, data);
-        Ok(())
+        esp_soc::SocBus::write_flash(&mut self.bus, offset, data)
     }
     fn sleeps_through(&self) -> bool {
         // esp32sim keeps the C3's radio running in deep sleep (`chip::radio_quiet`)
