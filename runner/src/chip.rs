@@ -213,21 +213,21 @@ pub(crate) fn ap_leave(link: &mut esp_soc::wifi::StationLink, now_us: u64) -> bo
 }
 
 /// How esp32sim's `[ble]` lines begin when it could not start the guest's Bluetooth controller,
-/// at the pin, `b6d2b84`: a line that begins with one of these ends a run under `--bt`
+/// at the pin, `85926b6`: a line that begins with one of these ends a run under `--bt`
 /// (`Guest::take_bt_line`, protocol §9). The guest's `esp_bt_controller_init` has had an error
 /// then, and goes on with no controller.
 ///
 /// The classic ESP32, the S3 and the C3, `esp-soc/src/ble/vhci.rs`: `install`'s three refusals
-/// (`:184`, `:188`, `:194`) and the errors of its three `load_bytes` (`:198-200`), the bus's
-/// `load: address {a:#010x} not mapped` (`esp32/src/bus.rs:631`, `esp32s3/src/bus.rs:715`,
-/// `esp32c3/src/bus.rs:537`) or on the classic chip's PSRAM `load: address {a:#010x}: {fault:?}`
-/// (`esp32/src/bus.rs:626`), all of which the `Init` hook notes (`:246-249`); and the `Created`
-/// hook's `controller task creation failed: {arg:#x}` (`:259`). The C6, `esp32c6/src/ble.rs`:
-/// `install`'s two refusals (`:240`, `:242`), which the `Init` hook notes (`:456-458`), and
-/// `init_next`'s `native initialization step {step} failed: {result:#x}` (`:260`), and for a
+/// (`:185`, `:189`, `:195`) and the errors of its three `load_bytes` (`:199-201`), the bus's
+/// `load: address {a:#010x} not mapped` (`esp32/src/bus.rs:627`, `esp32s3/src/bus.rs:715`,
+/// `esp32c3/src/bus.rs:536`) or on the classic chip's PSRAM `load: address {a:#010x}: {fault:?}`
+/// (`esp32/src/bus.rs:622`), all of which the `Init` hook notes (`:247-250`); and the `Created`
+/// hook's `controller task creation failed: {arg:#x}` (`:260`). The C6, `esp32c6/src/ble.rs`:
+/// `install`'s two refusals (`:242`, `:244`), which the `Init` hook notes (`:458-460`), and
+/// `init_next`'s `native initialization step {step} failed: {result:#x}` (`:262`), and for a
 /// Bluedroid host through VHCI (mikroverk/esp32sim#492) `VHCI initialization reached step {step},
-/// which it does not run` (`:255`); its `{adapter} initialization step {step} returned invalid
-/// result {result:#x}` (`:295`) begins with `native` or `VHCI`. Other `[ble]` lines, the LE-only
+/// which it does not run` (`:257`); its `{adapter} initialization step {step} returned invalid
+/// result {result:#x}` (`:297`) begins with `native` or `VHCI`. Other `[ble]` lines, the LE-only
 /// note of mode 2 or a refused packet, do not end it.
 pub const BT_CONTROLLER_FAILURES: &[&str] = &[
     "BLE controller init does not match the guest calling convention",
@@ -253,11 +253,11 @@ pub fn bt_controller_failed(line: &str) -> bool {
 
 /// `Guest::flash` on a chip whose Bluetooth is esp32sim's: with `--bt`, from the guest's
 /// `esp_bt_controller_init` until the next `reboot()`, esp32sim's trampoline sits in the flash
-/// over the function's code (`install`: `esp-soc/src/ble/vhci.rs:179-202` on the VHCI chips,
-/// `esp32c6/src/ble.rs:238-248` on the C6), which the guest never wrote. `patch` is what
+/// over the function's code (`install`: `esp-soc/src/ble/vhci.rs:180-203` on the VHCI chips,
+/// `esp32c6/src/ble.rs:240-250` on the C6), which the guest never wrote. `patch` is what
 /// `SocBus::flash_patch` gives: the offset of the trampoline and the code it covers, which every
-/// chip with a trampoline keeps in its `Ble::original_flash` (`esp32/src/soc.rs:171`,
-/// `esp32s3/src/soc.rs:151`, `esp32c3/src/soc.rs:115`, `esp32c6/src/soc.rs:99`).
+/// chip with a trampoline keeps in its `Ble::original_flash` (`esp32/src/soc.rs:177`,
+/// `esp32s3/src/soc.rs:158`, `esp32c3/src/soc.rs:122`, `esp32c6/src/soc.rs:107`).
 pub(crate) fn flash_without_trampoline<'a>(
     flash: &'a [u8],
     patch: Option<(usize, &[u8])>,
@@ -297,19 +297,13 @@ pub(crate) fn app_elf_sha256(bus: &mut impl emu_core::Bus, desc: u32) -> Option<
 /// keeps the session and the `[ble]` lines in `session` and `lines`, and `enable_ble` puts in a
 /// new `Ble` over an ELF's symbols. `bt_hooks` keeps the session, the forwarder in it, and the
 /// lines, and flushes what the cores decoded, so that no block runs past a hook it did not have.
-/// On a chip whose `Ble` lets the runner put back the code under esp32sim's trampoline
-/// (`follow_app!(restore)`: the VHCI chips), `bt_hooks` puts it back first, which a new `Ble`
-/// would otherwise forget and `reboot()` never restore. The C6's `Ble` forgets it too at a new
-/// `enable`, but its `original_flash` is `pub(crate)` in esp32sim, which gives it read-only
-/// (`SocBus::flash_patch`), so the runner cannot put the code back first (`docs/decisions/runner.md`).
+/// The code under esp32sim's trampoline goes back in the flash before new hooks, which would
+/// otherwise forget it and `reboot()` never restore it: `enable_ble` puts it back once it accepts
+/// the ELF, and keeps the old hooks, their trampoline and its copy when it refuses one
+/// (`esp-soc/src/soc.rs`, `SocBus::enable_ble`, from mikroverk/esp32sim#501 on); for an app with
+/// no ELF `bt_hooks` puts it back itself (`SocBus::restore_flash_patch`) before it drops the `Ble`.
 macro_rules! follow_app {
     () => {
-        super::follow_app!(@ keep_trampoline);
-    };
-    (restore) => {
-        super::follow_app!(@ restore_trampoline);
-    };
-    (@ $restore:ident) => {
         fn running_app(&mut self, desc: u32) -> Option<[u8; 32]> {
             let fault = self.bus.last_fault;
             let hash = super::app_elf_sha256(&mut self.bus, desc);
@@ -317,12 +311,12 @@ macro_rules! follow_app {
             hash
         }
         fn bt_hooks(&mut self, elf: Option<&esp_soc::elf::Elf>) -> Result<(), String> {
-            super::$restore(&mut self.bus.ble, &mut self.bus.flash);
             let session = std::mem::take(&mut self.bus.ble.session);
             let lines = std::mem::take(&mut self.bus.ble.lines);
             let result = match elf {
                 Some(elf) => esp_soc::SocBus::enable_ble(&mut self.bus, elf),
                 None => {
+                    esp_soc::SocBus::restore_flash_patch(&mut self.bus);
                     self.bus.ble = Default::default();
                     Ok(())
                 }
@@ -338,14 +332,6 @@ macro_rules! follow_app {
 }
 pub(crate) use follow_app;
 
-/// `follow_app!(restore)`: the code under esp32sim's trampoline back in the flash.
-pub(crate) fn restore_trampoline(ble: &mut esp_soc::ble::vhci::Ble, flash: &mut [u8]) {
-    ble.restore_flash(flash);
-}
-
-/// `follow_app!()`: a `Ble` that keeps the code under its trampoline to itself.
-pub(crate) fn keep_trampoline<B>(_: &mut B, _: &mut [u8]) {}
-
 /// Whether `len` bytes at `offset` fit in a flash of `flash` bytes, as `Guest::write_flash` asks
 /// before it writes any: esp32sim's own refusal does not say where (protocol 5.25).
 pub(crate) fn fits(flash: usize, offset: usize, len: usize) -> Result<(), String> {
@@ -354,26 +340,6 @@ pub(crate) fn fits(flash: usize, offset: usize, len: usize) -> Result<(), String
         _ => Err(format!(
             "{len} bytes at {offset:#x} end past the flash, of {flash} bytes"
         )),
-    }
-}
-
-/// `Guest::write_flash` on a chip whose Bluetooth is esp32sim's VHCI, after the bytes are in the
-/// flash: those that fall under esp32sim's trampoline go into its copy of the code there too, the
-/// copy `reboot()` puts back, so that the next boot, and `flash_without_trampoline`, find what the
-/// peer wrote. The C6 keeps its copy read-only to the runner (`SocBus::flash_patch`), so its
-/// `write_flash` does not call this (#229, G5).
-pub(crate) fn under_trampoline(
-    original: &mut Option<(usize, Vec<u8>)>,
-    offset: usize,
-    data: &[u8],
-) {
-    let Some((at, code)) = original else {
-        return;
-    };
-    let start = offset.max(*at);
-    let end = (offset + data.len()).min(*at + code.len());
-    if start < end {
-        code[start - *at..end - *at].copy_from_slice(&data[start - offset..end - offset]);
     }
 }
 

@@ -840,7 +840,7 @@ length, `esp_ota_begin`, `esp_ota_write` in 4096-byte chunks, `esp_ota_end`,
 starts and stops the controller and calls `esp_deep_sleep(100000)`. The image it copies is its own
 partition's, or with `CONFIG_BT_SPP_OTA_UPDATE` the data partition `update`, subtype `0x40`. The
 copy comes before the controller: esp32sim's `install` writes the trampoline into the flash over
-`esp_bt_controller_init` (`esp-soc/src/ble/vhci.rs:179-202`), and the flash keeps it until
+`esp_bt_controller_init` (`esp-soc/src/ble/vhci.rs:180-203`), and the flash keeps it until
 `reboot()`, so that a read of the running partition after it finds other bytes than the image's
 SHA-256 covers, and `esp_image_verify` returns `ESP_ERR_IMAGE_INVALID` (0x2002). A build that
 started the controller first boot-looped on it.

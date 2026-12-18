@@ -279,14 +279,14 @@ ending a run with `stats`. Its sections 6.1 and 11 say why.*
   `next_deadline` is the minimum of three: the next paced byte, the peer's `quiet_until`, and
   `t_first_unacked + latency`. The third one matters when the core sleeps in WFI waiting for an
   answer (the common case with a modem): the classic bus folds the board deadline into its own
-  (`esp32/src/soc.rs:121-130`) and `idle_budget` skips the idle core only that far, so without it
+  (`esp32/src/soc.rs:127-136`) and `idle_budget` skips the idle core only that far, so without it
   the emulator would jump to the next timer, past `t_req + latency`, and an answer stamped there
   (rule 2) would arrive late. The board deadline counts only while `pins_active`, which the
   capabilities cached at `attach_board_devices` set and `SocketBoard` enables through
   `uses_uart_pins`.
 - Time units: the protocol speaks nanoseconds, the trait `VirtualCycle`. `bus.cycles()` runs at a
   fixed reference independent of the momentary CPU clock (`tick` scales through
-  `cpu_scale_half`, `esp32/src/bus.rs:642`; `Machine::seconds` divides by `S::CPU_HZ`,
+  `cpu_scale_half`, `esp32/src/bus.rs:638`; `Machine::seconds` divides by `S::CPU_HZ`,
   `esp-soc/src/machine.rs:169`), so `ns = cycles × 10⁹ / CPU_HZ` holds for the whole run,
   including across the XTAL to PLL switch at boot. `docs/protocol.md` states the formula and
   where `CPU_HZ` comes from (`esp32::periph::CPU_HZ`), so a peer in another language need not
