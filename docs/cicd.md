@@ -486,6 +486,32 @@ These are warm-cache measurements, not fresh firmware-build timings or a five-mi
 The six-job matrix, test commands, cache strategy and 25 required check contexts remain unchanged.
 See [the decision](decisions/ci.md#retain-six-macos-test-jobs-after-measuring-five).
 
+## Native code on x86-64 (#411)
+
+From the esp32sim pin `cbbc7a7` the runner runs the classic ESP32's and the S3's code as native
+code on the Linux jobs' x86-64 runners too ([runner](features/runner-technical.md#native-code));
+the macOS jobs, on AArch64, had it before. Job times, from a job's start to its end, of the PR's
+run against the two runs on `main` before it; all three passed, and each built the native runner
+afresh (a cache miss on `runner/**`):
+
+| Job | [`c9d37d1`](https://github.com/mateuszsikora/esp32-testing-library/actions/runs/50242909155) | [`d2f6e22`](https://github.com/mateuszsikora/esp32-testing-library/actions/runs/49237767660) | [#412 at `2835190`](https://github.com/mateuszsikora/esp32-testing-library/actions/runs/50638146826) |
+|---|---:|---:|---:|
+| Linux test jobs, sum of six | 36m35s | 37m29s | 33m25s |
+| Longest Linux test job | 7m36s | 7m38s | 6m02s |
+| Shortest Linux test job | 4m32s | 5m10s | 5m19s |
+| macOS test jobs, sum of six | 43m18s | 42m39s | 39m30s |
+| Longest macOS test job | 8m18s | 7m35s | 7m44s |
+| `determinism` | 1m32s | 1m46s | 2m01s |
+| `runner-linux` | 2m11s | 2m18s | 1m58s |
+| Whole run, creation to completion | 20m55s | 16m58s | 15m31s |
+
+The Linux test jobs took 9 to 11 % less in sum and their longest 1m34s less; the spread of single
+jobs between the two runs on `main` (4m32s to 7m38s) is wider than that, so one run shows the
+direction, not the size. The macOS jobs moved by as much with no change of native code there, and
+`determinism` took 15 to 29 s more, in one run, which was not looked into further. No timeout changes: the longest test job is 6m02s against the test jobs' 15 minutes, and
+`determinism` 2m01s against its 10, so neither came near its limit before or after, and nothing
+was split for time.
+
 ## Prepare a version pull request
 
 Run **Prepare release** (`prepare-release.yml`) from Actions on `main`, with `version` such as

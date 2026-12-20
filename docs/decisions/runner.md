@@ -39,8 +39,10 @@ Every esp32sim line the documentation cites was checked at `cbbc7a7` and moved w
 implementation plan's, which no longer named what they cite before this pin (the plan was written
 against `2e36224`), were set to where that code is at `cbbc7a7`.
 
-**Rejected:** a CI timeout or test split changed with this pin, until the pull request's job
-times show whether they move (`docs/cicd.md`).
+**Rejected:** a CI timeout or test split changed with this pin. In the pull request's run the
+longest Linux test job took 6m02s, against 7m36s and 7m38s in the two runs on `main` before it,
+and `determinism` 2m01s; the 15- and 10-minute timeouts were not close before, and are less so
+now ([CI](../cicd.md#native-code-on-x86-64-411)).
 
 ## The runner leaves XTENSA_JIT_HOT at esp32sim's default
 
