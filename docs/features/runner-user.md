@@ -552,7 +552,7 @@ of them says esp32sim could not start the controller, the run ends at the end of
 
 ```text
 [ble] controller task creation failed: 0x3ffea240
-esp32tl-runner: end: esp32sim could not start the guest's Bluetooth controller: controller task creation failed: 0x3ffea240 at T s (W s wall, N resets, K turns, I instructions, S slices, U s user CPU)
+esp32tl-runner: end: esp32sim could not start the guest's Bluetooth controller: controller task creation failed: 0x3ffea240 at T s (W s wall, N resets, K turns, I instructions, S slices, U s user CPU, B blocks compiled)
 ```
 
 and exit code 6. What the guest did in the rest of that slice still reaches the peer. The lines
@@ -644,7 +644,7 @@ the run: `stats` with `end: bt_controller` ([protocol, section 9](../protocol.md
 then
 
 ```text
-esp32tl-runner: end: the guest called esp_bt_controller_init, and the run has no --bt: it has no Bluetooth controller at 0.117000 s (0.1 s wall, 0 resets, 1 turns, I instructions, S slices, U s user CPU)
+esp32tl-runner: end: the guest called esp_bt_controller_init, and the run has no --bt: it has no Bluetooth controller at 0.117000 s (0.1 s wall, 0 resets, 1 turns, I instructions, S slices, U s user CPU, B blocks compiled)
 ```
 
 and exit code 5. What the guest did in the rest of that slice, as `bt_spp_initiator`'s
@@ -745,15 +745,19 @@ With `--board`, every run that gets past loading ends with one line naming its c
 whatever ended it but a second signal:
 
 ```text
-esp32tl-runner: end: CAUSE at T s (W s wall, N resets, K turns, I instructions, S slices, U s user CPU)
+esp32tl-runner: end: CAUSE at T s (W s wall, N resets, K turns, I instructions, S slices, U s user CPU, B blocks compiled)
 ```
 
 W counts from the connection, K is the number of turns the peer had, I the instructions the guest
 ran on all its cores, S the slices the run loop ran (see "Where the host time goes" in [the
-technical document](runner-technical.md#where-the-host-time-goes-on-the-classic-esp32)), and U the
-user CPU seconds of the runner's process, all its threads (`getrusage`, two decimals). On the
-emulated clock (no `--realtime`, no real source on a route, no bridge on a network), I and S are the
-same in every run of the same test; W and U are always the host's. A run that cannot connect prints
+technical document](runner-technical.md#where-the-host-time-goes-on-the-classic-esp32)), U the
+user CPU seconds of the runner's process, all its threads (`getrusage`, two decimals), and B the
+blocks of guest code esp32sim compiled to the host's machine code on all the chip's cores since the
+run started, through every reset and power cycle (regions of blocks on the RISC-V chips), 0 where
+it has no native code for the chip on this host ([native
+code](runner-technical.md#native-code)). On the emulated clock (no `--realtime`, no real source on
+a route, no bridge on a network), I and S are the same in every run of the same test, on any host;
+W, U and B are the host's. A run that cannot connect prints
 `esp32tl-runner: end: cannot connect to the peer at BOARD: ERROR`, with `BOARD` as given to
 `--board`, and nothing after it.
 
@@ -811,7 +815,7 @@ does for a process that ends however it ends (`SIGKILL` included), the run ends 
 signal, at the end of the slice in progress, but as the peer gone: no `stats`, the line
 
 ```text
-esp32tl-runner: end: the peer at BOARD is gone: end of file on --parent-fd: the process that started the runner has ended at T s (W s wall, N resets, K turns, I instructions, S slices, U s user CPU)
+esp32tl-runner: end: the peer at BOARD is gone: end of file on --parent-fd: the process that started the runner has ended at T s (W s wall, N resets, K turns, I instructions, S slices, U s user CPU, B blocks compiled)
 ```
 
 and exit code 4. With `--flash-out` the flash is written first, as for any end. The runner ends
@@ -913,6 +917,15 @@ tracks each gap.
 - **Images for the P4 and the S31** need ESP-IDF v5.5 or later for the P4 and v6.1 for the S31
   (`idf.py --preview set-target esp32s31`): the validation images are built with v5.5.4 and v6.1
   ([validation firmware](validation-firmware-user.md)).
+- **Native code per host.** esp32sim compiles the guest's code to the host's machine code on
+  AArch64 Linux and macOS for every chip, and, from the pin `cbbc7a7` (mikroverk/esp32sim#502), on
+  x86-64 Linux and macOS for the classic ESP32 and the S3; the C3, C6, P4 and S31 run on the
+  block interpreter there. The guest runs the same instructions
+  either way; only the host's CPU differs. On CI's x86-64 runner a busy S3 image takes 61 % less
+  host CPU than without it, the classic chip's mostly idle runs 11 to 15 % less. The end line's
+  `B blocks compiled` says whether esp32sim compiled any code for a run (not how much of the guest
+  ran through it):
+  [the technical document](runner-technical.md#native-code).
 - **Idle time on the classic ESP32.** From the pin `b6d2b84` (mikroverk/esp32sim#489), while both
   cores wait for an interrupt the classic chip's time moves straight to the next timer or input
   instead of 512 CPU cycles at a time: an idle image takes about 68 % less host CPU per emulated

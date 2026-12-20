@@ -374,7 +374,7 @@ either runner.
   (one pair each: 0.0236, 0.0236, 0.0308 and 0.0360 s per emulated second).
 - **`wifi` gains too.** The Wi-Fi MAC keeps the 512-cycle chunk only while it is clocked, and the
   station's modem sleep gates its clock between beacons. A build that printed each write to DPORT
-  `WIFI_CLK_EN` (`esp32/src/periph.rs:1135-1138`) saw 5 762 writes in the `wifi` run's 60 s, 2 298
+  `WIFI_CLK_EN` (`esp32/src/periph.rs:1143-1146`) saw 5 762 writes in the `wifi` run's 60 s, 2 298
   of them leaving the clock off.
 - **With `bt` the slices bound the gain.** The peer's 100 µs `latency` makes 10 000 slices per
   emulated second, against 1 000 without it. The same `bt` run with a `latency` of 1 ms
@@ -387,6 +387,63 @@ either runner.
   awake production image with a 1 ms Bluetooth `latency`, over 300 emulated seconds: another
   guest, with other work between its idle stretches, so the two figures do not compare. The skip
   saves only the time both cores wait.
+
+## Native code on x86-64
+
+On 2026-12-20, `tools/idle_skip/measure.py` compared two builds of the same runner source (#411),
+one against esp32sim `85926b6` and one against `cbbc7a7`, which has mikroverk/esp32sim#502 (the
+classic ESP32's and the S3's code compiled to x86-64, a block at its 32nd entry) and #503 (victim
+slots for blocks the block cache would lose) ([runner](features/runner-technical.md#native-code)).
+Five workloads: the four of #402 on the classic chip, and `s3`, `tools/cryptobench` built for the
+ESP32-S3 with mbedTLS in software, the first 20 emulated seconds of its phases with no idle stretch.
+Each ran three times with each runner, in alternating pairs, on each host, and every run of a
+workload on a host had the same guest instructions, end time, slices and console with either
+runner. The tables give the median of the runner's user CPU seconds over the emulated seconds,
+and the blocks each runner compiled to native code (the end line's `blocks compiled`) in its first
+run. Each host built its own images in the v5.3.6 container, and the guest's instructions differ a
+little between the two tables; within a table every run of a workload has the same.
+
+On CI's x86-64 runner, `ubuntu-24.04` (AMD EPYC 9V74, 4 vCPUs), in a temporary push-triggered
+workflow:
+
+| Workload | Emulated s | Guest instructions | Slices | CPU s per emulated s, `85926b6` | `cbbc7a7` | Change | Blocks compiled, `85926b6` | `cbbc7a7` |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `idle` | 300 | 203 236 156 | 300 027 | 0.0108 | 0.0092 | −14.9 % | 0 | 24 526 |
+| `modem` | 120 | 73 878 516 | 121 200 | 0.0108 | 0.0097 | −10.8 % | 0 | 3 051 |
+| `bt` | 60 | 37 969 041 | 600 031 | 0.0195 | 0.0195 | 0.0 % | 0 | 3 417 |
+| `wifi` | 60 | 96 033 039 | 60 002 | 0.0285 | 0.0247 | −13.5 % | 0 | 7 367 |
+| `s3` | 20 | 4 803 101 461 | 20 000 | 3.3550 | 1.3135 | −60.8 % | 0 | 2 857 |
+
+On an Apple M2 Pro laptop (AArch64, macOS) under other work (load average 5.5 to 7.4, 12 cores),
+where both pins compile every block as it is decoded:
+
+| Workload | Emulated s | Guest instructions | Slices | CPU s per emulated s, `85926b6` | `cbbc7a7` | Change | Blocks compiled, `85926b6` | `cbbc7a7` |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `idle` | 300 | 203 241 747 | 300 027 | 0.0071 | 0.0070 | −0.9 % | 144 344 | 143 259 |
+| `modem` | 120 | 73 929 428 | 121 204 | 0.0069 | 0.0065 | −6.0 % | 40 560 | 15 110 |
+| `bt` | 60 | 37 975 143 | 600 031 | 0.0142 | 0.0155 | +9.4 % | 18 276 | 17 755 |
+| `wifi` | 60 | 95 977 435 | 60 002 | 0.0192 | 0.0172 | −10.4 % | 75 181 | 24 681 |
+| `s3` | 20 | 4 803 099 652 | 20 000 | 0.8655 | 0.8935 | +3.2 % | 10 717 | 10 651 |
+
+- **A busy image gains the most on x86-64.** The S3 running its CPU without a pause took 61 % less
+  host CPU, 2.55 times as fast, and is now 1.5 times the M2's cost instead of 3.9 times. The classic
+  workloads spend most of their emulated time idle, which the skip of #402 already made cheap, so
+  native code saves 11 to 15 % of what is left; `bt`'s 10 000 slices per emulated second cost
+  the same with either pin.
+- **On AArch64, #503 saves compiles.** Native code there is unchanged, so what moves is the victim
+  slots: `modem` and `wifi` compiled about a third as many blocks as before (37 and 33 %), and the
+  runner took 6 and 10 % less CPU. `idle` and `s3` compile about as many blocks as before.
+- **`s3` costs about 3 % more on AArch64.** Five more pairs of `bt` and `s3` under the same load
+  gave 0.0 % on `bt`, so its +9.4 % above is noise, and +3.7 % on `s3`. Builds at the merges in
+  between, three pairs of `s3` each, spread it over the first-parent merges before #502 (+1.0 %),
+  #502 (+1.9 %) and #503 (+1.7 %), each within about 1 % of noise. The workload never leaves the CPU, so nothing else hides the cost.
+- **`XTENSA_JIT_HOT` stays at esp32sim's 32.** On the x86-64 runner, three pairs of `s3`, `wifi`
+  and `idle` against 32: 0 (each block compiled as it is decoded) −2.4 %, +1.3 % and +7.3 %; 8
+  −0.5 %, +2.0 % and +1.1 %; 128 +0.1 %, −1.3 % and +0.4 %. 0 compiles 3.3 to 5.8 times as many
+  blocks. No value is better on every workload: 0 saves 2.4 % on `s3` and costs 7.3 % on `idle`,
+  and 8 and 128 stay within about 2 % either way, so the runner leaves the variable unset.
+- #229's entries P6 (+23 % runner CPU without native code, on the M2) and P1 (−7.8 % with a larger
+  block cache) were measured on another guest, a production image, so the figures do not compare.
 
 ## Reproducing
 
@@ -524,7 +581,7 @@ mkdir /tmp/before-src && cp -R runner/src runner/build.rs runner/rust-toolchain.
 git show 97e354f6:runner/Cargo.toml > /tmp/before-src/Cargo.toml
 git show 97e354f6:runner/Cargo.lock > /tmp/before-src/Cargo.lock
 (cd /tmp/before-src && cargo build --release --locked) && cp /tmp/before-src/target/release/esp32tl-runner /tmp/before
-.venv/bin/python tools/idle_skip/measure.py /tmp/before /tmp/after --pairs 3
+.venv/bin/python tools/idle_skip/measure.py /tmp/before /tmp/after --pairs 3 idle modem bt wifi
 ```
 
 The table was measured on #402's runner source on `97e354f6`, before #401 changed `runner/src` for
@@ -537,6 +594,27 @@ the `bt` run with a 1 ms `latency`. The control without the skip makes `esp32::s
 `idle_skip_limit` return 0 in a copy of esp32sim at `b6d2b84`, with the runner's esp32sim
 dependencies pointing at it by `path` and `build.rs` setting `ESP32SIM_REV` to
 `b6d2b8430d8d1ebff5c8bc51b3b368835c73c0db`, since the lock file then has no esp32sim source.
+
+### Native code on x86-64 (#411)
+
+As for the idle skip, with the pin of the "before" build taken from a commit before #411 moved it
+(`git show c9d37d17:runner/Cargo.toml` and `Cargo.lock`), and with `s3`'s image built first:
+
+```sh
+docker run --rm -v "$PWD":/project -w /project/tools/cryptobench \
+  espressif/idf:v5.3.6@sha256:cee52f0c4fdaf088992a7a739f5993154e95cf1d3ab61c24f5b40e6d56a3a070 \
+  idf.py -B build-esp32s3 -D SDKCONFIG=build-esp32s3/sdkconfig \
+  -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.defaults.nohw" set-target esp32s3 build
+.venv/bin/python tools/idle_skip/measure.py /tmp/before /tmp/after --pairs 3
+```
+
+`tools/cryptobench/sdkconfig.defaults.esp32s3` is the S3's part of the configuration, which
+ESP-IDF reads after `sdkconfig.defaults` for that target. On CI's runner the same commands ran in
+a workflow on `push` to a temporary branch, whose log was read and the branch deleted. For
+`XTENSA_JIT_HOT`, the "after" runner was given a second time through a script that sets the
+variable and runs it (`exec env XTENSA_JIT_HOT=0 /tmp/after "$@"`), with `s3 wifi idle` as the
+workloads. The builds at the merges in between change the `rev` of every esp32sim dependency in a
+copy of `runner/` and run `cargo update` for those crates there.
 
 ### CASIC probe (#333)
 

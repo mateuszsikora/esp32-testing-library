@@ -1,24 +1,27 @@
-"""Compare the host CPU two runners spend on the same guest, workload by workload (#402).
+"""Compare the host CPU two runners spend on the same guest, workload by workload (#402, #411).
 
     .venv/bin/python tools/idle_skip/measure.py BEFORE AFTER [--pairs N] [--out DIR] [WORKLOAD ...]
 
 BEFORE and AFTER are runner binaries, typically one build of the same source against two esp32sim
-pins. Each WORKLOAD (`idle`, `modem`, `bt`, `wifi`; all four when none is named) is a test of
+pins. Each WORKLOAD (`idle`, `modem`, `bt`, `wifi`, `s3`; all five when none is named) is a test of
 tools/idle_skip/workloads.py, run N times with each runner (3 by default) in alternating pairs,
 BEFORE then AFTER, then AFTER then BEFORE, so that a drift in the host's load falls on both alike.
 Each run is `python -m pytest` with `ESP32TL_RUNNER` set to the runner, `ESP32TL_IDLE_SIM_REV`
 to the esp32sim revision its `--runtime-version` gives (workloads.py makes the backend take it),
 and a pytest-embedded log directory of its own under DIR (`build/idle-skip` unless given). The
 runner's end line,
-`esp32tl-runner: end: ... (W s wall, N resets, K turns, I instructions, S slices, U s user CPU)`
+`esp32tl-runner: end: ... (W s wall, N resets, K turns, I instructions, S slices, U s user CPU,
+B blocks compiled)`, without the last field from a runner built before #411
 (docs/features/runner-user.md), is read from the runner's output there, `popen-*.log`.
 
 Every run of a workload must pass and must have run the same guest as the first: the same
 instructions, end time, slices and console. A difference is printed as `✗ <what>` and the script
 exits 1. Otherwise it prints, per workload, the emulated seconds, the guest's instructions, the
-slices, and the median user CPU seconds per emulated second of each runner, with the change from
-BEFORE to AFTER. The median: load on the host only adds CPU time (cache misses, frequency), and the
-median of a few runs ignores the one that met it. Standard library only.
+slices, the median user CPU seconds per emulated second of each runner, with the change from
+BEFORE to AFTER, and the blocks each runner compiled to native code in its first run (`-` for a
+runner from before #411). The median:
+load on the host only adds CPU time (cache misses, frequency), and the median of a few runs ignores
+the one that met it. Standard library only.
 """
 
 from __future__ import annotations
@@ -33,11 +36,11 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent.parent
-WORKLOADS = ("idle", "modem", "bt", "wifi")
+WORKLOADS = ("idle", "modem", "bt", "wifi", "s3")
 END = re.compile(
     r"esp32tl-runner: end: (?P<cause>.*) at (?P<t>[\d.]+) s \((?P<wall>[\d.]+) s wall, "
     r"(?P<resets>\d+) resets, (?P<turns>\d+) turns, (?P<insns>\d+) instructions, "
-    r"(?P<slices>\d+) slices, (?P<cpu>[\d.]+) s user CPU\)"
+    r"(?P<slices>\d+) slices, (?P<cpu>[\d.]+) s user CPU(?:, (?P<compiled>\d+) blocks compiled)?\)"
 )
 
 
@@ -101,11 +104,12 @@ def main() -> int:
     status = 0
     print(
         "| Workload | Emulated s | Instructions | Slices |"
-        " CPU s per emulated s, before | after | Change |"
+        " CPU s per emulated s, before | after | Change | Blocks compiled, before | after |"
     )
-    print("| --- | ---: | ---: | ---: | ---: | ---: | ---: |")
+    print("| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |")
     for workload in args.workloads or WORKLOADS:
         cpu: dict[str, list[float]] = {"before": [], "after": []}
+        compiled: dict[str, str] = {}
         first: dict[str, str | bytes] | None = None
         for pair in range(args.pairs):
             order = ("before", "after") if pair % 2 == 0 else ("after", "before")
@@ -118,12 +122,15 @@ def main() -> int:
                         print(f"✗ {workload}: {name} run {pair} differs in {key} from the first")
                         status = 1
                 cpu[name].append(float(fields["cpu"]))
+                # a runner from before #411 has no count: `-`
+                compiled.setdefault(name, str(fields["compiled"] or "-"))
         assert first is not None
         seconds = float(first["t"])
         b, a = (statistics.median(cpu[n]) / seconds for n in ("before", "after"))
         print(
             f"| {workload} | {seconds:.0f} | {first['insns']!s} | {first['slices']!s} |"
-            f" {b:.4f} | {a:.4f} | {(a - b) / b:+.1%} |",
+            f" {b:.4f} | {a:.4f} | {(a - b) / b:+.1%} |"
+            f" {compiled['before']} | {compiled['after']} |",
             flush=True,
         )
     return status

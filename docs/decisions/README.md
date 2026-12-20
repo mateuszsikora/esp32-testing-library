@@ -399,7 +399,9 @@ guide](../guides/documentation.md#decisions-docsdecisionsdomainmd) says how to a
 
 | Decision | File | Status |
 |---|---|---|
-| [esp32sim is pinned past the Bluetooth trampoline's flash writes](runner.md#esp32sim-is-pinned-past-the-bluetooth-trampolines-flash-writes) | `runner.md` | decided (#409) |
+| [esp32sim is pinned past the x86-64 JIT and the block cache's victim slots](runner.md#esp32sim-is-pinned-past-the-x86-64-jit-and-the-block-caches-victim-slots) | `runner.md` | decided (#411) |
+| [The runner leaves XTENSA_JIT_HOT at esp32sim's default](runner.md#the-runner-leaves-xtensa_jit_hot-at-esp32sims-default) | `runner.md` | decided (#411) |
+| [esp32sim is pinned past the Bluetooth trampoline's flash writes](runner.md#esp32sim-is-pinned-past-the-bluetooth-trampolines-flash-writes) | `runner.md` | superseded (#411) |
 | [esp32sim is pinned past the classic RTC watchdog's deep-sleep model](runner.md#esp32sim-is-pinned-past-the-classic-rtc-watchdogs-deep-sleep-model) | `runner.md` | superseded (#409) |
 | [esp32sim is pinned past the IO_MUX reset state](runner.md#esp32sim-is-pinned-past-the-io_mux-reset-state) | `runner.md` | superseded (#401) |
 | [esp32sim is pinned past the S31's flash read while the guest runs](runner.md#esp32sim-is-pinned-past-the-s31s-flash-read-while-the-guest-runs) | `runner.md` | superseded (#229) |

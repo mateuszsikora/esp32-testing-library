@@ -3,9 +3,65 @@
 Why the `esp32tl-runner` crate in `runner/`, its esp32sim pin and the link protocol it speaks
 with the harness ([`docs/protocol.md`](../protocol.md)) are the way they are.
 
+## esp32sim is pinned past the x86-64 JIT and the block cache's victim slots
+
+Status: decided (#411)
+
+`runner/Cargo.toml` takes every esp32sim crate from `cbbc7a7b77b9a30ff261e078c9afec2eabfc322f`,
+the merge of mikroverk/esp32sim#503 on 2026-12-20. It brings two changes to how the host runs the
+guest, and none to what the guest does:
+
+- **Native code on x86-64 (#502).** The classic ESP32's and the S3's blocks are compiled to x86-64
+  on Linux and macOS, at a block's 32nd entry (`XTENSA_JIT_HOT`), as on AArch64 they were already,
+  at decode. CI's `ubuntu-24.04` jobs and the `linux-x86_64` runtime ran the block interpreter
+  before. The runner turns nothing off, so it gets native code with no change of its own; its end
+  line now counts the blocks compiled (`B blocks compiled`), so that a run shows whether esp32sim
+  compiled code for it ([native code](../features/runner-technical.md#native-code)).
+- **Victim slots (#503).** On the classic ESP32's and the S3's cores (Xtensa), a block the
+  direct-mapped block cache is about to drop moves into one of 16 384 extra slots per core, so
+  that it is not decoded and compiled again. The RISC-V chips keep the direct-mapped table alone.
+
+What it did to the runner's user CPU per emulated second (stage 0 findings, "Native code on
+x86-64"): on CI's x86-64 runner −61 % on a busy S3 image, −11 to −15 % on the classic chip's
+`idle`, `modem` and `wifi` workloads, 0 % with `bt`; on an M2 Pro −6 and −10 % on `modem` and `wifi`
+from the victim slots, about +3 % on the busy S3 image. The guest's instructions, slices and console
+were the same with either pin on each host.
+
+`85926b6..cbbc7a7` has eleven first-parent merges. Besides #502 and #503: #500 makes a classic
+load from the PIF window `0x5000_2000..0x6000_0000` past RTC slow memory read 0 instead of faulting
+(`esp32/src/bus.rs:159-170`); nothing in the runner reads there (its own reads of the bus,
+`app_elf_sha256` for `follow_app!`, are of `esp_app_desc` in DROM, and `follow_app!` puts
+`last_fault` back as it was), and no test or document relies on such a fault. #490 keeps the S3's
+GP-SPI GDMA TX data across SPI phases, which `tests/test_sdspi.py`'s S3 class checks in CI (the
+RGB panel's frames come through LCD_CAM, not GP-SPI); #506 is RMT, which no validation image uses; #505 the S31's CLINT; #493 adds the ESP32-C5, which the runner
+does not run (for #229); #460, #497, #498 and #499 are boards and panels the runner does not use.
+Every esp32sim line the documentation cites was checked at `cbbc7a7` and moved where it had; the
+implementation plan's, which no longer named what they cite before this pin (the plan was written
+against `2e36224`), were set to where that code is at `cbbc7a7`.
+
+**Rejected:** a CI timeout or test split changed with this pin. In the pull request's run the
+longest Linux test job took 6m02s, against 7m36s and 7m38s in the two runs on `main` before it,
+and `determinism` 2m01s; the 15- and 10-minute timeouts were not close before, and are less so
+now ([CI](../cicd.md#native-code-on-x86-64-411)).
+
+## The runner leaves XTENSA_JIT_HOT at esp32sim's default
+
+Status: decided (#411)
+
+The runner does not set `XTENSA_JIT_HOT`, the entries into a block before esp32sim's x86-64
+backend compiles it, so a run takes esp32sim's 32, or what the environment gives. Measured on CI's
+x86-64 runner against 32, on `s3`, `wifi` and `idle` (stage 0 findings, "Native code on x86-64"):
+0, each block compiled as it is decoded, −2.4 %, +1.3 % and +7.3 %; 8 −0.5 %, +2.0 % and +1.1 %;
+128 +0.1 %, −1.3 % and +0.4 %.
+
+**Rejected:** 0, which saves 2.4 % on a busy S3 image and costs 7.3 % on an idle classic one,
+compiling up to 5.8 times as many blocks; 8 and 128, within about 2 % of 32 either way, which would
+add a setting of the runner's own for no measured gain. AArch64 compiles at decode whatever the
+variable says, so it matters only on x86-64.
+
 ## esp32sim is pinned past the Bluetooth trampoline's flash writes
 
-Status: decided (#409)
+Status: superseded (#411)
 
 `runner/Cargo.toml` takes every esp32sim crate from `85926b6c8c664081783b8dc7d30120190bc269dd`,
 the merge of mikroverk/esp32sim#501 on 2026-12-17. From #501 on, on the classic ESP32, the S3, the
@@ -62,8 +118,8 @@ deep sleep does what two ESP32-D0WDQ6 v1.0 boards with ESP-IDF v5.5.5 do. A RESE
 RESET_SYSTEM stage there resets nothing and the next stage starts counting, so the timer wakes the
 chip with cause 5 (`esp-periph/src/rtc_cntl.rs:54-58`); a RESET_RTC stage ends the sleep with cause
 16; `WDT_PAUSE_IN_SLP`, which ESP-IDF's `wdt_hal_init` sets, holds the watchdog through the sleep
-(`esp32/src/periph.rs:769-773`); and cause 16 returns RTC_CNTL, its STORE registers and the RTC
-slow-clock counter to their power-on values and keeps RTC memory (`esp32/src/soc.rs:201-211`), so
+(`esp32/src/periph.rs:771-775`); and cause 16 returns RTC_CNTL, its STORE registers and the RTC
+slow-clock counter to their power-on values and keeps RTC memory (`esp32/src/soc.rs:202-212`), so
 `SLEEP_EN` and `DG_WRAP_PD_EN` read 0 after it. This is #229's G8, which #317 measured on a LOLIN32
 ([classic RTC watchdog probe](#the-classic-rtc-watchdog-probe-leaves-reset-modelling-to-esp32sim)).
 
@@ -99,7 +155,7 @@ the bare machine.
 - **The classic chip's idle skip, mikroverk/esp32sim#489:** while every core sleeps and nothing
   untimed runs, an idle round goes to the bus's next deadline (`idle_skip_limit`,
   `esp32/src/soc.rs:147-150`) where it went 512 CPU cycles (`IDLE_CHUNK`). It is still bounded by
-  `max_cycles` (`esp-soc/src/machine.rs:739`), the end of the run loop's slice, and is off under
+  `max_cycles` (`esp-soc/src/machine.rs:744`), the end of the run loop's slice, and is off under
   `--realtime` (`rt.enabled`) and in deep sleep, so the run loop's slices and its long steps
   through a sleep are as they were. Measuring what it saves in the runner is #402. CI's
   determinism job runs `scripts/check-determinism.py` on the pin.
@@ -139,7 +195,7 @@ the merge of mikroverk/esp32sim#482 on 2026-12-09, upstream's newest merge when 
 is past mikroverk/esp32sim#472, merged as `d26ff8e`: IO_MUX and IO_MUX_PIN_CTRL of the classic
 ESP32, the S3, the C3 and the C6 start at their reset values at power-up and at every chip reset,
 from tables of the TRMs' pad columns checked against silicon (`IO_MUX_RESET` and `PIN_CTRL_RESET`,
-`esp32/src/periph.rs:214-220`, `esp32s3/src/periph.rs:388-399`, `esp32c3/src/periph.rs:272-277`,
+`esp32/src/periph.rs:216-222`, `esp32s3/src/periph.rs:388-399`, `esp32c3/src/periph.rs:272-277`,
 `esp32c6/src/periph.rs:478-484`; upstream's receipt is `docs/evidence/io-mux-reset`). U0RXD has
 its input from the reset on, so the console's RX route exists without the runner: each chip's
 `reset_console_rx` and its `Target::after_reset` are gone, and `chip::tests`'
@@ -153,7 +209,7 @@ back. This is #229's G3.
   to the GPIO model as pulls, as on the other three, not as an external drive: a pad nothing
   drives sits at its pull's level and floats high without one, GPIO 2, 4 and 12 reset pulled
   down, and a board's level wins over the pull (`ClassicGpio::sync_pull`,
-  `esp32/src/periph.rs:445-448`; `Gpio::resolve`, `esp-periph/src/gpio.rs:111-119`). The runner
+  `esp32/src/periph.rs:447-450`; `Gpio::resolve`, `esp-periph/src/gpio.rs:111-119`). The runner
   reports a pad as the guest drives it, from `GPIO_ENABLE` and `GPIO_OUT` (protocol 5.4, 5.5),
   and a `release` hands the pad back to the chip's pulls as before; nothing in it read the pull as
   a drive. The harness drives a line its board profile pulls to the pull's level, which wins over
@@ -213,14 +269,14 @@ The following records the earlier pin.
 the merge of mikroverk/esp32sim#471 on 2026-12-08, upstream's newest merge when the pin moved.
 On the ESP32-S31 its `read_flash` reads the cache's NOR array, where the guest's SPI1 programs and
 erases land while it runs, and its `write_flash` takes that array back before it writes
-(`esp32s31/src/soc.rs:288-301`, `:689-695`); before, both arrays met only in `reboot()`. The
+(`esp32s31/src/soc.rs:287-300`, `:683-689`); before, both arrays met only in `reboot()`. The
 runner now reads the S31's flash there with the supply on as with it off, and needs no reset
 before a dump or a write ([the S31's flash is read through esp32sim's
 read_flash](#the-s31s-flash-is-read-through-esp32sims-read_flash-with-no-reset)). `runner/Cargo.lock`
 changed only its git `source` lines; upstream is still edition 2021 with no `rust-version`.
 `SocBus` gained `read_flash` and `flash_len`, which every chip implements, `flash_patch` and
 `touch_contact_input` with defaults, and `BoardModel` gained `touch_contact` with a default
-(`esp-soc/src/soc.rs:200-213`, `:258-259`, `esp-soc/src/board.rs:115`): the runner implements `BoardModel`
+(`esp-soc/src/soc.rs:200-213`, `:258-259`, `esp-soc/src/board.rs:152`): the runner implements `BoardModel`
 alone, so nothing of it changes. `SpiPins`, `HciController` and emu-core are as they were.
 
 `2601f2a..f788546` has 24 non-merge commits, in six pull requests. These reach the runner:
@@ -239,7 +295,7 @@ alone, so nothing of it changes. `SpiPins`, `HciController` and emu-core are as 
   #470 is the command line's `--flash-file` and signal handling, in the crate the runner does not
   depend on.
 - **The S31's flash, mikroverk/esp32sim#471:** `read_flash` and `write_flash` above, and
-  `set_flash_size` drops the cache's array (`esp32s31/src/soc.rs:909-912`); the runner sets the
+  `set_flash_size` drops the cache's array (`esp32s31/src/soc.rs:903-906`); the runner sets the
   size in `Target::new`, before any write, so that changes nothing for it.
 
 The rest are on parts the runner does not use: the Waveshare ESP32-S3-Touch-AMOLED-1.75 board and
@@ -266,7 +322,7 @@ The following records the earlier pin.
 the merge of mikroverk/esp32sim#462 on 2026-12-08, upstream's newest merge when the pin moved. It
 puts GP-SPI MISO received by DMA into the GDMA IN channel of the host's trigger on the ESP32-S3,
 C3 and C6 (`GpSpi::diverting_dma_rx`, `esp32s3/src/periph.rs:389`, `esp32c3/src/periph.rs:278`,
-`esp32c6/src/periph.rs:459`; `gpspi_dma_rx`, `esp32s3/src/bus/dma.rs:213-232`), as on the S31, and
+`esp32c6/src/periph.rs:459`; `gpspi_dma_rx`, `esp32s3/src/bus/dma.rs:237-256`), as on the S31, and
 makes the C3's SPI INT_RAW writable, so that ESP-IDF's queued transfers start
 (`esp-periph/src/gpspi.rs:54-60,76`). ESP-IDF's SD SPI driver reads every block that way: an SD
 card behind `--sd-spi` now answers it on the three chips, and the harness no longer skips
@@ -287,7 +343,7 @@ every trait it changed (`SocBus`) gained methods with defaults; `BoardModel`, `S
   it in at the start of later slices (`Session::feed_console`, `chip::usb_takes`,
   `Guest::uart0_console_takes`, [protocol 5.23](../protocol.md#523-console_rx-ext-usb-console)).
   The S31 paces its UART0 itself, as before. Its USB now takes a write longer than one packet
-  (`esp32s31/src/soc.rs:812-824`), which before kept only the first 64 bytes, into the same
+  (`esp32s31/src/soc.rs:806-818`), which before kept only the first 64 bytes, into the same
   bounded queue (`UsbS31::host_send`, `esp32s31/src/periph.rs:350-358`), so the run loop paces it
   as on the other chips. The pin UARTs
   take one byte at a time through the unqueued `Uart::host_input` and are not affected.
@@ -296,13 +352,13 @@ every trait it changed (`SocBus`) gained methods with defaults; `BoardModel`, `S
   (`esp-soc/src/wifi.rs:663-669`) bound only esp32sim's own network's polling and what the relay
   never fills, one frame at a time, behind the relay's queue of 64 the runner already waits for.
 - **Classic GPIO release, mikroverk/esp32sim#418:** `ClassicGpio::release_input` takes a released
-  pad straight to its IO_MUX pull, or high without one (`esp32/src/periph.rs:403-408`), where it
+  pad straight to its IO_MUX pull, or high without one (`esp32/src/periph.rs:405-410`), where it
   went high first: a released pulled-down pad no longer shows the firmware a rising edge. The
   runner's socket board releases pins, so `release` (protocol 5.4) now does what its documentation
   already said.
 - **Classic UART interrupt latency, mikroverk/esp32sim#440:** an interrupt newly enabled in
   UART_INT_ENA reaches the CPU a few bus steps later, as on silicon at 40 MHz
-  (`esp32/src/bus.rs:75-91`). Upstream's classic goldens, instruction counts included, did not move.
+  (`esp32/src/bus.rs:75-93`). Upstream's classic goldens, instruction counts included, did not move.
 - **The access point's WPA2, mikroverk/esp32sim#450:** message 2 with a wrong MIC is dropped,
   message 1 resent each second up to four times, then a deauthentication with reason 15
   (`esp-soc/src/wifi.rs:144-175,504-517`), where message 3 used to go out under the wrong key. A
@@ -322,7 +378,7 @@ Web Bluetooth (#454, #456, #457), the raw ATT seam of #455, `--uart-tcp` (#406),
 and audio (#417), and test-only changes (#448).
 
 The reset-hint workaround stays: the C3's and the S31's `reboot` still make the reset-reason hint's
-register anew (`esp32c3/src/soc.rs:159`, `esp32s31/src/soc.rs:745`), so the runner still writes it
+register anew (`esp32c3/src/soc.rs:159`, `esp32s31/src/soc.rs:739`), so the runner still writes it
 back. Every esp32sim line the current documentation cites was checked at `2601f2a` and moved where
 it had.
 
@@ -344,7 +400,7 @@ the merge of mikroverk/esp32sim#390 on 2026-12-01, upstream's newest merge when 
 is past mikroverk/esp32sim#379 (merged 2026-11-23), which gives the ESP32-S3, C3, C6 and S31 the
 virtual station that joins the guest's SoftAP (`SocBus::attach_wifi_station`,
 `esp32s3/src/soc.rs:90-96`, `esp32c3/src/soc.rs:73-78`, `esp32c6/src/soc.rs:64-67`,
-`esp32s31/src/soc.rs:595-598`): the runner takes `--wifi-sta` on the S3, C3 and C6 from this pin
+`esp32s31/src/soc.rs:589-592`): the runner takes `--wifi-sta` on the S3, C3 and C6 from this pin
 on, and the harness `wifi.station(...)` there (#229, G4). The S31 stays refused: it still has no
 Ethernet relay for the harness's network (G7). `runner/Cargo.lock` changed only its 22 git
 `source` lines; upstream is still edition 2021 with no `rust-version`, and the runner's Rust 1.99.1
@@ -389,7 +445,7 @@ builds it.
   USB-Serial/JTAG's unless the firmware gives it to OTG through RTC_CNTL_USB_CONF
   (`Peripherals::usb_phy_to_otg`, `route_usb_phy`, `esp32s3/src/periph.rs:408-422`). esp32sim's
   `reboot` keeps that register, as a chip reset does, and routes the PHY by it again
-  (`esp32s3/src/soc.rs:210`). The runner's S3 `power_on_reset` then makes a new RTC_CNTL, whose
+  (`esp32s3/src/soc.rs:214`). The runner's S3 `power_on_reset` then makes a new RTC_CNTL, whose
   USB_CONF gives the PHY back to USB-Serial/JTAG, so it routes the PHY again too: without that, a
   firmware that gave the PHY to OTG kept the console disconnected through `board.power_off()`
   and `power_on()`, which a real power-on does not
@@ -404,7 +460,7 @@ line's host controls (#378, all unset under the runner), the BMP280 and stackabl
 S31 WAKEUP_ENABLE (#396) and the waveshare-ros-driver board (#390).
 
 The reset-hint workaround stays: the C3's and the S31's `reboot` still make the reset-reason hint's
-register anew (`esp32c3/src/soc.rs:156`, `esp32s31/src/soc.rs:689`), so the runner still writes it
+register anew (`esp32c3/src/soc.rs:156`, `esp32s31/src/soc.rs:683`), so the runner still writes it
 back. The `[ble]` lines that end a run (`chip::BT_CONTROLLER_FAILURES`) are the same; their
 citations moved. Every esp32sim line the current documentation cites was checked at `cecd69c`
 and moved where it had.
@@ -527,7 +583,7 @@ a part of esp32tl, goes through:
 
 - mikroverk/esp32sim#345 moves `ClassicUart`'s queue of host bytes into the shared `Uart`
   (`Uart::host_input_queued` and `Uart::advance`, `esp-periph/src/uart.rs:59-104`), and
-  `uart_pin_input` hands a byte to `ClassicUart::wire_input` (`esp32/src/periph.rs:942-952`),
+  `uart_pin_input` hands a byte to `ClassicUart::wire_input` (`esp32/src/periph.rs:948-958`),
   which drops what does not fit, as the chip does, unless host bytes are queued. The runner
   hands each byte to `Uart::host_input` (`esp-periph/src/uart.rs:50-58`), as before: it drops
   what does not fit and raises `UART_RXFIFO_OVF_INT_RAW`; its new autobaud line does nothing on
@@ -596,16 +652,16 @@ Between `afcfba6` and `c99fb28` come 14 commits, which bring three changes besid
   (`ClassicSlc`) serves the ROM's download boot alone, which a run that boots from flash never
   enters. Its autobaud counters count the bytes `ClassicUart::host_input` takes while
   `UART_AUTOBAUD_EN` is set, and stand in for `RXD_CNT`, `LOWPULSE` and `HIGHPULSE` then
-  (`esp32/src/periph.rs:593-599`, `:646-647`); ESP-IDF's application driver does not set it, and
+  (`esp32/src/periph.rs:595-601`, `:648-649`); ESP-IDF's application driver does not set it, and
   the bytes from the peer do not go through that method (below). Three changes are on every firmware's UART path: `RXFIFO_FULL`
   falls when a read leaves the FIFO below its threshold (`Uart::lower_rx_full_when_drained`,
   `esp-periph/src/uart.rs:55-61`, with `irq_dirty` from the bus's FIFO read,
-  `esp32/src/bus.rs:252-265`), a byte or halfword store to a TX FIFO no longer reads the RX FIFO
-  first (`:282-285`), and `TX_DONE` can be cleared and rises with the next byte written. ESP-IDF's
+  `esp32/src/bus.rs:268-281`), a byte or halfword store to a TX FIFO no longer reads the RX FIFO
+  first (`:298-301`), and `TX_DONE` can be cleared and rises with the next byte written. ESP-IDF's
   `uart_wait_tx_done` clears `TX_DONE` and then returns at once, since the transmitter reads as idle
   (`components/esp_driver_uart/src/uart.c:1464-1477` in v5.3.6); the GNSS, modem and PPP tests
   over UART1 pass. The fourth change is the one the previous pin's decision rejected `0437f14`
-  for: `uart_pin_input` hands a byte to `ClassicUart::host_input` (`esp32/src/periph.rs:960-970`),
+  for: `uart_pin_input` hands a byte to `ClassicUart::host_input` (`esp32/src/periph.rs:966-976`),
   which queues what does not fit the 128-byte FIFO and releases it at the baud rate. The runner now
   delivers each byte to each port itself, through the shared `Uart` that `ClassicUart` wraps, its
   public field `.0`: `Uart::host_input` (`esp-periph/src/uart.rs:43-50`), which the previous pin's
@@ -937,7 +993,7 @@ Status: decided (#53)
 
 The runner calls `Machine::run` in slices bounded by `max_cycles` and does the work that needs the
 bus between them: `uart_cfg`, the drop warnings, delivering paced bytes and `adc`. `run` cuts its
-last round at the ceiling (`esp-soc/src/machine.rs:696` at `8c65215`). `SocketBoard`'s callbacks
+last round at the ceiling (`esp-soc/src/machine.rs:701` at `8c65215`). `SocketBoard`'s callbacks
 only record events (protocol §11, item 10).
 
 **Rejected:** `BoardModel::next_deadline`, as plan 4.2 had it, because `BoardModel` callbacks get
@@ -1699,7 +1755,7 @@ Status: decided (#233)
 esp32sim models ESP32-P4 rev < 3 and rev ≥ 3 as two machines, `Machine<Esp32p4<RevLt3>>` and
 `Machine<Esp32p4<RevGe3>>`, which differ in ISA, interrupt controller, memory layout and ROM; an
 image runs only on the revision it was built for. `--chip esp32p4` takes the revision from the
-images' headers, as esp32sim's command line does (`p4_rev3`, `cli/src/lib.rs:682-690`), by a rule
+images' headers, as esp32sim's command line does (`p4_rev3`, `cli/src/lib.rs:687-695`), by a rule
 of its own: before the setup `main` reads the header at the flash's bootloader address, 0x2000,
 from the last `--flash-at` file that covers it, a bootloader file of its own or an image of the
 whole flash from 0x0 (PlatformIO's `firmware.factory.bin`), and the first 24 bytes of every other
@@ -2074,8 +2130,8 @@ flash, the array `Guest::flash` read, only at a chip reset, so a dump with the s
 end of a run that ended so, missed every write since the last reset. #278 reset the chip
 (`Guest::sync_flash`) before a dump or a write with the supply off to get them. From the pin
 `f788546` the runner reads the S31's flash through esp32sim's `read_flash`, which reads the
-cache's array (mikroverk/esp32sim#471, `esp32s31/src/soc.rs:690-696`), and writes through its
-`write_flash`, which takes that array back first (`:288-301`). `Guest::sync_flash` is gone.
+cache's array (mikroverk/esp32sim#471, `esp32s31/src/soc.rs:684-690`), and writes through its
+`write_flash`, which takes that array back first (`:287-300`). `Guest::sync_flash` is gone.
 
 **Rejected:** keeping the reset before a dump or a write, because a reset with the supply on would
 restart the running guest, and with it off it is a second reset that only stands in for a read.

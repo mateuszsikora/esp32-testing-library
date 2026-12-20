@@ -2254,6 +2254,10 @@ that references to its number keep their meaning.
      `runner/src/tests.rs::on_the_s3_the_trampoline_keeps_flash_writes_and_goes_before_new_hooks`,
      `runner/src/tests.rs::on_the_c3_the_trampoline_keeps_flash_writes_and_goes_before_new_hooks`,
      `runner/src/tests.rs::on_the_c6_the_trampoline_keeps_flash_writes_and_goes_before_new_hooks`
+- **341.** The runner's end line reads as `tools/idle_skip/measure.py` expects it, its last field
+     the blocks esp32sim compiled to native code; on AArch64 and x86-64 Linux or macOS esp32sim
+     compiles code for the classic ESP32, more than 0 of them.
+     `tests/test_runner_link.py::test_a_run_to_max_seconds_with_the_console_on_the_socket`
 
 ## The real source
 

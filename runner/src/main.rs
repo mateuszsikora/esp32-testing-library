@@ -14,8 +14,11 @@
 //! (T: emulated seconds, six decimals; W: wall seconds, one decimal). With `--board`, every end of
 //! a run that starts, a failed connection included, prints
 //! `esp32tl-runner: end: CAUSE at T s (W s wall, N resets, K turns, I instructions, S slices, U s
-//! user CPU)` instead: I counts the guest's instructions on every core, S the run loop's slices,
-//! U the runner's user CPU time. The exit codes
+//! user CPU, B blocks compiled)` instead: I counts the guest's instructions on every core, S the
+//! run loop's slices, U the runner's user CPU time, B the blocks esp32sim compiled to the host's
+//! machine code on every core since the run started, regions on the RISC-V chips (0 where it has
+//! no native code for the chip on this host). The
+//! exit codes
 //! (protocol §9):
 //!
 //! - 0: the run reached `--max-seconds` (`Stop::Halted`); with `--board` also a `stop` from the
@@ -328,16 +331,30 @@ fn run_with_board<T: Target>(
     };
     // tools/idle_skip/measure.py reads this line: a change to its format changes its `END` too
     eprintln!(
-        "esp32tl-runner: end: {cause} at {:.6} s ({:.1} s wall, {} resets, {} turns, {} instructions, {} slices, {:.2} s user CPU)",
+        "esp32tl-runner: end: {cause} at {:.6} s ({:.1} s wall, {} resets, {} turns, {} instructions, {} slices, {:.2} s user CPU, {} blocks compiled)",
         m.machine_ref().seconds(),
         wall.elapsed().as_secs_f64(),
         stats.resets,
         stats.turns,
         m.machine_ref().insns(),
         session::SLICES.load(std::sync::atomic::Ordering::Relaxed),
-        user_cpu()
+        user_cpu(),
+        compiled(m.machine_ref())
     );
     ExitCode::from(end.exit_code())
+}
+
+/// The blocks esp32sim compiled to native code on every core since the run started, across
+/// resets and power cycles, which keep the cores and their counters; on the RISC-V chips the
+/// regions it compiled. From the counters its own command line prints at the end of a run: 0
+/// where the host has no backend for the chip's cores (docs/features/runner-technical.md).
+fn compiled<S: esp_soc::Soc>(m: &esp_soc::Machine<S>) -> u64 {
+    use emu_core::Core;
+    m.cores
+        .iter()
+        .filter_map(|core| core.code_cache_stats())
+        .map(|(_, _, compiled, _)| compiled)
+        .sum()
 }
 
 /// The user CPU time this process has had, all its threads together, in seconds.

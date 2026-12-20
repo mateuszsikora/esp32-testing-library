@@ -10,22 +10,32 @@ publish = false
 rust-version = "1.95"
 
 # esp32sim is not on crates.io, so its crates come from git, every one at the
-# same revision: 85926b6, the merge of mikroverk/esp32sim#501 on 2026-12-17.
-# From #501 on, on the classic ESP32, the S3, the C3 and the C6, a host's
+# same revision: cbbc7a7, the merge of mikroverk/esp32sim#503 on 2026-12-20.
+# From #502 on, the classic ESP32's and the S3's Xtensa code runs as native
+# x86-64 code on Linux and macOS, a block compiled at its 32nd entry
+# (XTENSA_JIT_HOT), as it already did on AArch64, compiled at decode; the
+# RISC-V chips have native code on AArch64 only. #503 keeps a block the block
+# cache of the Xtensa cores (classic ESP32, S3) loses in victim slots instead
+# of decoding it again; the RISC-V chips have no victim slots. Neither changes
+# what the guest does: native code matches the interpreter bit for bit. It
+# also brings #500 (on the classic chip, a load from the PIF window
+# 0x5000_2000..0x6000_0000 past RTC slow memory reads 0 instead of faulting),
+# #490 (the S3's GP-SPI keeps GDMA TX data across SPI phases), #506 (RMT
+# `MEM_RADDR_EX`), #505 (S31 CLINT), #493 (the ESP32-C5, which the runner does
+# not run) and board and panel models.
+# It retains #501: on the classic ESP32, the S3, the C3 and the C6, a host's
 # `SocBus::write_flash` under the BLE trampoline goes into esp32sim's copy of
 # the code there, which the next reset puts in the flash, and `enable_ble`
 # puts that code back once it accepts a new app's ELF (`restore_flash_patch`
-# for an app with none), so the runner writes no copy of its own. It also
-# brings #494, the CO5300's display state on the amoled175 board.
-# It retains #491: the classic chip's RTC watchdog
-# resets during deep sleep as two ESP32-D0WDQ6 boards do, its CPU and system
-# reset stages resetting nothing there, WDT_PAUSE_IN_SLP holding it, and its
-# RTC reset (cause 16) returning RTC_CNTL and the slow-clock counter to their
-# power-on values; #489: the classic chip's idle rounds skip to the
-# bus's next deadline, still within the run loop's slice, and #492: on the
-# ESP32-C6 the BLE hooks take Bluedroid's VHCI when the ELF links no NimBLE
-# transport, so ESP-IDF v5.5.x's Bluedroid GATT examples run there as on the S3
-# and C3.
+# for an app with none), so the runner writes no copy of its own; #491: the
+# classic chip's RTC watchdog resets during deep sleep as two ESP32-D0WDQ6
+# boards do, its CPU and system reset stages resetting nothing there,
+# WDT_PAUSE_IN_SLP holding it, and its RTC reset (cause 16) returning RTC_CNTL
+# and the slow-clock counter to their power-on values; #489: the classic
+# chip's idle rounds skip to the bus's next deadline, still within the run
+# loop's slice, and #492: on the ESP32-C6 the BLE hooks take Bluedroid's VHCI
+# when the ELF links no NimBLE transport, so ESP-IDF v5.5.x's Bluedroid GATT
+# examples run there as on the S3 and C3.
 # It retains #472: IO_MUX starts at its reset values on the ESP32, S3, C3 and
 # C6, so U0RXD has its input and the console its RX route after every reset
 # without the runner writing the pad, and #487: the S3, C3 and C6 wake from
@@ -52,19 +62,19 @@ rust-version = "1.95"
 # `Uart` inside it, which drops it. This revision is the project's esp32sim pin;
 # changing it here changes it everywhere.
 [dependencies]
-esp32 = { git = "https://github.com/mikroverk/esp32sim", rev = "85926b6c8c664081783b8dc7d30120190bc269dd" }
-esp32s3 = { git = "https://github.com/mikroverk/esp32sim", rev = "85926b6c8c664081783b8dc7d30120190bc269dd" }
-esp32c3 = { git = "https://github.com/mikroverk/esp32sim", rev = "85926b6c8c664081783b8dc7d30120190bc269dd" }
-esp32c6 = { git = "https://github.com/mikroverk/esp32sim", rev = "85926b6c8c664081783b8dc7d30120190bc269dd" }
-esp32p4 = { git = "https://github.com/mikroverk/esp32sim", rev = "85926b6c8c664081783b8dc7d30120190bc269dd" }
-esp32s31 = { git = "https://github.com/mikroverk/esp32sim", rev = "85926b6c8c664081783b8dc7d30120190bc269dd" }
-esp-soc = { git = "https://github.com/mikroverk/esp32sim", rev = "85926b6c8c664081783b8dc7d30120190bc269dd" }
+esp32 = { git = "https://github.com/mikroverk/esp32sim", rev = "cbbc7a7b77b9a30ff261e078c9afec2eabfc322f" }
+esp32s3 = { git = "https://github.com/mikroverk/esp32sim", rev = "cbbc7a7b77b9a30ff261e078c9afec2eabfc322f" }
+esp32c3 = { git = "https://github.com/mikroverk/esp32sim", rev = "cbbc7a7b77b9a30ff261e078c9afec2eabfc322f" }
+esp32c6 = { git = "https://github.com/mikroverk/esp32sim", rev = "cbbc7a7b77b9a30ff261e078c9afec2eabfc322f" }
+esp32p4 = { git = "https://github.com/mikroverk/esp32sim", rev = "cbbc7a7b77b9a30ff261e078c9afec2eabfc322f" }
+esp32s31 = { git = "https://github.com/mikroverk/esp32sim", rev = "cbbc7a7b77b9a30ff261e078c9afec2eabfc322f" }
+esp-soc = { git = "https://github.com/mikroverk/esp32sim", rev = "cbbc7a7b77b9a30ff261e078c9afec2eabfc322f" }
 # For the SD card's image: esp32sim's `SdStore` and its write-through `FileStore`.
-esp-periph = { git = "https://github.com/mikroverk/esp32sim", rev = "85926b6c8c664081783b8dc7d30120190bc269dd" }
+esp-periph = { git = "https://github.com/mikroverk/esp32sim", rev = "cbbc7a7b77b9a30ff261e078c9afec2eabfc322f" }
 # For its `Bus` trait, whose `tick` moves a sleeping chip's clock on in long
 # steps, and `Stop::CostModelLifecycle` in a test; neither crate above
 # re-exports them.
-emu-core = { git = "https://github.com/mikroverk/esp32sim", rev = "85926b6c8c664081783b8dc7d30120190bc269dd" }
+emu-core = { git = "https://github.com/mikroverk/esp32sim", rev = "cbbc7a7b77b9a30ff261e078c9afec2eabfc322f" }
 # SIGTERM and SIGINT end a run with `stats` (docs/protocol.md, section 9); std
 # has no way to handle a signal.
 signal-hook = { version = "0.4.5", default-features = false }

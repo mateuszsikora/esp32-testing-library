@@ -247,7 +247,7 @@ are in [models-technical.md](models-technical.md).
    its pull (`PULLED`, `up` 1 and `down` 0), then each queued change, stamped `max(t, now)` so that
    one asked for after its turn goes out in the next: a `gpio_in` with its level, a `gpio_in` with
    the pull for the release of a pulled line, a `release` for any other. The chip knows only its own
-   pulls: a `release` puts the pad back to them (`release_input`, `esp32/src/periph.rs:424-429`), so the
+   pulls: a `release` puts the pad back to them (`release_input`, `esp32/src/periph.rs:426-431`), so the
    board's pull is a level the harness drives, and, as an external level, it wins over the chip's
    pulls (`Gpio::resolve`, `esp-periph/src/gpio.rs:111-119`); the firmware's output still wins over
    it, as `pad_level` prefers `driven`. The link calls `driven(t, changes, enabled)` on `gpio_out`:

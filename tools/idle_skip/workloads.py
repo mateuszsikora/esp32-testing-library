@@ -1,10 +1,13 @@
-"""The four workloads of tools/idle_skip/measure.py, one test each, on the classic ESP32.
+"""The five workloads of tools/idle_skip/measure.py, one test each: four on the classic ESP32, one
+busy one on the ESP32-S3.
 
 Not part of the suite (pyproject's `testpaths` leaves `tools/` out): measure.py runs them with
 `ESP32TL_RUNNER` pointing at the runner under test. Each keeps the board running for a fixed
 stretch of emulated time and writes the guest's console, as the backend received it, to the
 file `ESP32TL_IDLE_CONSOLE` names, so that two runners can be checked to have run the same guest.
-Needs `make firmware` (hello_world, mqtt_session, bt_spp_initiator, http_request).
+Needs `make firmware` (hello_world, mqtt_session, bt_spp_initiator, http_request) and, for `s3`,
+tools/cryptobench built for the S3 with mbedTLS in software into `tools/cryptobench/build-esp32s3`
+(docs/stage0-findings.md, "Reproducing").
 """
 
 import os
@@ -29,6 +32,7 @@ IDLE = 300
 MODEM = 120
 BT = 60
 WIFI = 60
+S3 = 20
 
 
 def keep_console(board: Esp32Sim) -> None:
@@ -72,4 +76,14 @@ def test_wifi(board: Esp32Sim, wifi: Wifi) -> None:
     network.http.serve("/", "hello from the test\n")
     board.power_on()
     board.wait(seconds(WIFI))
+    keep_console(board)
+
+
+@pytest.mark.app_path("../cryptobench", build_dir="build-esp32s3")
+@pytest.mark.board_profile("esp32-s3-devkitc")
+def test_s3(board: Esp32Sim) -> None:
+    """tools/cryptobench on the ESP32-S3 with mbedTLS in software: SHA-256, AES, bignum and
+    elliptic-curve arithmetic on the CPU, one phase after another, with no idle stretch."""
+    board.power_on()
+    board.wait(seconds(S3))
     keep_console(board)
