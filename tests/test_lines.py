@@ -16,7 +16,7 @@ from esp32tl.link.protocol import GpioIn, GpioOut, Release, RunnerHello, Sync, W
 from esp32tl.report import RunLog
 from esp32tl.units import Duration, seconds
 
-HELLO = RunnerHello(2, "esp32", "emulated-fifo-write", "85926b6c8c664081783b8dc7d30120190bc269dd")
+HELLO = RunnerHello(2, "esp32", "emulated-fifo-write", "cbbc7a7b77b9a30ff261e078c9afec2eabfc322f")
 LILYGO = boards.profile("lilygo-t-a7670g-r2")
 S = 1_000_000_000
 

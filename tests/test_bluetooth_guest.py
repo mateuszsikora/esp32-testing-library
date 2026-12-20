@@ -54,7 +54,7 @@ E = TypeVar("E", bound=hci.HCI_Event)
 
 MS = 1_000_000
 S = 1_000_000_000
-HELLO = RunnerHello(2, "esp32", "emulated-fifo-write", "85926b6c8c664081783b8dc7d30120190bc269dd")
+HELLO = RunnerHello(2, "esp32", "emulated-fifo-write", "cbbc7a7b77b9a30ff261e078c9afec2eabfc322f")
 PEER = "00:00:00:00:5B:01"
 
 
