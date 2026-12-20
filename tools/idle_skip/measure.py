@@ -11,14 +11,15 @@ to the esp32sim revision its `--runtime-version` gives (workloads.py makes the b
 and a pytest-embedded log directory of its own under DIR (`build/idle-skip` unless given). The
 runner's end line,
 `esp32tl-runner: end: ... (W s wall, N resets, K turns, I instructions, S slices, U s user CPU,
-B blocks compiled)`
+B blocks compiled)`, without the last field from a runner built before #411
 (docs/features/runner-user.md), is read from the runner's output there, `popen-*.log`.
 
 Every run of a workload must pass and must have run the same guest as the first: the same
 instructions, end time, slices and console. A difference is printed as `✗ <what>` and the script
 exits 1. Otherwise it prints, per workload, the emulated seconds, the guest's instructions, the
 slices, the median user CPU seconds per emulated second of each runner, with the change from
-BEFORE to AFTER, and the blocks each runner compiled to native code in its first run. The median:
+BEFORE to AFTER, and the blocks each runner compiled to native code in its first run (`-` for a
+runner from before #411). The median:
 load on the host only adds CPU time (cache misses, frequency), and the median of a few runs ignores
 the one that met it. Standard library only.
 """
@@ -39,7 +40,7 @@ WORKLOADS = ("idle", "modem", "bt", "wifi", "s3")
 END = re.compile(
     r"esp32tl-runner: end: (?P<cause>.*) at (?P<t>[\d.]+) s \((?P<wall>[\d.]+) s wall, "
     r"(?P<resets>\d+) resets, (?P<turns>\d+) turns, (?P<insns>\d+) instructions, "
-    r"(?P<slices>\d+) slices, (?P<cpu>[\d.]+) s user CPU, (?P<compiled>\d+) blocks compiled\)"
+    r"(?P<slices>\d+) slices, (?P<cpu>[\d.]+) s user CPU(?:, (?P<compiled>\d+) blocks compiled)?\)"
 )
 
 
@@ -121,7 +122,8 @@ def main() -> int:
                         print(f"✗ {workload}: {name} run {pair} differs in {key} from the first")
                         status = 1
                 cpu[name].append(float(fields["cpu"]))
-                compiled.setdefault(name, str(fields["compiled"]))
+                # a runner from before #411 has no count: `-`
+                compiled.setdefault(name, str(fields["compiled"] or "-"))
         assert first is not None
         seconds = float(first["t"])
         b, a = (statistics.median(cpu[n]) / seconds for n in ("before", "after"))

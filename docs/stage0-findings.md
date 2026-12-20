@@ -581,7 +581,7 @@ mkdir /tmp/before-src && cp -R runner/src runner/build.rs runner/rust-toolchain.
 git show 97e354f6:runner/Cargo.toml > /tmp/before-src/Cargo.toml
 git show 97e354f6:runner/Cargo.lock > /tmp/before-src/Cargo.lock
 (cd /tmp/before-src && cargo build --release --locked) && cp /tmp/before-src/target/release/esp32tl-runner /tmp/before
-.venv/bin/python tools/idle_skip/measure.py /tmp/before /tmp/after --pairs 3
+.venv/bin/python tools/idle_skip/measure.py /tmp/before /tmp/after --pairs 3 idle modem bt wifi
 ```
 
 The table was measured on #402's runner source on `97e354f6`, before #401 changed `runner/src` for

@@ -15,8 +15,8 @@ guest, and none to what the guest does:
   on Linux and macOS, at a block's 32nd entry (`XTENSA_JIT_HOT`), as on AArch64 they were already,
   at decode. CI's `ubuntu-24.04` jobs and the `linux-x86_64` runtime ran the block interpreter
   before. The runner turns nothing off, so it gets native code with no change of its own; its end
-  line now counts the blocks compiled (`B blocks compiled`), so that a run shows whether it had
-  them ([native code](../features/runner-technical.md#native-code)).
+  line now counts the blocks compiled (`B blocks compiled`), so that a run shows whether esp32sim
+  compiled code for it ([native code](../features/runner-technical.md#native-code)).
 - **Victim slots (#503).** On the classic ESP32's and the S3's cores (Xtensa), a block the
   direct-mapped block cache is about to drop moves into one of 16 384 extra slots per core, so
   that it is not decoded and compiled again. The RISC-V chips keep the direct-mapped table alone.

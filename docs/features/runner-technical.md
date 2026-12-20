@@ -1194,8 +1194,12 @@ The `linux-x86_64` runtime is a plain `cargo build --release` for `x86_64-unknow
 x86-64 backend is built for. The end line's `B blocks compiled` ([runner](runner-user.md)) is the
 sum over the cores of `Core::code_cache_stats`'s third field, the blocks compiled on an Xtensa
 core and the regions compiled on a RISC-V one, counted from the start of the run (the cores and
-their counters outlive resets and power cycles, and a flush of the cache does not clear them): more
-than 0 shows that the run had native code. Native code changes only the host's work: the guest's instructions, its times and
+their counters outlive resets and power cycles, and a flush of the cache does not clear them). It
+counts compilations, not what ran natively: more than 0 shows that esp32sim compiled code for the
+run, not how many of the guest's instructions went through it. A compiled block can still run on the
+interpreter: on the S3, while the bus has a deferred virtual quantum armed (`defer_armed`,
+`esp32s3/src/bus.rs:891`), esp32sim runs every block there (`xtensa-lx7/src/block.rs:801-802`).
+Native code changes only the host's work: the guest's instructions, its times and
 its console are the interpreter's, bit for bit (esp32sim's differential test), and the end line's
 instructions and slices are the same on every host.
 

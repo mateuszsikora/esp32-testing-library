@@ -923,7 +923,8 @@ tracks each gap.
   block interpreter there. The guest runs the same instructions
   either way; only the host's CPU differs. On CI's x86-64 runner a busy S3 image takes 61 % less
   host CPU than without it, the classic chip's mostly idle runs 11 to 15 % less. The end line's
-  `B blocks compiled` says whether a run had it:
+  `B blocks compiled` says whether esp32sim compiled any code for a run (not how much of the guest
+  ran through it):
   [the technical document](runner-technical.md#native-code).
 - **Idle time on the classic ESP32.** From the pin `b6d2b84` (mikroverk/esp32sim#489), while both
   cores wait for an interrupt the classic chip's time moves straight to the next timer or input

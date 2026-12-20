@@ -129,9 +129,9 @@ def test_a_run_to_max_seconds_with_the_console_on_the_socket(socket_path: Path) 
     assert "esp32tl-runner: end: max_seconds at 0.5000" in err.splitlines()[-1]
     # the end line as tools/idle_skip/measure.py reads it, with the blocks compiled to native code
     end = end_line_pattern().search(err.splitlines()[-1])
-    assert end is not None, err.splitlines()[-1]
+    assert end is not None and end["compiled"] is not None, err.splitlines()[-1]
     if NATIVE_CLASSIC:
-        assert int(end["compiled"]) > 0, "the classic chip ran without native code"
+        assert int(end["compiled"]) > 0, "esp32sim compiled no native code for the classic chip"
 
 
 def test_sigterm_while_the_runner_waits_for_the_peer_ends_the_run_with_stats(
