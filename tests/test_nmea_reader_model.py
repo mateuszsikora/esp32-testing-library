@@ -43,7 +43,7 @@ def test_reports_where_the_receiver_is(board: Esp32Sim, gnss: Gnss, console: Con
     first = board.wait_until(console.line(FIRST_FIX), within=seconds(5))
 
     assert first.text == "fix acquired lat=52.229677 lon=21.012233"
-    # The first epoch goes in at 1 s; its RMC takes 70 ms at 9600 baud.
+    # The first epoch goes in at 1 s; the driver reads its RMC after 125 ms at 9600 baud.
     assert first.at == about(seconds(1), within=ms(200))
     assert board.link.warnings == []
 
@@ -106,10 +106,11 @@ def test_reports_again_when_the_fix_comes_back(
     back_at = board.now
 
     line = board.wait_until(console.line(FIX), within=seconds(5))
-    # 25 s is an epoch's instant, and the fix holds from it: that epoch has it, its RMC in after
-    # 70 ms at 9600 baud.
+    # 25 s is an epoch's instant, and the fix holds from it: that epoch has it. Its RMC is in the
+    # FIFO after 70 ms at 9600 baud, but more sentences follow without a pause, so ESP-IDF's driver
+    # reads it at the 120th byte, after 125 ms.
     assert back_at == seconds(25)
-    assert line.at - back_at == about(ms(70), within=ms(50))
+    assert line.at - back_at == about(ms(125), within=ms(5))
     assert reported(line) == about(elsewhere, within=m(0.2))
 
 

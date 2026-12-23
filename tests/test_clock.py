@@ -14,6 +14,7 @@ import pexpect
 import pytest
 from test_net_ethernet import dhcp
 from test_net_ip import packet
+from test_net_link_changes import open_ppp
 
 from esp32tl import boards, recording
 from esp32tl.backends.clock import HeldClock, nanoseconds, seconds
@@ -290,8 +291,9 @@ def a_network(clock: HeldClock, behind: str, tmp_path: Path) -> tuple[Internet, 
     model = modem.modem_model()
     assert b"CONNECT" in b"".join(data for _, data in model.receive(0, b"ATD*99#\r\n"))
     assert model.data_mode
-    # PPP's first LCP request: taken here, so that the runner's turns carry no input.
-    assert list(model.poll(0))
+    # PPP comes up here, so that no Restart timer of the network's puts input in the runner's turns.
+    open_ppp(network, 0)
+    assert list(model.poll(0)) == []
     return network, modem
 
 

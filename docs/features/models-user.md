@@ -48,7 +48,7 @@ foot is 0.3048 m. `Heading(-90)` is `WEST`.
 `about(value, within=tolerance)` equals what is no further from `value` than `tolerance`:
 
 ```python
-assert line.at - back_at == about(ms(70), within=ms(50))
+assert line.at - back_at == about(ms(125), within=ms(5))
 assert reported.distance_to(WARSAW) == about(km(1), within=m(15))
 assert reported == about(WARSAW.moved(NORTH, km(1)), within=m(0.2))
 ```
