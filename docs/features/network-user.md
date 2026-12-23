@@ -1888,6 +1888,16 @@ wifi.events`. The device's address there is in `network.dhcp.leases`,
 each stamped `at`, and the test's own switches of the access point in `wifi.events`. Why: [the
 decision](../decisions/harness.md#behind-a-wi-fi-access-point-the-network-records-no-link-changes).
 
+## PPP's first request
+
+Behind a modem the network lets the device speak first. Its LCP Configure-Request goes with its answer
+to the device's first one, or 3 s after `CONNECT` when the device has sent none. So a firmware that
+reads `CONNECT` and whatever follows it at once, as `esp_modem` does, loses no request to its dial
+command. An LCP or IPCP Configure-Request that the device does not answer goes again every 3 s, 10
+times in all, as RFC 1661 has it, and the run log says `ppp: LCP Configure-Request unanswered, sent
+again`. After the tenth it says `ppp: gave up: 10 LCP Configure-Requests unanswered`, and the network
+asks again only when the device does.
+
 ## DNS, time and services
 
 Behind the modem, PPP gives the device `10.64.0.2` and DNS `10.64.0.1`; the peer is `10.64.0.1`.

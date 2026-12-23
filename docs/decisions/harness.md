@@ -2693,10 +2693,9 @@ clears PPP bytes left on the line. A command stuck to those bytes, with no newli
 whole, with no answer and no entry in `commands`. The A76XX manual, section 1.5.2, requires the prefix
 at the beginning of each command line and does not say what happens to bytes before it, so this is
 the model's assumption, and no firmware here needs otherwise: `modem_recovery` leaves data mode
-through `esp_modem`, which writes the newline when `+++` gets no answer. A call dropped so late that
-`NO CARRIER` answers `+++` leaves no newline, and nothing on the line for `AT` to stick to
-([measured](../features/modem-user.md#a-dropped-data-call), with what esp32sim's byte-sized reads
-change).
+through `esp_modem`, which writes the newline when `+++` gets no answer. A call dropped while the
+firmware leaves data mode has `NO CARRIER` read in place of that answer, so there is no newline, and
+nothing on the line for `AT` to stick to ([measured](../features/modem-user.md#a-dropped-data-call)).
 
 **Rejected:** a `NO CARRIER` from `lose_registration()` too, because no source says a modem sends one
 and existing tests rely on the silence; a Terminate-Request by default, because it would make every
@@ -6038,6 +6037,29 @@ before each of them still counts the attempt.
 Configure-Requests without a Terminate-Request, and such a call stays in data mode until the device
 escapes or closes PPP. No source found says when a SIMCom modem or a network gives up on an
 unanswered LCP; with one, the modem could hang up on its own.
+
+## The network waits for the device's LCP request before it sends its own
+
+Status: decided (#413)
+
+The far end of a data call used to send its LCP Configure-Request 1 ms after `CONNECT`, once. That
+worked only because esp32sim told the firmware about each received byte at once. From
+mikroverk/esp32sim#508 on the firmware reads what came before a pause, as on a board, so
+`esp_modem` read `CONNECT` and the request together, as the answer to its dial command, and dropped
+both (`DTE::command_cb::process_line` in modem-v1.4.1). lwIP then had no request to acknowledge, and
+no dial of `modem_recovery` ever connected. Now the request goes with the answer to the device's
+first Configure-Request, when the device is surely reading PPP, and a request without an answer goes
+again on RFC 1661's Restart timer, 3 s, up to its Max-Configure, 10. A device that waits for the far
+end gets the first one 3 s after `CONNECT`.
+
+**Rejected:** only sending the request again, as RFC 1661 asks, because the first one would still be
+lost at each dial of `esp_modem`, and each dial would take 3 s longer. A longer pause between
+`CONNECT` and the request, because how long the firmware needs depends on its baud rate, its receive
+timeout and its tasks, and no source says how soon a real network asks. Waiting for the device with
+no timer, because two ends that each wait for the other would never open the link.
+
+**Postponed:** the Restart timer for the far end's Terminate-Request (`drop_call(terminate=True)`, a
+refused IPCP), which goes once. No test has needed it again.
 
 ## A test resets the chip warm by naming the event, not the cause
 

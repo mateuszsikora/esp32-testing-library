@@ -203,7 +203,8 @@ impl Guest for esp32s3::Machine {
         let uart = &mut self.bus.periph.uart[port];
         uart.host_input(&[byte]);
         self.bus.irq_dirty = true;
-        self.bus.refresh_tick_budget();
+        // refreshes the tick budget too, to end at the receive timeout
+        super::uart_needs_time(&mut self.bus, port);
     }
     fn uart_frame_error(&mut self, port: usize) {
         self.bus.periph.uart[port].int_raw |= esp_periph::uart::INT_FRM_ERR;

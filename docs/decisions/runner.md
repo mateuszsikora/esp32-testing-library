@@ -3,9 +3,62 @@
 Why the `esp32tl-runner` crate in `runner/`, its esp32sim pin and the link protocol it speaks
 with the harness ([`docs/protocol.md`](../protocol.md)) are the way they are.
 
+## esp32sim is pinned past the UART receive timeout
+
+Status: decided (#413)
+
+`runner/Cargo.toml` takes every esp32sim crate from `5f5bc3414096baccdae23b1a2337aec0b02520e3`,
+the merge of mikroverk/esp32sim#509 on 2026-12-22, upstream's newest merge when the pin moved.
+`cbbc7a7..5f5bc34` has two first-parent merges:
+
+- **The receive timeout (#508).** `UART_RXFIFO_TOUT_INT` rises once the line has been idle for
+  `rx_tout_thrhd` since the last byte entered the FIFO, as classic ESP32, S3, C3 and C6 boards
+  measured, and not as soon as the FIFO holds a byte (#229's F1). ESP-IDF's driver took 873 receive
+  interrupts for a burst of 1000 bytes in esp32sim and takes 9 on the boards. The S31 keeps the old
+  behaviour. A firmware now sees a line shorter than its FIFO-full threshold up to about 10
+  characters after the line's last byte, ESP-IDF's default timeout, where it saw each byte at once
+  ([the receive timeout](../features/runner-technical.md#the-receive-timeout)). #508 also counts
+  the classic bus's UART time in bus cycles whatever the CPU clock, where esp32sim's own pacing of
+  queued host bytes ran 1.5 times too fast at 160 MHz. The runner queues none there and paces a
+  peer's bytes itself, so their times at the FIFO did not move.
+- **`--net nat,station=` (#509).** esp32sim's own virtual network and its command line; the runner
+  relays Ethernet frames to the harness and runs neither.
+
+Every esp32sim line the current documentation cites was checked at `5f5bc34` and moved where it had.
+The entries below about earlier pins keep the line numbers of the revisions they describe.
+
+## A received byte wakes the UART's clock through an empty uart_input
+
+Status: decided (#413)
+
+The runner puts a peer's byte straight into the FIFO (`Uart::host_input`), which drops what does not
+fit. From mikroverk/esp32sim#508 on, the receive timeout that tells the firmware about a short line
+counts only while the bus ticks the UART, and the S3's, C3's, C6's and P4's buses do so only while
+`uart_busy` is set, a field private to esp32sim's crates (`pub(crate)`). Without it the timeout
+never came on those chips, and a console line or a modem's answer shorter than the driver's
+FIFO-full threshold stayed in the FIFO. So after `host_input` the runner calls
+`SocBus::uart_input(port, &[])` (`chip::uart_needs_time`), which queues nothing and sets the flag,
+and on the S3 also refreshes the tick budget. The classic bus asks every UART at each tick and needs
+no call.
+
+**Rejected:** `SocBus::uart_input` with the byte itself, because it queues a byte that finds the
+FIFO full and brings it later, where a wire loses it and raises `UART_RXFIFO_OVF_INT`. The byte
+through `BoardModel::uart_rx`, which sets the flag, because the bus then delivers it to every UART
+on the pin at its own tick, and the runner counts and warns the drops port by port before it hands a
+byte over. Asking esp32sim to make the flag public or to set it in a call of its own, because the
+empty call does all that is needed; it is an upstream ask only if `uart_input` stops taking an empty
+slice this way, which `chip::tests::a_byte_starts_the_*_uart_receive_timeout` would show. Writing
+the reset value of `UART_CONF0` (`0x1c`, 8N1), which esp32sim leaves at 0 and ESP-IDF's
+`uart_driver_install` computes the timeout from, because the register's reset is esp32sim's to model
+and the runner would have to write it again after every reset; until then the timeout of a UART
+whose driver is installed before it is configured is 30 % short.
+
 ## esp32sim is pinned past the x86-64 JIT and the block cache's victim slots
 
-Status: decided (#411)
+Status: superseded (#413)
+
+Replaced by [the pin past the UART receive timeout](#esp32sim-is-pinned-past-the-uart-receive-timeout).
+The following records the earlier pin.
 
 `runner/Cargo.toml` takes every esp32sim crate from `cbbc7a7b77b9a30ff261e078c9afec2eabfc322f`,
 the merge of mikroverk/esp32sim#503 on 2026-12-20. It brings two changes to how the host runs the
@@ -1755,7 +1808,7 @@ Status: decided (#233)
 esp32sim models ESP32-P4 rev < 3 and rev ≥ 3 as two machines, `Machine<Esp32p4<RevLt3>>` and
 `Machine<Esp32p4<RevGe3>>`, which differ in ISA, interrupt controller, memory layout and ROM; an
 image runs only on the revision it was built for. `--chip esp32p4` takes the revision from the
-images' headers, as esp32sim's command line does (`p4_rev3`, `cli/src/lib.rs:687-695`), by a rule
+images' headers, as esp32sim's command line does (`p4_rev3`, `cli/src/lib.rs:931-940`), by a rule
 of its own: before the setup `main` reads the header at the flash's bootloader address, 0x2000,
 from the last `--flash-at` file that covers it, a bootloader file of its own or an image of the
 whole flash from 0x0 (PlatformIO's `firmware.factory.bin`), and the first 24 bytes of every other

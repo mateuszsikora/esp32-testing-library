@@ -45,6 +45,8 @@ NMEA_READER = pytest.mark.app_path("../firmware/nmea_reader")
 BAUD = 9600
 # One character on the wire at BAUD, in seconds.
 CHAR_SECONDS = 10 / BAUD
+# ESP-IDF's UART_FULL_THRESH_DEFAULT: the bytes in the FIFO at which its driver takes them.
+FIFO_FULL = 120
 FIRST_LINE = "nmea_reader: UART1 RX GPIO5 TX GPIO4 9600 baud"
 FIX = b"$GPGGA,123519,4807.038,N,01131.000,E,1,08,0.9,545.4,M,46.9,M,,*47\r\n"
 # What the firmware has read when it prints the fix: it parses at the line ending's first byte.
@@ -1016,11 +1018,16 @@ def test_a_long_hold_drops_the_backlog_and_an_answer_reaches_the_guest_within_th
     stamps = [t for t, data in events for _ in data]
     # The first whole sentence on the line, which the firmware printed the fix for; the device
     # said it after the hold, as fast as the host let its thread. From the stamp of its line ending
-    # to the fix: at most the bound behind on the line, its last character, and the firmware's
-    # parsing. Without the drop it would wait behind the hold's bytes, two seconds of them.
+    # to the fix: at most the bound behind on the line, the wait in the FIFO, and the firmware's
+    # parsing. The line behind the bound has no gap, so no receive timeout ends that wait: it ends
+    # when the FIFO holds the driver's threshold. Without the drop it would wait behind the hold's
+    # bytes, two seconds of them.
     ending = b"".join(data for _, data in events).index(HEARD) + len(HEARD) - 1
     late = fix.at.ns - stamps[ending]
-    assert late < source.backlog_ns + 10 * MS, f"the fix came {late / MS} ms after its line ending"
+    fifo = FIFO_FULL * 10 * 10**9 // BAUD
+    assert late < source.backlog_ns + fifo + 10 * MS, (
+        f"the fix came {late / MS} ms after its line ending"
+    )
     # As rule 5 of the protocol paces it: no message goes on the line more than the bound after
     # its stamp.
     free = 0

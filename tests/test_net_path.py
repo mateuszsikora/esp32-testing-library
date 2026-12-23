@@ -13,6 +13,7 @@ from esp32tl.link.boardlink import Output
 from esp32tl.net import LATENCY_NS, Internet
 from esp32tl.net.ethernet import GATEWAY_MAC
 from esp32tl.net.ntp import NtpExchange
+from esp32tl.net.ppp import RESTART_NS
 from esp32tl.units import Duration, kbit_s, mbit_s, ms
 
 MS = 1_000_000
@@ -422,7 +423,7 @@ def test_a_reset_drops_what_is_on_the_path_and_keeps_the_path() -> None:
     assert net.quiet_until() is None
     # Nothing that was on its way comes back after the network starts again.
     net.start(200 * MS)
-    assert net.quiet_until() is None
+    assert net.quiet_until() == 200 * MS + RESTART_NS  # the far end's own LCP request, no more
     assert net.ntp.requests == 2
     # The path outlives the reset: what enters next takes the same 100 ms up.
     assert_path_kept(net, 300 * MS)

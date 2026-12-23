@@ -213,14 +213,14 @@ pub(crate) fn ap_leave(link: &mut esp_soc::wifi::StationLink, now_us: u64) -> bo
 }
 
 /// How esp32sim's `[ble]` lines begin when it could not start the guest's Bluetooth controller,
-/// at the pin, `cbbc7a7`: a line that begins with one of these ends a run under `--bt`
+/// at the pin, `5f5bc34`: a line that begins with one of these ends a run under `--bt`
 /// (`Guest::take_bt_line`, protocol §9). The guest's `esp_bt_controller_init` has had an error
 /// then, and goes on with no controller.
 ///
 /// The classic ESP32, the S3 and the C3, `esp-soc/src/ble/vhci.rs`: `install`'s three refusals
 /// (`:185`, `:189`, `:195`) and the errors of its three `load_bytes` (`:199-201`), the bus's
-/// `load: address {a:#010x} not mapped` (`esp32/src/bus.rs:643`, `esp32s3/src/bus.rs:720`,
-/// `esp32c3/src/bus.rs:536`) or on the classic chip's PSRAM `load: address {a:#010x}: {fault:?}`
+/// `load: address {a:#010x} not mapped` (`esp32/src/bus.rs:643`, `esp32s3/src/bus.rs:726`,
+/// `esp32c3/src/bus.rs:539`) or on the classic chip's PSRAM `load: address {a:#010x}: {fault:?}`
 /// (`esp32/src/bus.rs:638`), all of which the `Init` hook notes (`:247-250`); and the `Created`
 /// hook's `controller task creation failed: {arg:#x}` (`:260`). The C6, `esp32c6/src/ble.rs`:
 /// `install`'s two refusals (`:242`, `:244`), which the `Init` hook notes (`:458-460`), and
@@ -539,6 +539,15 @@ pub(crate) fn systimer_uptime(
 /// The route of a UART the chip does not have: no pins, no baud.
 pub(crate) fn no_uart(port: usize) -> esp_soc::uart::UartRoute {
     esp_soc::uart::UartRoute::new(port, 0, None, None)
+}
+
+/// Tells the bus that `port`'s UART needs time, after `Uart::host_input` put a byte in its FIFO:
+/// its receive timeout (`UART_RXFIFO_TOUT_INT`) counts from that byte. The S3's, C3's, C6's and
+/// P4's buses tick their UARTs, and end an idle skip at the timeout, only while `uart_busy` is
+/// set, which is esp32sim's own; its `uart_input` sets it, and with no data does nothing else to
+/// the UART.
+pub(crate) fn uart_needs_time(bus: &mut impl esp_soc::SocBus, port: usize) {
+    bus.uart_input(port, &[]);
 }
 
 /// How many of the first `len` bytes of the host's input esp32sim's USB-Serial/JTAG controller

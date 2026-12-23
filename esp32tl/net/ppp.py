@@ -19,11 +19,16 @@ PppCause = Literal[
 # The stage at which the far end refuses the negotiation (`modem.refuse_ppp`).
 PppStage = Literal["lcp", "ipcp"]
 
+# The Restart timer and Max-Configure of RFC 1661, section 4.6, at its defaults.
+RESTART_NS = 3_000_000_000
+MAX_CONFIGURE = 10
+
 DEFAULT_MRU = 1500
 MIN_MRU = 68  # our supported minimum, enough for IPv4/TCP control packets
 
 FLAG, ESCAPE = 0x7E, 0x7D
 LCP, PAP, IPCP, IPV4 = 0xC021, 0xC023, 0x8021, 0x0021
+_NAMES = {LCP: "LCP", IPCP: "IPCP"}
 CONF_REQ, CONF_ACK, CONF_NAK, CONF_REJ, TERM_REQ, TERM_ACK, CODE_REJ, PROTO_REJ = range(1, 9)
 ECHO_REQ, ECHO_REP, DISCARD = 9, 10, 11
 
@@ -52,6 +57,12 @@ class Ppp:
     did: `device terminated`, `device renegotiated LCP` or `device renegotiated IPCP`, and with
     `far end terminated` at the end of a refused IPCP.
 
+    The far end speaks second: its LCP Configure-Request goes with the answer to the device's
+    first, when the device is known to read PPP, or `RESTART_NS` after `start` when the device
+    sends none. A Configure-Request of its own that gets no answer goes again every `RESTART_NS`,
+    `MAX_CONFIGURE` times in all, from `poll`, which `quiet_until` says the time of. `now` is the
+    clock both read.
+
     With `refuse`, the far end does not complete the negotiation: `"lcp"` answers none of the
     device's LCP Configure-Requests and sends none of its own; `"ipcp"` opens LCP, sends no IPCP
     Configure-Request and answers the device's first with an LCP Terminate-Request.
@@ -70,7 +81,9 @@ class Ppp:
         opened: Callable[[], None] = lambda: None,
         ended: Callable[[PppCause], None] = lambda cause: None,
         refuse: PppStage | None = None,
+        now: Callable[[], int] = lambda: 0,
     ) -> None:
+        self._now = now
         self.refuse = refuse
         self.negotiation_failed = False
         # The identifier of the far end's Terminate-Request of a refused IPCP, once sent.
@@ -79,6 +92,8 @@ class Ppp:
         self._opened = opened
         self._ended = ended
         self._requests: dict[int, tuple[int, bytes]] = {}
+        # The Restart timer of each protocol: when it is due, and how many requests went by then.
+        self._restarts: dict[int, tuple[int, int]] = {}
         self._escaped = False
         self._discard = False
         self._send = send
@@ -100,12 +115,37 @@ class Ppp:
     # The line.
 
     def start(self) -> None:
-        """The modem said CONNECT: the far end opens LCP too."""
+        """The modem said CONNECT: the far end waits for the device's LCP Configure-Request, and
+        sends its own first if none comes in `RESTART_NS`."""
         if self.started:
             return
         self.started = True
         if self.refuse != "lcp":
-            self._request(LCP, b"")
+            self._restarts[LCP] = (self._now() + RESTART_NS, 0)
+
+    def poll(self) -> None:
+        """Send each Configure-Request whose Restart timer is due, or give it up after
+        `MAX_CONFIGURE`."""
+        now = self._now()
+        for protocol, (due, sent) in list(self._restarts.items()):
+            if due > now:
+                continue
+            name = _NAMES[protocol]
+            if protocol not in self._requests:  # what `start` left: only LCP waits to ask
+                self._log("ppp: no LCP Configure-Request from the device: the far end asks first")
+                self._request(LCP, b"")
+            elif sent < MAX_CONFIGURE:
+                self._log(f"ppp: {name} Configure-Request unanswered, sent again")
+                self._control(protocol, CONF_REQ, *self._requests[protocol])
+                self._restarts[protocol] = (now + RESTART_NS, sent + 1)
+            else:
+                # A later request of the device's starts the far end's over.
+                self._log(f"ppp: gave up: {sent} {name} Configure-Requests unanswered")
+                self._forget_request(protocol)
+
+    def quiet_until(self) -> int | None:
+        """When the next Restart timer is due."""
+        return min((due for due, _ in self._restarts.values()), default=None)
 
     def terminate(self) -> None:
         """The far end offers to end an open link: a Terminate-Request, and nothing else changes."""
@@ -191,7 +231,12 @@ class Ppp:
     def _request(self, protocol: int, options: bytes) -> None:
         ident = self._next_id()
         self._requests[protocol] = (ident, options)
+        self._restarts[protocol] = (self._now() + RESTART_NS, 1)
         self._control(protocol, CONF_REQ, ident, options)
+
+    def _forget_request(self, protocol: int) -> None:
+        self._requests.pop(protocol, None)
+        self._restarts.pop(protocol, None)
 
     @staticmethod
     def _options(data: bytes) -> list[tuple[int, bytes]]:
@@ -224,8 +269,9 @@ class Ppp:
         if code == CONF_REQ:
             if self.lcp_open:
                 self._reset_lcp("device renegotiated LCP")
-            if not self.started:
-                self.start()
+            self.started = True
+            if LCP not in self._requests:
+                self._request(LCP, b"")
             self._lcp_acked_them = False
             self.peer_mru = DEFAULT_MRU
             lengths = {1: 2, 2: 4, 5: 4, 7: 0, 8: 0}
@@ -246,6 +292,7 @@ class Ppp:
             self._lcp_acked_them = True
         elif code == CONF_ACK and self._requests.get(LCP) == (ident, data):
             self._lcp_acked_us = True
+            self._restarts.pop(LCP, None)
         elif code in (CONF_NAK, CONF_REJ) and self._requests.get(LCP, (None,))[0] == ident:
             self._lcp_acked_us = False
             self._request(LCP, b"")
@@ -290,7 +337,7 @@ class Ppp:
             if self.ipcp_open:
                 self.ipcp_open = False
                 self._ipcp_acked_us = False
-                self._requests.pop(IPCP, None)
+                self._forget_request(IPCP)
                 self._ended("device renegotiated IPCP")
             if IPCP not in self._requests:
                 self._request(IPCP, _pack([(3, ip4(self.local))]))
@@ -309,6 +356,7 @@ class Ppp:
             self._ipcp_acked_them = True
         elif code == CONF_ACK and self._requests.get(IPCP) == (ident, data):
             self._ipcp_acked_us = True
+            self._restarts.pop(IPCP, None)
         elif code in (CONF_NAK, CONF_REJ) and self._requests.get(IPCP, (None,))[0] == ident:
             self._ipcp_acked_us = False
             self._request(IPCP, _pack([(3, ip4(self.local))]))
@@ -316,7 +364,7 @@ class Ppp:
             self._control(IPCP, TERM_ACK, ident, b"")
             self.ipcp_open = False
             self._ipcp_acked_us = self._ipcp_acked_them = False
-            self._requests.pop(IPCP, None)
+            self._forget_request(IPCP)
             self._ended("device terminated")
             return
         if not self.ipcp_open and self._ipcp_acked_us and self._ipcp_acked_them:
@@ -331,6 +379,7 @@ class Ppp:
         self._lcp_acked_us = self._lcp_acked_them = False
         self._ipcp_acked_us = self._ipcp_acked_them = False
         self._requests.clear()
+        self._restarts.clear()
         self._refused_with = None
         self._ended(cause)
 

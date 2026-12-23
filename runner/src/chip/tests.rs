@@ -255,6 +255,155 @@ receive_test!(an_s3_uart_takes_a_byte_into_its_fifo, ::esp32s3::Machine);
 receive_test!(a_c3_uart_takes_a_byte_into_its_fifo, ::esp32c3::Machine);
 receive_test!(a_c6_uart_takes_a_byte_into_its_fifo, ::esp32c6::Machine);
 
+/// A byte the run loop hands a UART starts its receive timeout (`UART_RXFIFO_TOUT_INT`), which is all
+/// that tells ESP-IDF's driver about fewer bytes than its FIFO-full threshold, 120: it rises once the
+/// line has been idle for `$bits` bit times since the last byte, not at once, and not never, as it
+/// would on a bus that does not know a UART needs its time (esp32sim's `uart_busy`). `$enable` are
+/// the writes that set the baud, the threshold and the enable bit, and the bus runs as an idle core
+/// runs it, from deadline to deadline.
+macro_rules! receive_timeout_test {
+    ($name:ident, $machine:ty, $port:expr, $bits:expr, $baud:expr, $enable:expr, $receive:expr) => {
+        #[test]
+        fn $name() {
+            const TOUT: u32 = 1 << 8;
+            let mut m = <$machine as Target>::new(4 << 20);
+            for (addr, value) in $enable {
+                m.bus.write32(addr, value).unwrap();
+            }
+            let bit = |n: u64| n * <$machine as Target>::PROFILE.cpu_hz / $baud;
+            // the timeout's cycle, or the first at `until` or after without one
+            macro_rules! idle {
+                ($until:expr) => {{
+                    let until: u64 = $until;
+                    while Guest::cycles(&m) < until && m.bus.periph.uart[$port].int_raw & TOUT == 0
+                    {
+                        let left = until - Guest::cycles(&m);
+                        let step = SocBus::next_deadline(&m.bus).unwrap_or(left);
+                        // the classic bus ticks in CPU cycles, up to 6 bus cycles each
+                        Bus::tick(&mut m.bus, step.clamp(1, left.div_ceil(6).min(4096)) as u32);
+                    }
+                    Guest::cycles(&m)
+                }};
+            }
+            let receive: fn(&mut $machine, u8) = $receive;
+            for _ in 0..2 {
+                let start = Guest::cycles(&m);
+                receive(&mut m, b'a');
+                // a second byte before the timeout: the count starts again
+                let half = idle!(start + bit($bits / 2));
+                assert_eq!(
+                    m.bus.periph.uart[$port].int_raw & TOUT,
+                    0,
+                    "a timeout before the line was idle for long enough"
+                );
+                receive(&mut m, b'b');
+                let due = half + bit($bits);
+                let at = idle!(due + bit(100));
+                assert!(
+                    (due - 6..=due + bit(1)).contains(&at),
+                    "RXFIFO_TOUT at {at}, due at {due}"
+                );
+                assert_eq!(Guest::rx_pending(&m, $port), 2);
+                // the driver takes the bytes and clears the interrupt; the next line starts it again
+                for byte in *b"ab" {
+                    assert_eq!(m.bus.periph.uart[$port].read(0x0) as u8, byte);
+                }
+                m.bus.periph.uart[$port].write(0x10, TOUT); // INT_CLR
+                assert_eq!(m.bus.periph.uart[$port].int_raw & TOUT, 0);
+                idle!(Guest::cycles(&m) + bit(100));
+                assert_eq!(
+                    m.bus.periph.uart[$port].int_raw & TOUT,
+                    0,
+                    "nothing waits, so nothing times out"
+                );
+            }
+        }
+    };
+}
+// The threshold as `uart_driver_install` leaves it, 10 symbols: 13 units of 8 bit times on APB, in
+// CONF1 (0x24), whose fields all reset to 0 on this chip; CONF0 (0x20) bit 27 selects APB, whose 80 MHz
+// CLKDIV 8333 + 5/16 divides to 9600 baud.
+receive_timeout_test!(
+    a_byte_starts_the_classic_uart_receive_timeout,
+    ::esp32::Machine,
+    1,
+    104,
+    9600,
+    [
+        (0x3ff5_0014, 8333 | 5 << 20),
+        (0x3ff5_0020, 1 << 27),
+        (0x3ff5_0024, 1 << 31 | 13 << 24 | 120),
+    ],
+    |m, byte| Guest::uart_receive(m, 1, byte)
+);
+// On the others the threshold is in bit times, 10 at reset. UART1's clock is XTAL / 2, so CLKDIV
+// 2083 + 5/16 is 9600 baud; the enable bit is in CONF1 (0x24) on the S3 and the C3, and in
+// TOUT_CONF_SYNC (0x64), beside the threshold, on the C6.
+receive_timeout_test!(
+    a_byte_starts_the_s3_uart_receive_timeout,
+    ::esp32s3::Machine,
+    1,
+    10,
+    9600,
+    [
+        (0x6001_0078, 3 << 20 | 1 << 12),
+        (0x6001_0014, 2083 | 5 << 20),
+        (0x6001_0024, 1 << 23 | 120),
+    ],
+    |m, byte| {
+        // the device time the S3's bus defers, which `run_until` hands over before a slice ends
+        m.bus.flush_ticks();
+        Guest::uart_receive(m, 1, byte)
+    }
+);
+receive_timeout_test!(
+    a_byte_starts_the_c3_uart_receive_timeout,
+    ::esp32c3::Machine,
+    1,
+    10,
+    9600,
+    [
+        (0x6001_0078, 3 << 20 | 1 << 12),
+        (0x6001_0014, 2083 | 5 << 20),
+        (0x6001_0024, 1 << 21 | 120),
+    ],
+    |m, byte| Guest::uart_receive(m, 1, byte)
+);
+receive_timeout_test!(
+    a_byte_starts_the_c6_uart_receive_timeout,
+    ::esp32c6::Machine,
+    1,
+    10,
+    9600,
+    [
+        (0x6009_6010, 3 << 20 | 1 << 12),
+        (0x6000_1014, 2083 | 5 << 20),
+        (0x6000_1024, 120),
+        (0x6000_1064, 10 << 2 | 1),
+    ],
+    |m, byte| Guest::uart_receive(m, 1, byte)
+);
+// The P4's console reaches UART0 through `uart0_console_input`; its registers are the C6's. With no
+// divider written esp32sim takes 115200 baud.
+receive_timeout_test!(
+    a_console_byte_starts_the_p4_uart_receive_timeout,
+    esp32p4::P4<::esp32p4::RevLt3>,
+    0,
+    10,
+    115_200,
+    [(0x500c_a024, 120), (0x500c_a064, 10 << 2 | 1)],
+    |m, byte| Guest::uart0_console_input(m, &[byte])
+);
+receive_timeout_test!(
+    a_byte_starts_the_p4_uart_receive_timeout,
+    esp32p4::P4<::esp32p4::RevLt3>,
+    0,
+    10,
+    115_200,
+    [(0x500c_a024, 120), (0x500c_a064, 10 << 2 | 1)],
+    |m, byte| Guest::uart_receive(m, 0, byte)
+);
+
 /// TIMG0's LACT on the classic chip's bus (`DR_REG_TIMERGROUP0_BASE`).
 const TIMG0: u32 = 0x3ff5_f000;
 

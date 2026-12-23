@@ -374,7 +374,7 @@ either runner.
   (one pair each: 0.0236, 0.0236, 0.0308 and 0.0360 s per emulated second).
 - **`wifi` gains too.** The Wi-Fi MAC keeps the 512-cycle chunk only while it is clocked, and the
   station's modem sleep gates its clock between beacons. A build that printed each write to DPORT
-  `WIFI_CLK_EN` (`esp32/src/periph.rs:1143-1146`) saw 5 762 writes in the `wifi` run's 60 s, 2 298
+  `WIFI_CLK_EN` (`esp32/src/periph.rs:1145-1148`) saw 5 762 writes in the `wifi` run's 60 s, 2 298
   of them leaving the clock off.
 - **With `bt` the slices bound the gain.** The peer's 100 µs `latency` makes 10 000 slices per
   emulated second, against 1 000 without it. The same `bt` run with a `latency` of 1 ms

@@ -125,7 +125,7 @@ pub(crate) mod rtc {
     };
     /// WDTCONFIG0: the RTC watchdog, enabled with bit 31, and WDT_PAUSE_IN_SLP, bit 7, which
     /// holds it in deep sleep (ESP-IDF v5.5.5 `rtc_cntl_reg.h:1694`; esp32sim's `ClassicRtc::tick`,
-    /// `esp32/src/periph.rs:771-775`, from mikroverk/esp32sim#491 on). ESP-IDF's `wdt_hal_init`
+    /// `esp32/src/periph.rs:772-776`, from mikroverk/esp32sim#491 on). ESP-IDF's `wdt_hal_init`
     /// sets it.
     pub const WDTCONFIG0: u32 = 0x8c;
     pub const WDT_EN: u32 = 1 << 31;
@@ -248,9 +248,10 @@ impl Guest for esp32::Machine {
     }
     fn uart_receive(&mut self, port: usize, byte: u8) {
         // the shared `Uart` that `ClassicUart` wraps, which drops what does not fit and raises
-        // RXFIFO_OVF (`esp-periph/src/uart.rs:57-65`), and queues nothing; `ClassicUart::host_input`
+        // RXFIFO_OVF (`esp-periph/src/uart.rs:110-120`), and queues nothing; `ClassicUart::host_input`
         // would queue it and release it at the baud rate, and count it as an autobaud edge
-        // (`esp32/src/periph.rs:634-639`)
+        // (`esp32/src/periph.rs:634-639`). The receive timeout counts from here with nothing more
+        // to do: the classic bus asks every UART at each tick whether it needs time
         self.bus.periph.uart[port].0.host_input(&[byte]);
         self.bus.irq_dirty = true;
     }
