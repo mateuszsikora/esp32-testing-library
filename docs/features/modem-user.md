@@ -267,14 +267,15 @@ and shown by `firmware/modem_recovery` on that pin:
 - `+++` with no answer in command mode is survivable: after a 5 s timeout `esp_modem` writes `\n` and
   `AT`, which also clears PPP bytes left in the command line. The parser needed no change for it.
 - `esp_modem` looks for the modem's answers within each read, and a read holds what came before the
-  line went quiet ([when the driver takes the bytes](runner-user.md#when-the-firmware-reads-the-bytes)), so a whole `NO
-  CARRIER`. As measured with `modem_recovery` leaving data mode with the call up: the network
-  acknowledges lwIP's Terminate-Request at once, `exit_data` listens 2 s for `NO CARRIER`, `+++`
-  goes out at 3 s and gets its `OK` a second later. A call dropped in the first 2 s ends the wait: no
-  `+++` goes out, and `AT` follows 1 ms after `NO CARRIER`. One dropped in the third second has `NO
-  CARRIER` waiting in the driver, which answers `+++` within 0.1 s, `esp_modem`'s polling of it; one
-  dropped after `+++` has `NO CARRIER` answer it as it comes. Each time every command is answered and
-  nothing restarts the modem.
+  line went quiet for 1 character, or 64 bytes, the values `esp_modem` sets ([when the driver takes
+  the bytes](runner-user.md#when-the-firmware-reads-the-bytes)), so a whole `NO CARRIER`. As
+  measured with `modem_recovery` leaving data mode with the call up: the network acknowledges lwIP's
+  Terminate-Request at once, `exit_data` listens 2 s for `NO CARRIER`, `+++` goes out at 3 s and
+  gets its `OK` a second later. A call dropped in the first 2 s ends the wait: no `+++` goes out,
+  and `AT` follows 1 ms after `NO CARRIER`. One dropped in the third second has `NO CARRIER` waiting
+  in the driver, which answers `+++` within 0.1 s, `esp_modem`'s polling of it; one dropped after
+  `+++` has `NO CARRIER` answer it as it comes. Each time every command is answered and nothing
+  restarts the modem.
 - With `CONNECT` the opposite holds: what comes in the same read as `CONNECT` is lost, since the read
   belongs to the dial command. The network sends nothing there
   ([PPP's first request](network-user.md#ppps-first-request)).

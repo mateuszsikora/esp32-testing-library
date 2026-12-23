@@ -916,20 +916,20 @@ Times on the socket are nanoseconds, from `protocol::ns` (cycles to ns, rounded 
 With `--wifi`, the chip's station joins esp32sim's `VirtualAp`, and the network behind it is the
 peer's ([protocol, 5.15 and 5.16](../protocol.md#515-eth_tx-and-eth_rx-ext-m7)). esp32sim's
 `StationLink` (`esp-soc/src/wifi.rs:597-651`) holds the access points, up to eight, of which the
-runner attaches one, the network behind them and the relay mode. It can also hold a virtual
-station for a guest SoftAP, which the runner attaches instead of the access point under
-`--wifi-sta` ([below](#virtual-station-relay)); what follows is the access point's path.
-`setup` attaches a fresh access point through `Guest::wifi_access_point`, which calls
-`StationLink::attach_new(cfg, None, debug)` (`:695-701`: the access point, and esp32sim's
-`VirtualNet` behind it without NAT) and then sets the networks around with `set_beacons`
-(`:855-866`), and turns the relay on (`SocBus::set_ethernet_relay(true)`,
-`esp32/src/soc.rs:115-118`). In relay mode `StationLink::net_step` does nothing (`:1028-1030`), so
-esp32sim's own network, with its DHCP server, DNS, NTP and NAT, never answers; the frames the
-access point passes on as data stay in the relay's queue, at most 64 of at most 1518 bytes
-(`RELAY_QUEUE`, `RELAY_FRAME_MAX`, `:653-654`; `station_tx`, `:865-889`, counts the rest in
-`tx_dropped`). `SocBus::attach_wifi` (`esp32/src/soc.rs:109-112`) does the same `attach_new` on the
-classic chip; the runner calls `attach_new` on the link directly. `Wifi::access_point` refuses no
-spec at run time: `cli::parse` has checked it, and an unparsable one is a panic.
+runner attaches one, the network behind them and the relay mode. It can also hold a virtual station
+for a guest SoftAP, which the runner attaches instead of the access point under `--wifi-sta`
+([below](#virtual-station-relay)); what follows is the access point's path. `setup` attaches a fresh
+access point through `Guest::wifi_access_point`, which calls `StationLink::attach_new(cfg, None,
+debug)` (`:695-701`: the access point, and esp32sim's `VirtualNet` behind it without NAT) and then
+sets the networks around with `set_beacons` (`:855-866`), and turns the relay on
+(`SocBus::set_ethernet_relay(true)`, `esp32/src/soc.rs:115-118`). In relay mode
+`StationLink::net_step` does nothing (`esp-soc/src/wifi.rs:1033-1035`), so esp32sim's own network,
+with its DHCP server, DNS, NTP and NAT, never answers; the frames the access point passes on as data
+stay in the relay's queue, at most 64 of at most 1518 bytes (`RELAY_QUEUE`, `RELAY_FRAME_MAX`,
+`:657-658`; `station_tx`, `:870-895`, counts the rest in `tx_dropped`). `SocBus::attach_wifi`
+(`esp32/src/soc.rs:109-112`) does the same `attach_new` on the classic chip; the runner calls
+`attach_new` on the link directly. `Wifi::access_point` refuses no spec at run time: `cli::parse`
+has checked it, and an unparsable one is a panic.
 
 **Frames from the station.** `collect`, at every slice boundary, right before a chip reset and in
 `finish`, calls `Guest::take_eth_frames` (`SocBus::take_ethernet_frames`, `esp32/src/soc.rs:119`,
@@ -976,20 +976,19 @@ just before. On the machine, `wifi_leave`:
   the access point (`StationLink::attach(None, None)`, `esp-soc/src/wifi.rs:678-680`, which also
   empties the link's queues and starts its counts again), and returns `true`.
 
-While `leaving`, `boundary` calls `leave` at every slice boundary, before `apply_inputs`; on
-`true` it adds the drop counts it read to `stats.wifi` and clears `leaving`. The access point
-thus leaves at the first boundary after esp32sim has put the deauthentication on the air.
-Switching on sets `ap_on` true and, unless the old access point is still `leaving`, calls
-`Guest::wifi_access_point`, which attaches a fresh `VirtualAp` from the same spec with
-`attach_new`, so the station must scan, authenticate, associate and run the WPA2 handshake again;
-the relay mode stays (`attach`, `:602-604`). While the old one is leaving, `leave` does that
-once `wifi_leave` returns `true`: attaching at once would replace the queue that holds the
-deauthentication, and the station, never told, would keep sending to an access point that has
-forgotten it (an `off` and an `on` at one instant did exactly that, and the station's TCP
-connects failed with errno 113 for a minute). `deliver_eth` drops frames while `leaving` as well
-as while off. No drop counts are read on the way on: the old access point's were added as it
-left, and a fresh one starts from none. After the switch `deliver_eth` runs again: going off,
-it drops the frames the link did not take.
+While `leaving`, `boundary` calls `leave` at every slice boundary, before `apply_inputs`; on `true`
+it adds the drop counts it read to `stats.wifi` and clears `leaving`. The access point thus leaves
+at the first boundary after esp32sim has put the deauthentication on the air. Switching on sets
+`ap_on` true and, unless the old access point is still `leaving`, calls `Guest::wifi_access_point`,
+which attaches a fresh `VirtualAp` from the same spec with `attach_new`, so the station must scan,
+authenticate, associate and run the WPA2 handshake again; the relay mode stays (`attach`,
+`esp-soc/src/wifi.rs:678-680`). While the old one is leaving, `leave` does that once `wifi_leave`
+returns `true`: attaching at once would replace the queue that holds the deauthentication, and the
+station, never told, would keep sending to an access point that has forgotten it (an `off` and an
+`on` at one instant did exactly that, and the station's TCP connects failed with errno 113 for a
+minute). `deliver_eth` drops frames while `leaving` as well as while off. No drop counts are read on
+the way on: the old access point's were added as it left, and a fresh one starts from none. After
+the switch `deliver_eth` runs again: going off, it drops the frames the link did not take.
 
 Why the deauthentication: at the pin esp32sim's station does not notice beacons that stop coming.
 Measured with ESP-IDF's `http_request` example: with the access point merely detached, the
@@ -1057,18 +1056,18 @@ controller init crosses a noncontiguous flash mapping` and `BLE cannot read tram
 (`:199-201`), `load: address {a:#010x} not mapped` (`esp32/src/bus.rs:643`,
 `esp32s3/src/bus.rs:726`, `esp32c3/src/bus.rs:539`) or, into the classic chip's PSRAM, `load:
 address {a:#010x}: {fault:?}` (`esp32/src/bus.rs:638`), which no other `[ble]` line begins as,
-`controller task creation failed: {arg:#x}` (the `Created` hook, `:259`, `arg` the result of
-`xTaskCreatePinnedToCore`, which an app running with the hooks of another build's ELF can get), and
-on the C6 `BLE init is not mapped to flash`, `BLE init crosses a noncontiguous flash mapping`
-(`esp32c6/src/ble.rs:242`, `:244`), `native initialization step {step} failed: {result:#x}` and
-`native initialization step {step} returned invalid result {result:#x}` (`:262`, `:297`), and for
-a Bluedroid host through VHCI (mikroverk/esp32sim#492) `VHCI initialization reached step {step},
-which it does not run` and `VHCI initialization step {step} returned invalid result {result:#x}`
-(`:257`, `:297`). They are
-known by their text: esp32sim leaves no other sign the run loop can read (`Ble::status` stays 0
-after a failed init, as before any init). A pin bump checks them again. Other lines end nothing: the
-LE-only note of a mode-2 enable, the `Send` and `Poll` hooks' refusals (protocol 5.22), the C6's
-packet and allocation notes, and the session's own `t=…s` lines.
+`controller task creation failed: {arg:#x}` (the `Created` hook, `esp-soc/src/ble/vhci.rs:260`,
+`arg` the result of `xTaskCreatePinnedToCore`, which an app running with the hooks of another
+build's ELF can get), and on the C6 `BLE init is not mapped to flash`, `BLE init crosses a
+noncontiguous flash mapping` (`esp32c6/src/ble.rs:242`, `:244`), `native initialization step {step}
+failed: {result:#x}` and `native initialization step {step} returned invalid result {result:#x}`
+(`:262`, `:297`), and for a Bluedroid host through VHCI (mikroverk/esp32sim#492) `VHCI
+initialization reached step {step}, which it does not run` and `VHCI initialization step {step}
+returned invalid result {result:#x}` (`:257`, `:297`). They are known by their text: esp32sim leaves
+no other sign the run loop can read (`Ble::status` stays 0 after a failed init, as before any init).
+A pin bump checks them again. Other lines end nothing: the LE-only note of a mode-2 enable, the
+`Send` and `Poll` hooks' refusals (protocol 5.22), the C6's packet and allocation notes, and the
+session's own `t=…s` lines.
 
 The run loop takes the lines right after `run_until`, before the `--no-bt` check and before it
 looks at the `Stop`: a failure in a slice that also reset the chip ends the run without the

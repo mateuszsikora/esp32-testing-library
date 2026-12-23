@@ -275,20 +275,31 @@ def test_a_lost_configure_request_goes_again_until_the_device_answers(lost: str)
     assert far.ppp.ipcp_open
 
 
-def test_the_far_end_gives_up_after_max_configure_and_starts_over_at_the_devices_next() -> None:
+@pytest.mark.parametrize("lost", ["lcp", "ipcp"])
+def test_the_far_end_gives_up_after_max_configure_and_starts_over_at_the_devices_next(
+    lost: str,
+) -> None:
     far = FarEnd()
     far.ppp.start()
     far.ppp.receive(control(0xC021, 1, 7))
+    if lost == "ipcp":
+        far.ppp.receive(control(0xC021, 2, 1))
+    request = unframe(far.sent[0 if lost == "lcp" else -1])
     for _ in range(MAX_CONFIGURE - 1):
-        assert far.turn() == [b"\x01\x01\x00\x04"]
+        assert far.turn() == [request]
     assert far.turn() == [] and far.ppp.quiet_until() is None
     assert far.now == MAX_CONFIGURE * RESTART_NS
-    assert far.logged[-1] == "ppp: gave up: 10 LCP Configure-Requests unanswered"
+    assert far.logged[-1] == f"ppp: gave up: 10 {lost.upper()} Configure-Requests unanswered"
+    # The device's next Configure-Request gets its answer behind a new request of the far end's.
     far.sent.clear()
-    far.ppp.receive(control(0xC021, 1, 8))
-    assert [unframe(data) for data in far.sent] == [b"\x01\x02\x00\x04", b"\x02\x08\x00\x04"]
-    far.ppp.receive(control(0xC021, 2, 2))
-    assert far.ppp.lcp_open
+    protocol = 0xC021 if lost == "lcp" else 0x8021
+    options = b"" if lost == "lcp" else b"\x03\x06\x0a\x40\0\x02"
+    far.ppp.receive(control(protocol, 1, 8, options))
+    again, ack = [unframe(data) for data in far.sent]
+    assert again == bytes([1, request[1] + 1]) + request[2:]
+    assert ack == struct.pack(">BBH", 2, 8, 4 + len(options)) + options
+    far.ppp.receive(control(protocol, 2, again[1], again[4:]))
+    assert far.ppp.lcp_open and far.ppp.ipcp_open is (lost == "ipcp")
 
 
 def test_the_end_of_the_link_stops_the_restart_timers() -> None:

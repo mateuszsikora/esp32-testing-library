@@ -60,11 +60,13 @@ def test_reads_the_receiver(board):
 
 A byte reaches the firmware's UART within about a millisecond of the emulated time at which it
 reached the host, and the firmware's driver takes it from there as it would on a board
-([when](runner-user.md#when-the-firmware-reads-the-bytes)): after a pause on the line, or once its FIFO holds 120 bytes.
-A device that sends without a pause as long as the driver's receive timeout is read 120 bytes at a
-time, up to 125 ms late at 9600 baud. That holds while the guest keeps up with wall time. What the USB adapter holds before that is not
+([when](runner-user.md#when-the-firmware-reads-the-bytes)): after a pause on the line, or once its
+FIFO holds a threshold, 120 bytes by ESP-IDF's default. With it, a device that sends without a pause
+as long as the driver's receive timeout is read 120 bytes at a time, up to 125 ms late at 9600 baud.
+That holds while the guest keeps up with wall time. What the USB adapter holds before that is not
 removed: an FTDI adapter holds received bytes for up to its latency timer, 16 ms by default, and a
-CH9102 at 9600 baud, the adapter on a T-A7670G, until it has a 64-byte USB packet, 67 ms of that line.
+CH9102 at 9600 baud, the adapter on a T-A7670G, until it has a 64-byte USB packet, 67 ms of that
+line.
 
 The route never falls further behind than a bound: 50 ms, or as long as the line takes to carry 128
 bytes if that is longer, 133 ms at 9600 baud and 50 ms from about 25600 baud up. What the device sends

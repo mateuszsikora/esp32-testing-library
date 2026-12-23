@@ -25,6 +25,7 @@ the merge of mikroverk/esp32sim#509 on 2026-12-22, upstream's newest merge when 
   relays Ethernet frames to the harness and runs neither.
 
 Every esp32sim line the current documentation cites was checked at `5f5bc34` and moved where it had.
+The entries below about earlier pins keep the line numbers of the revisions they describe.
 
 ## A received byte wakes the UART's clock through an empty uart_input
 
@@ -33,11 +34,12 @@ Status: decided (#413)
 The runner puts a peer's byte straight into the FIFO (`Uart::host_input`), which drops what does not
 fit. From mikroverk/esp32sim#508 on, the receive timeout that tells the firmware about a short line
 counts only while the bus ticks the UART, and the S3's, C3's, C6's and P4's buses do so only while
-`uart_busy` is set, a field private to esp32sim's crates (`pub(crate)`). Without it the timeout never
-came on those chips, and a console line or a modem's answer below 120 bytes stayed in the FIFO. So
-after `host_input` the runner calls `SocBus::uart_input(port, &[])` (`chip::uart_needs_time`), which
-queues nothing and sets the flag, and on the S3 also refreshes the tick budget. The classic bus asks
-every UART at each tick and needs no call.
+`uart_busy` is set, a field private to esp32sim's crates (`pub(crate)`). Without it the timeout
+never came on those chips, and a console line or a modem's answer shorter than the driver's
+FIFO-full threshold stayed in the FIFO. So after `host_input` the runner calls
+`SocBus::uart_input(port, &[])` (`chip::uart_needs_time`), which queues nothing and sets the flag,
+and on the S3 also refreshes the tick budget. The classic bus asks every UART at each tick and needs
+no call.
 
 **Rejected:** `SocBus::uart_input` with the byte itself, because it queues a byte that finds the
 FIFO full and brings it later, where a wire loses it and raises `UART_RXFIFO_OVF_INT`. The byte
@@ -169,7 +171,7 @@ deep sleep does what two ESP32-D0WDQ6 v1.0 boards with ESP-IDF v5.5.5 do. A RESE
 RESET_SYSTEM stage there resets nothing and the next stage starts counting, so the timer wakes the
 chip with cause 5 (`esp-periph/src/rtc_cntl.rs:54-58`); a RESET_RTC stage ends the sleep with cause
 16; `WDT_PAUSE_IN_SLP`, which ESP-IDF's `wdt_hal_init` sets, holds the watchdog through the sleep
-(`esp32/src/periph.rs:772-776`); and cause 16 returns RTC_CNTL, its STORE registers and the RTC
+(`esp32/src/periph.rs:771-775`); and cause 16 returns RTC_CNTL, its STORE registers and the RTC
 slow-clock counter to their power-on values and keeps RTC memory (`esp32/src/soc.rs:202-212`), so
 `SLEEP_EN` and `DG_WRAP_PD_EN` read 0 after it. This is #229's G8, which #317 measured on a LOLIN32
 ([classic RTC watchdog probe](#the-classic-rtc-watchdog-probe-leaves-reset-modelling-to-esp32sim)).
@@ -400,7 +402,7 @@ every trait it changed (`SocBus`) gained methods with defaults; `BoardModel`, `S
   take one byte at a time through the unqueued `Uart::host_input` and are not affected.
 - **The other bounds of #417:** esp32sim's console drops its older half past 16 MiB
   (`CONSOLE_ALL_MAX`, `esp-soc/src/machine.rs:41-42`), in a copy the runner does not read; the Wi-Fi air queues
-  (`esp-soc/src/wifi.rs:667-673`) bound only esp32sim's own network's polling and what the relay
+  (`esp-soc/src/wifi.rs:663-669`) bound only esp32sim's own network's polling and what the relay
   never fills, one frame at a time, behind the relay's queue of 64 the runner already waits for.
 - **Classic GPIO release, mikroverk/esp32sim#418:** `ClassicGpio::release_input` takes a released
   pad straight to its IO_MUX pull, or high without one (`esp32/src/periph.rs:405-410`), where it
@@ -412,7 +414,7 @@ every trait it changed (`SocBus`) gained methods with defaults; `BoardModel`, `S
   (`esp32/src/bus.rs:75-93`). Upstream's classic goldens, instruction counts included, did not move.
 - **The access point's WPA2, mikroverk/esp32sim#450:** message 2 with a wrong MIC is dropped,
   message 1 resent each second up to four times, then a deauthentication with reason 15
-  (`esp-soc/src/wifi.rs:148-179,508-521`), where message 3 used to go out under the wrong key. A
+  (`esp-soc/src/wifi.rs:144-175,504-517`), where message 3 used to go out under the wrong key. A
   station with a wrong password still takes no lease.
 - **Bluetooth, mikroverk/esp32sim#455:** `Ble::reset` drains the session's log
   (`esp-soc/src/ble/vhci.rs:147-156`); the runner's controller never connects esp32sim's peer, so
@@ -465,10 +467,10 @@ builds it.
   with the relay on too: an idle station is no longer disassociated as inactive. Its lease renewal
   runs only while it is the host, which the runner's relay never lets it be
   (`VirtualSta::set_host`, `:182-189`). `StationLink::set_relay` now calls `set_host`
-  (`esp-soc/src/wifi.rs:985-989`); the runner's `clear_station_relay`, relay off then on, resets
+  (`esp-soc/src/wifi.rs:980-984`); the runner's `clear_station_relay`, relay off then on, resets
   an exchange that is idle under the relay.
 - **Receive address-match bits, mikroverk/esp32sim#379 and #389:** `StationLink::rx_match`
-  (`esp-soc/src/wifi.rs:738-741`) gives a frame from the virtual station to the guest's access
+  (`esp-soc/src/wifi.rs:733-736`) gives a frame from the virtual station to the guest's access
   point bit 29, and every other frame bit 28 alone, on the S3, C3, C6 and S31; the classic chip's
   own does the same (`esp32/src/wifi.rs:244`). Unicast to the guest's station carried bits 28 and
   29 before, so the previous decision's "bits 28 and 29 remain" no longer holds: libpp now counts
@@ -532,7 +534,7 @@ Status: superseded (#374)
 `357b0e542dfe97d4c62ec4a15c01c4969164448c`, the merge of mikroverk/esp32sim#362 on
 2026-11-15. `v0.4.0` now exists: its annotated tag resolves to this same commit, not a later one.
 The pin remains the merge SHA. It brings `VirtualSta`, `StationLink::attach_station`
-(`esp-soc/src/wifi.rs:653-658`) and `SocBus::attach_wifi_station`
+(`esp-soc/src/wifi.rs:649-654`) and `SocBus::attach_wifi_station`
 (`esp32/src/soc.rs:103-106`), for a virtual station joining the guest's own access point. Exposing
 runner `--wifi-sta` and harness `wifi.station(...)` belongs to the next change.
 
@@ -548,16 +550,16 @@ only join these branches):
 - **Nearby networks, mikroverk/esp32sim#352:** `917769d` exposes the page's nearby networks through
   `SocBus::wifi_nearby`; `b3593ff`, `0471468` and `4a4ed14` rerun/update its evidence.
   The classic wrapper calls `StationLink::set_beacons`, which the runner calls directly.
-  Its filtering, replacement and return values are unchanged (`esp-soc/src/wifi.rs:695-706`).
+  Its filtering, replacement and return values are unchanged (`esp-soc/src/wifi.rs:691-701`).
 - **Virtual station, mikroverk/esp32sim#362:** `2242462` adds the station, classic MAC receive
   flags, CLI option, tests and silicon receipt; `959eb93` counts relay frames lost after the
   station leaves and rejects multiple stations and `--net` with `--wifi-sta` in the upstream CLI.
   At this revision `StationLink::station_tx`, `next_rx`, `nothing_due` and `rx_meta` branch on
   the optional station and use their previous access-point paths when none is attached
-  (`esp-soc/src/wifi.rs:710-729`, `esp-soc/src/wifi.rs:788-833`,
-  `esp-soc/src/wifi.rs:772-775`, `esp-soc/src/wifi.rs:671-677`). The runner attaches none.
+  (`esp-soc/src/wifi.rs:705-724`, `esp-soc/src/wifi.rs:783-828`,
+  `esp-soc/src/wifi.rs:767-770`, `esp-soc/src/wifi.rs:667-673`). The runner attaches none.
   `receive_relay_frame` also accepts a joined virtual station now; the existing AP path keeps
-  its size and queue checks (`esp-soc/src/wifi.rs:871-878`). Its no-link error now says
+  its size and queue checks (`esp-soc/src/wifi.rs:866-873`). Its no-link error now says
   `Ethernet relay requires relay mode and a virtual AP or station`; the runner's configured AP
   does not take that error path. Capture was split into two helpers, preserving the old AP FCS
   removal; the runner attaches no capture tap. Reboot restarts an optional station and otherwise
@@ -647,7 +649,7 @@ a part of esp32tl, goes through:
   `[ble] rejected invalid VHCI packet pointer, length or controller state` among them, are the
   same.
 - mikroverk/esp32sim#355: `StationLink` holds up to eight access points and a capture tap
-  (`esp-soc/src/wifi.rs:534-563`). The runner attaches one and no tap; with one access point
+  (`esp-soc/src/wifi.rs:530-559`). The runner attaches one and no tap; with one access point
   `station_tx`, `next_rx`, `set_beacons`, `attach` and `surviving_reboot` do what they did, and
   the relay is the same.
 
@@ -692,18 +694,18 @@ Between `afcfba6` and `c99fb28` come 14 commits, which bring three changes besid
   host side behind a transport trait (`esp-soc/src/nat.rs`, `nat/transport.rs`,
   `nat/std_transport.rs`), DNS answered by a transport that resolves names itself and SNTP answered
   locally on request (`esp-soc/src/net.rs`), and a chip reset that aborts the NAT's flows
-  (`StationLink::surviving_reboot`, `esp-soc/src/wifi.rs:553-557`). The runner builds against it
+  (`StationLink::surviving_reboot`, `esp-soc/src/wifi.rs:549-553`). The runner builds against it
   unchanged: `StationLink::attach_new(cfg, None, debug)` has the same signature, and the runner
   gives it no NAT, so `abort_all` has nothing to abort. All of it is `VirtualNet`'s, the network
   esp32sim answers for itself, which the runner never feeds: in relay mode `net_step` returns at
-  once (`:645-646`) and the station's frames go to the peer.
+  once (`:641-642`) and the station's frames go to the peer.
   `tests/test_wifi.py`, `tests/test_http_request.py` and `test_wifi_http` of the determinism job
   pass.
 - mikroverk/esp32sim#344 (`0437f14`): the classic ROM's UART download mode, for esptool. Its SLC
   (`ClassicSlc`) serves the ROM's download boot alone, which a run that boots from flash never
   enters. Its autobaud counters count the bytes `ClassicUart::host_input` takes while
   `UART_AUTOBAUD_EN` is set, and stand in for `RXD_CNT`, `LOWPULSE` and `HIGHPULSE` then
-  (`esp32/src/periph.rs:595-601`, `:649-650`); ESP-IDF's application driver does not set it, and
+  (`esp32/src/periph.rs:595-601`, `:648-649`); ESP-IDF's application driver does not set it, and
   the bytes from the peer do not go through that method (below). Three changes are on every firmware's UART path: `RXFIFO_FULL`
   falls when a read leaves the FIFO below its threshold (`Uart::lower_rx_full_when_drained`,
   `esp-periph/src/uart.rs:55-61`, with `irq_dirty` from the bus's FIFO read,
@@ -712,7 +714,7 @@ Between `afcfba6` and `c99fb28` come 14 commits, which bring three changes besid
   `uart_wait_tx_done` clears `TX_DONE` and then returns at once, since the transmitter reads as idle
   (`components/esp_driver_uart/src/uart.c:1464-1477` in v5.3.6); the GNSS, modem and PPP tests
   over UART1 pass. The fourth change is the one the previous pin's decision rejected `0437f14`
-  for: `uart_pin_input` hands a byte to `ClassicUart::host_input` (`esp32/src/periph.rs:968-978`),
+  for: `uart_pin_input` hands a byte to `ClassicUart::host_input` (`esp32/src/periph.rs:966-976`),
   which queues what does not fit the 128-byte FIFO and releases it at the baud rate. The runner now
   delivers each byte to each port itself, through the shared `Uart` that `ClassicUart` wraps, its
   public field `.0`: `Uart::host_input` (`esp-periph/src/uart.rs:43-50`), which the previous pin's
@@ -1806,7 +1808,7 @@ Status: decided (#233)
 esp32sim models ESP32-P4 rev < 3 and rev ≥ 3 as two machines, `Machine<Esp32p4<RevLt3>>` and
 `Machine<Esp32p4<RevGe3>>`, which differ in ISA, interrupt controller, memory layout and ROM; an
 image runs only on the revision it was built for. `--chip esp32p4` takes the revision from the
-images' headers, as esp32sim's command line does (`p4_rev3`, `cli/src/lib.rs:690-698`), by a rule
+images' headers, as esp32sim's command line does (`p4_rev3`, `cli/src/lib.rs:931-940`), by a rule
 of its own: before the setup `main` reads the header at the flash's bootloader address, 0x2000,
 from the last `--flash-at` file that covers it, a bootloader file of its own or an image of the
 whole flash from 0x0 (PlatformIO's `firmware.factory.bin`), and the first 24 bytes of every other

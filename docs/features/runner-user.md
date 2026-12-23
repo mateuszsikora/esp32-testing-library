@@ -185,17 +185,18 @@ UART's (`frm_err`).
 
 ### When the firmware reads the bytes
 
-A firmware's driver takes the bytes from the FIFO when the chip's would. ESP-IDF's does so when 120
-of them are there, or once the line has been idle for its receive timeout, 10 characters unless the
-firmware calls `uart_set_rx_timeout` (Arduino-ESP32's `Serial` asks for one): a short line reaches
-`uart_read_bytes` about 10 characters after its last byte, 10.4 ms at 9600 baud and 0.9 ms at
-115200, as on a board. While bytes keep coming with no such pause between them, it reads them 120 at
-a time. Two exceptions. A firmware that calls `uart_driver_install` before
-`uart_param_config` gets about 7 characters instead, since esp32sim's UART does not reset to 8N1 as
-the chip's does ([why](runner-technical.md#the-receive-timeout)). And ESP-IDF's console on the
-classic ESP32 gets a line within 0.03 ms, there as ESP-IDF sets the timeout for a UART on REF_TICK.
-On the ESP32-S31 esp32sim does not model the timeout, and the driver takes bytes as soon as they are
-in the FIFO.
+A firmware's driver takes the bytes from the FIFO when the chip's would. ESP-IDF's does so when a
+threshold of them are there, 120 by default, or once the line has been idle for its receive timeout,
+10 characters by default: a short line reaches `uart_read_bytes` about 10 characters after its last
+byte, 10.4 ms at 9600 baud and 0.9 ms at 115200, as on a board. While bytes keep coming with no such
+pause between them, it reads them 120 at a time. A firmware or a library changes them with
+`uart_set_rx_full_threshold` and `uart_set_rx_timeout`: `esp_modem` sets 64 bytes and 1 character,
+and Arduino-ESP32's `Serial` asks for a timeout of its own. Two exceptions. A firmware that calls
+`uart_driver_install` before `uart_param_config` gets about 7 characters instead, since esp32sim's
+UART does not reset to 8N1 as the chip's does ([why](runner-technical.md#the-receive-timeout)). And
+ESP-IDF's console on the classic ESP32 gets a line within 0.03 ms, there as ESP-IDF sets the timeout
+for a UART on REF_TICK. On the ESP32-S31 esp32sim does not model the timeout, and the driver takes
+bytes as soon as they are in the FIFO.
 
 With `--console socket` the guest's console, UART0 unless `--console-port usb`, goes to the peer
 as `console` messages and not to stdout; with `--console both` it goes to both. On the ESP32-P4
