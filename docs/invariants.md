@@ -495,6 +495,17 @@ that references to its number keep their meaning.
     `runner/src/session/tests.rs::on_the_emulator_a_byte_into_a_full_rx_fifo_is_lost_and_raises_the_overflow_interrupt`,
     `runner/src/session/tests.rs::a_full_rx_fifo_drops_bytes_and_a_warning_is_cut_by_other_messages`,
     `runner/src/session/tests.rs::a_baud_mismatch_is_one_merged_frm_err_warning`
+- **342.** A byte the runner puts in a UART's RX FIFO starts its receive timeout on the classic
+    ESP32, the S3, the C3, the C6 and the P4: `UART_RXFIFO_TOUT_INT_RAW` rises once the line has been
+    idle for the threshold the firmware set since the last byte, not at the byte and not never, also
+    on a bus an idle core runs from deadline to deadline; each byte starts the count again, and an
+    empty FIFO never times out.
+    `runner/src/chip/tests.rs::a_byte_starts_the_classic_uart_receive_timeout`,
+    `runner/src/chip/tests.rs::a_byte_starts_the_s3_uart_receive_timeout`,
+    `runner/src/chip/tests.rs::a_byte_starts_the_c3_uart_receive_timeout`,
+    `runner/src/chip/tests.rs::a_byte_starts_the_c6_uart_receive_timeout`,
+    `runner/src/chip/tests.rs::a_byte_starts_the_p4_uart_receive_timeout`,
+    `runner/src/chip/tests.rs::a_console_byte_starts_the_p4_uart_receive_timeout`
 
 ## Recordings and replay
 
@@ -1184,9 +1195,9 @@ that references to its number keep their meaning.
 - **179.** At the pin, firmware on `esp_modem` learns of a call dropped with a Terminate-Request from
     `IP_EVENT_PPP_LOST_IP` 6 s later, and of one without it from its own timeout, and redials on
     both, with the modem registered and not restarted. A call dropped while it is leaving data mode
-    restarts nothing either, and every command is answered: until `exit_data` stops listening, 14 s
-    into leaving, `+++` gets no answer and `esp_modem` writes `\n` before its `AT`; later, `+++` takes
-    `NO CARRIER` as its answer and `AT` goes out alone.
+    restarts nothing either, and every command is answered: for the 2 s `exit_data` listens, it takes
+    `NO CARRIER` and sends no `+++`; later, `+++` takes `NO CARRIER` as its answer. `AT` goes out alone
+    each time.
     `tests/test_modem_recovery.py::test_redials_after_a_dropped_call`,
     `tests/test_modem_recovery.py::test_a_call_dropped_while_the_firmware_leaves_data_mode_restarts_nothing`
 - **180.** A command stuck to bytes left on the command line is lost whole, with no answer and no
@@ -3193,6 +3204,23 @@ clones, and rejection of serial distributed execution before accessing hardware.
   `tests/test_modem_model.py::test_refuse_ppp_needs_the_network_and_a_stage`,
   `tests/test_modem_recovery.py::test_a_refused_negotiation_leaves_the_modem_registered_and_a_dial_after_accept_comes_up`
 
+
+## PPP's first request
+
+- **343.** Behind a modem the far end sends its LCP Configure-Request with its answer to the
+  device's first, or 3 s after `CONNECT` when the device sent none, never right behind `CONNECT`. Its
+  LCP or IPCP Configure-Request without an answer goes again every 3 s, the same identifier and
+  options, 10 times in all; then it gives up until the device's next Configure-Request. The end of
+  the link, and a refusal at `"lcp"`, leave no such timer. Firmware on `esp_modem`, which loses what it
+  reads together with `CONNECT`, connects on its first dial.
+  `tests/test_net_ppp.py::test_the_far_end_waits_for_the_devices_configure_request_before_its_own`,
+  `tests/test_net_ppp.py::test_a_device_that_waits_for_the_far_end_is_asked_after_the_restart_timer`,
+  `tests/test_net_ppp.py::test_a_lost_configure_request_goes_again_until_the_device_answers`,
+  `tests/test_net_ppp.py::test_the_far_end_gives_up_after_max_configure_and_starts_over_at_the_devices_next`,
+  `tests/test_net_ppp.py::test_the_end_of_the_link_stops_the_restart_timers`,
+  `tests/test_net_ppp.py::test_a_far_end_refusing_lcp_answers_no_configure_request_and_ends_at_the_terminate`,
+  `tests/test_modem_model.py::test_network_selection_guarded_escape_and_loss_reset`,
+  `tests/test_modem_recovery.py::test_redials_after_a_dropped_call`
 
 ## I2C devices
 

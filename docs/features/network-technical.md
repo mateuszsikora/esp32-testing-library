@@ -240,6 +240,16 @@ threads; a connect in progress ends within `CONNECT_SECONDS`. The backend calls 
   requested. Configure-Ack must match our pending identifier and options. Both directions must
   be acknowledged before opening IPCP, and IPv4 is delivered only while IPCP is open.
   Renegotiation closes existing connections and invalidates the previous acknowledgments.
+  `Ppp.start`, at `CONNECT`, sends nothing: it arms the LCP Restart timer (`_restarts`, `RESTART_NS`
+  3 s, RFC 1661 section 4.6), and `_lcp` sends the far end's Configure-Request in front of its answer to
+  the device's first. `Ppp.poll` sends a request whose timer is due: the first one when the device sent
+  none, logging `ppp: no LCP Configure-Request from the device: the far end asks first`, or the same
+  one again, logging `ppp: LCP Configure-Request unanswered, sent again` (or `IPCP`). After
+  `MAX_CONFIGURE`, 10, it logs `ppp: gave up: 10 LCP Configure-Requests unanswered` and forgets the
+  request, so the device's next Configure-Request gets a new one. The matching Configure-Ack stops
+  the timer; `_reset_lcp` stops both. `Internet` polls `Ppp` as it does `Station`, in `receive`,
+  `arrive` and `poll`, and `Ppp.quiet_until` is one of `Internet.quiet_until`'s bounds
+  ([why](../decisions/harness.md#the-network-waits-for-the-devices-lcp-request-before-it-sends-its-own)).
   IPCP NAK supplies the device and DNS addresses; echo and termination are answered.
   `Ppp.peer_mru` records an acknowledged MRU (default 1500), reset with LCP and on each new
   Configure-Request. Values below the implementation's minimum of 68 are NAKed with 68. The
@@ -247,7 +257,7 @@ threads; a connect in progress ends within `CONNECT_SECONDS`. The backend calls 
   `ppp: dropped IPv4 packet of <n> bytes: exceeds peer MRU <mru>`.
   `Ppp.refuse`, a `PppStage` (`"lcp"`, `"ipcp"` or `None`), is the far end's refusal of the
   negotiation ([`modem.refuse_ppp`](modem-user.md#a-refused-ppp-negotiation)). With `"lcp"`,
-  `start` sends no Configure-Request and `_lcp` returns at each of the device's, logging `ppp:
+  `start` arms no timer, so no Configure-Request goes, and `_lcp` returns at each of the device's, logging `ppp:
   refusing LCP: the device's Configure-Requests go unanswered` at the first. With `"ipcp"`, LCP
   opens with no IPCP Configure-Request of the far end's, and `_ipcp` answers the device's first one
   with an LCP Terminate-Request, logging `ppp: refusing IPCP: the far end ends the link`, and

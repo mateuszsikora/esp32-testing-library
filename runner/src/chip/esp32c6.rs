@@ -180,6 +180,7 @@ impl Guest for esp32c6::Machine {
         if let Some(uart) = self.bus.periph.uart.get_mut(port) {
             uart.host_input(&[byte]);
             self.bus.irq_dirty = true;
+            super::uart_needs_time(&mut self.bus, port);
         }
     }
     fn uart_frame_error(&mut self, port: usize) {

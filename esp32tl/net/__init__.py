@@ -727,6 +727,7 @@ class Internet:
             log=self.log,
             opened=lambda: self._link_change(True, "IPCP open"),
             ended=self._ppp_ended,
+            now=self.now,
         )
 
     def _ppp_ended(self, cause: LinkCause) -> None:
@@ -851,7 +852,7 @@ class Internet:
         """What the device sent at `t`: bytes of the modem's line, or one Ethernet frame."""
         self._at = t
         try:
-            if isinstance(self.link, Station):
+            if isinstance(self.link, Ppp | Station):
                 self.link.poll()
             self._arrive(t)
             self.link.receive(data)
@@ -868,7 +869,7 @@ class Internet:
         the broker's deadlines run all the same, and `poll` has nothing to send."""
         self._at = now
         try:
-            if self.active and isinstance(self.link, Station):
+            if self.active and isinstance(self.link, Ppp | Station):
                 self.link.poll()
             self._arrive(now)
             self.ip.poll()
@@ -884,7 +885,7 @@ class Internet:
         # the same answers, at the same stamps.
         self._at = now
         try:
-            if self.active and isinstance(self.link, Station):
+            if self.active and isinstance(self.link, Ppp | Station):
                 self.link.poll()
             self._arrive(now)
             self.ip.poll()
@@ -914,10 +915,11 @@ class Internet:
         return out
 
     def quiet_until(self) -> int | None:
-        """The earliest of the broker's deadlines, the HTTP server's next delayed response, the
-        next SYN timer of a connection the test opened, the next retransmission timer of a TCP
-        connection, the path's next datagram, either way, and the next whole millisecond while a
-        bridged connection is open; with the link down, the broker's, the HTTP server's and the
+        """The earliest of the link's own timers, PPP's or the station's, the broker's deadlines,
+        the HTTP server's next delayed response, the next SYN timer of a connection the test
+        opened, the next retransmission timer of a TCP connection, the path's next datagram,
+        either way, and the next whole millisecond while a bridged connection is open; with the
+        link down, the broker's, the HTTP server's and the
         bridges', as its keepalive still ends the connections the link's end left open, a response
         still goes to them, into nothing, and a bridged service may still send or close."""
         bridged = (bridge.quiet_until(self._now()) for bridge in self.bridges.values())
@@ -927,7 +929,7 @@ class Internet:
             deadlines = (self.broker.quiet_until(), self.http.quiet_until(), *bridged, *retries)
             return min((bound for bound in deadlines if bound is not None), default=None)
         bounds = (
-            self.link.quiet_until() if isinstance(self.link, Station) else None,
+            self.link.quiet_until() if isinstance(self.link, Ppp | Station) else None,
             self.broker.quiet_until(),
             self.http.quiet_until(),
             self.ip.quiet_until(),

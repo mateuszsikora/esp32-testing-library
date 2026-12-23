@@ -4,7 +4,7 @@ import struct
 
 import pytest
 
-from esp32tl.net.ppp import Ppp, fcs16
+from esp32tl.net.ppp import MAX_CONFIGURE, RESTART_NS, Ppp, fcs16
 
 
 def frame(protocol: int, payload: bytes, *, compressed: bool = False) -> bytes:
@@ -150,7 +150,7 @@ def test_a_far_end_refusing_lcp_answers_no_configure_request_and_ends_at_the_ter
     logged: list[str] = []
     ppp = Ppp(sent.append, lambda datagram: None, refuse="lcp", log=logged.append)
     ppp.start()
-    assert sent == []  # the far end asks nothing either
+    assert sent == [] and ppp.quiet_until() is None  # the far end asks nothing either, ever
     for ident in (1, 2, 3):
         ppp.receive(control(0xC021, 1, ident, b"\x01\x04\x05\xdc"))
     assert sent == [] and not ppp.lcp_open and not ppp.negotiation_failed
@@ -166,8 +166,8 @@ def test_a_far_end_refusing_ipcp_opens_lcp_and_ends_it_at_the_first_ipcp_request
     ended: list[str] = []
     ppp = Ppp(sent.append, lambda datagram: None, refuse="ipcp", ended=ended.append)
     ppp.start()
-    assert unframe(sent[0]) == b"\x01\x01\x00\x04"
     ppp.receive(control(0xC021, 1, 7))
+    assert unframe(sent[0]) == b"\x01\x01\x00\x04"
     ppp.receive(control(0xC021, 2, 1))
     assert ppp.lcp_open
     # no IPCP Configure-Request of the far end's: the last frame is the device's Configure-Ack
@@ -201,3 +201,100 @@ def test_a_device_terminate_request_with_no_refusal_is_no_failed_negotiation() -
     ppp, _, _ = opened()
     ppp.receive(control(0xC021, 5, 21))
     assert not ppp.negotiation_failed
+
+
+class FarEnd:
+    """A far end on a clock of its own: `turn` runs it at its next deadline."""
+
+    def __init__(self) -> None:
+        self.now = 0
+        self.sent: list[bytes] = []
+        self.logged: list[str] = []
+        self.ppp = Ppp(
+            self.sent.append, lambda datagram: None, log=self.logged.append, now=lambda: self.now
+        )
+
+    def turn(self) -> list[bytes]:
+        """What the far end sends at its next deadline, unframed."""
+        due = self.ppp.quiet_until()
+        assert due is not None
+        self.now = due - 1
+        self.sent.clear()
+        self.ppp.poll()
+        assert self.sent == []  # not before it
+        self.now = due
+        self.ppp.poll()
+        return [unframe(data) for data in self.sent]
+
+
+def test_the_far_end_waits_for_the_devices_configure_request_before_its_own() -> None:
+    far = FarEnd()
+    far.ppp.start()
+    # Right behind CONNECT the device may still read a command's answer: nothing to lose there.
+    assert far.sent == [] and far.ppp.quiet_until() == RESTART_NS
+    far.now = 25_000_000
+    far.ppp.receive(control(0xC021, 1, 7))
+    assert [unframe(data) for data in far.sent] == [b"\x01\x01\x00\x04", b"\x02\x07\x00\x04"]
+    far.ppp.receive(control(0xC021, 2, 1))
+    assert far.ppp.lcp_open
+    # An answered request is not sent again: what is left to time is the IPCP one.
+    [ipcp] = far.turn()
+    assert far.now == 25_000_000 + RESTART_NS and ipcp[4:] == b"\x03\x06\x0a\x40\x00\x01"
+
+
+def test_a_device_that_waits_for_the_far_end_is_asked_after_the_restart_timer() -> None:
+    far = FarEnd()
+    far.ppp.start()
+    assert far.turn() == [b"\x01\x01\x00\x04"]
+    assert far.now == RESTART_NS
+    assert far.logged == ["ppp: no LCP Configure-Request from the device: the far end asks first"]
+    far.ppp.receive(control(0xC021, 2, 1))
+    far.ppp.receive(control(0xC021, 1, 7))
+    assert far.ppp.lcp_open
+
+
+@pytest.mark.parametrize("lost", ["lcp", "ipcp"])
+def test_a_lost_configure_request_goes_again_until_the_device_answers(lost: str) -> None:
+    far = FarEnd()
+    far.ppp.start()
+    far.ppp.receive(control(0xC021, 1, 7))
+    if lost == "ipcp":
+        far.ppp.receive(control(0xC021, 2, 1))
+    request = unframe(far.sent[0 if lost == "lcp" else -1])
+    # The same request each time, identifier and options, so an answer to any of them counts.
+    assert far.turn() == [request] and far.now == RESTART_NS
+    assert far.turn() == [request] and far.now == 2 * RESTART_NS
+    assert far.logged[-1] == f"ppp: {lost.upper()} Configure-Request unanswered, sent again"
+    if lost == "lcp":
+        far.ppp.receive(control(0xC021, 2, request[1]))
+        assert far.ppp.lcp_open
+        return
+    far.ppp.receive(control(0x8021, 2, request[1], request[4:]))
+    assert far.ppp.quiet_until() is None
+    far.ppp.receive(control(0x8021, 1, 9, b"\x03\x06\x0a\x40\0\x02"))
+    assert far.ppp.ipcp_open
+
+
+def test_the_far_end_gives_up_after_max_configure_and_starts_over_at_the_devices_next() -> None:
+    far = FarEnd()
+    far.ppp.start()
+    far.ppp.receive(control(0xC021, 1, 7))
+    for _ in range(MAX_CONFIGURE - 1):
+        assert far.turn() == [b"\x01\x01\x00\x04"]
+    assert far.turn() == [] and far.ppp.quiet_until() is None
+    assert far.now == MAX_CONFIGURE * RESTART_NS
+    assert far.logged[-1] == "ppp: gave up: 10 LCP Configure-Requests unanswered"
+    far.sent.clear()
+    far.ppp.receive(control(0xC021, 1, 8))
+    assert [unframe(data) for data in far.sent] == [b"\x01\x02\x00\x04", b"\x02\x08\x00\x04"]
+    far.ppp.receive(control(0xC021, 2, 2))
+    assert far.ppp.lcp_open
+
+
+def test_the_end_of_the_link_stops_the_restart_timers() -> None:
+    far = FarEnd()
+    far.ppp.start()
+    far.ppp.receive(control(0xC021, 1, 7))
+    assert far.ppp.quiet_until() is not None
+    far.ppp.receive(control(0xC021, 5, 8))
+    assert far.ppp.quiet_until() is None

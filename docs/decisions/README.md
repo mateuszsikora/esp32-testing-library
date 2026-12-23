@@ -385,6 +385,7 @@ guide](../guides/documentation.md#decisions-docsdecisionsdomainmd) says how to a
 | [The broker answers a client's publication with the test's handler, as it is routed](harness.md#the-broker-answers-a-clients-publication-with-the-tests-handler-as-it-is-routed) | `harness.md` | decided (#336) |
 | [A card image maps names to blocks, and the card reports no file events](harness.md#a-card-image-maps-names-to-blocks-and-the-card-reports-no-file-events) | `harness.md` | decided (#337) |
 | [A refused PPP negotiation ends the call as a mode change of its own](harness.md#a-refused-ppp-negotiation-ends-the-call-as-a-mode-change-of-its-own) | `harness.md` | decided (#345) |
+| [The network waits for the device's LCP request before it sends its own](harness.md#the-network-waits-for-the-devices-lcp-request-before-it-sends-its-own) | `harness.md` | decided (#413) |
 | [A test resets the chip warm by naming the event, not the cause](harness.md#a-test-resets-the-chip-warm-by-naming-the-event-not-the-cause) | `harness.md` | decided (#358) |
 | [An HTTP response cut short names how far it got, and is never returned](harness.md#an-http-response-cut-short-names-how-far-it-got-and-is-never-returned) | `harness.md` | decided (#377) |
 | [A test puts register devices on a profile's I2C bus and writes a part's behaviour on top](harness.md#a-test-puts-register-devices-on-a-profiles-i2c-bus-and-writes-a-parts-behaviour-on-top) | `harness.md` | decided (#378) |
@@ -399,7 +400,9 @@ guide](../guides/documentation.md#decisions-docsdecisionsdomainmd) says how to a
 
 | Decision | File | Status |
 |---|---|---|
-| [esp32sim is pinned past the x86-64 JIT and the block cache's victim slots](runner.md#esp32sim-is-pinned-past-the-x86-64-jit-and-the-block-caches-victim-slots) | `runner.md` | decided (#411) |
+| [esp32sim is pinned past the UART receive timeout](runner.md#esp32sim-is-pinned-past-the-uart-receive-timeout) | `runner.md` | decided (#413) |
+| [A received byte wakes the UART's clock through an empty uart_input](runner.md#a-received-byte-wakes-the-uarts-clock-through-an-empty-uart_input) | `runner.md` | decided (#413) |
+| [esp32sim is pinned past the x86-64 JIT and the block cache's victim slots](runner.md#esp32sim-is-pinned-past-the-x86-64-jit-and-the-block-caches-victim-slots) | `runner.md` | superseded (#413) |
 | [The runner leaves XTENSA_JIT_HOT at esp32sim's default](runner.md#the-runner-leaves-xtensa_jit_hot-at-esp32sims-default) | `runner.md` | decided (#411) |
 | [esp32sim is pinned past the Bluetooth trampoline's flash writes](runner.md#esp32sim-is-pinned-past-the-bluetooth-trampolines-flash-writes) | `runner.md` | superseded (#411) |
 | [esp32sim is pinned past the classic RTC watchdog's deep-sleep model](runner.md#esp32sim-is-pinned-past-the-classic-rtc-watchdogs-deep-sleep-model) | `runner.md` | superseded (#409) |

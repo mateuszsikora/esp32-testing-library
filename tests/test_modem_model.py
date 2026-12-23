@@ -20,6 +20,7 @@ from esp32tl.link.boardlink import BoardLink, Wire
 from esp32tl.link.protocol import GpioIn, GpioOut, RunnerHello, Sync, UartCfg, UartTx, Wait
 from esp32tl.net import Internet
 from esp32tl.net.ntp import NTP_EPOCH
+from esp32tl.net.ppp import RESTART_NS
 from esp32tl.report import RunLog
 from esp32tl.sources.model.modem import (
     LATENCY_NS,
@@ -313,7 +314,7 @@ def test_the_real_link_routes_uart_and_gpio_without_duplicate_owners(tmp_path: P
     modem.power_on()
     link = BoardLink(LILYGO.name, [modem, lines])
     link.receive(
-        RunnerHello(2, "esp32", "emulated-fifo-write", "cbbc7a7b77b9a30ff261e078c9afec2eabfc322f")
+        RunnerHello(2, "esp32", "emulated-fifo-write", "5f5bc3414096baccdae23b1a2337aec0b02520e3")
     )
     assert link.receive(Sync(0))[-1] == Wait(0, None, LATENCY_NS)
     link.receive(UartCfg(1, 0, 1, (26,), 27, 115200))
@@ -506,6 +507,9 @@ def test_network_selection_guarded_escape_and_loss_reset(tmp_path: Path) -> None
     assert b"".join(data for _, data in model.data_received) == b"~abc+++xyz~"
     model.receive(2_000_000_000, b"+")
     model.receive(2_010_000_000, b"++")
+    # The device sent no LCP Configure-Request, so the far end sends its own 3 s after CONNECT.
+    assert model.quiet_until() == LATENCY_NS + RESTART_NS
+    assert len(list(model.poll(LATENCY_NS + RESTART_NS))) == 1
     assert model.quiet_until() == 3_010_000_000
     assert list(model.poll(3_010_000_000)) == [(3_010_000_000, b"\r\nOK\r\n")]
     assert not model.data_mode and not network.active
@@ -1274,8 +1278,7 @@ def test_a_call_refused_at_ipcp_opens_lcp_and_hangs_up_at_the_terminate_ack(
     tmp_path: Path,
 ) -> None:
     modem, model, network = refusing(tmp_path, "ipcp")
-    [(_, request)] = list(model.poll(seconds(1).ns))
-    assert unframe(request)[0] == 1  # the far end opens LCP
+    assert list(model.poll(seconds(1).ns)) == []
     open_lcp(model, network, seconds(2).ns)
     # the device's first IPCP Configure-Request is answered with an LCP Terminate-Request
     outputs = list(model.receive(seconds(3).ns, control(IPCP, 1, 9, b"\x03\x06\0\0\0\0")))

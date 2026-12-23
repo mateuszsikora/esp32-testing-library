@@ -221,8 +221,8 @@ def test_redials_after_a_dropped_call(
 
 
 @pytest.mark.parametrize(
-    ("delay", "newline"),
-    [(None, False), (0, True), (5, True), (13.9, True), (14.1, False), (15.5, False)],
+    ("delay", "escaped"),
+    [(None, True), (0, False), (1.9, False), (2.1, True), (2.9, True), (3.1, True)],
 )
 def test_a_call_dropped_while_the_firmware_leaves_data_mode_restarts_nothing(
     board: Esp32Sim,
@@ -230,7 +230,7 @@ def test_a_call_dropped_while_the_firmware_leaves_data_mode_restarts_nothing(
     console: Console,
     tmp_path: Path,
     delay: float | None,
-    newline: bool,
+    escaped: bool,
 ) -> None:
     network = modem.network()
     tap = modem.tap(tmp_path / "modem.jsonl")
@@ -246,13 +246,19 @@ def test_a_call_dropped_while_the_firmware_leaves_data_mode_restarts_nothing(
         assert modem.data_mode
         modem.drop_call()
     board.wait_until(console.line("modem_recovery: command mode"), within=seconds(60))
+    # No later than 1 s after +++, so the call that dropped is the one the firmware was leaving.
+    assert board.now - leaving < seconds(4.1)
+    assert [c.cause for c in modem.mode_changes if c.at >= leaving] == [
+        "escape" if delay is None else "drop"
+    ]
     assert not modem.restarts and not console.lines("modem_recovery: hung")
     assert all(c.response for c in modem.commands)
     sent = b"".join(data for t, d, data in tap.events if t >= leaving.ns and d == "out")
-    # +++ goes unanswered only if exit_data took NO CARRIER, until 14 s in: it searches each read
-    # for it, and here each is a byte. With no drop +++ gets its OK; later NO CARRIER answers it.
-    assert (b"\nAT\r" in sent) is newline
-    assert b"+++" in sent and b"AT\r" in sent
+    # exit_data listens for NO CARRIER for 2 s and then needs no +++, which goes at 3 s otherwise.
+    # +++ gets its OK with no drop, and NO CARRIER, already read or still to come, answers it after
+    # one: never the 5 s timeout, and the \n it writes before AT.
+    assert (b"+++" in sent) is escaped
+    assert b"AT\r" in sent and b"\nAT\r" not in sent
 
 
 @pytest.mark.parametrize("stage", ["lcp", "ipcp"])
