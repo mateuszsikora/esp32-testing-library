@@ -10,13 +10,21 @@ publish = false
 rust-version = "1.95"
 
 # esp32sim is not on crates.io, so its crates come from git, every one at the
-# same revision: 5f5bc34, the merge of mikroverk/esp32sim#509 on 2026-12-22.
-# From #508 on, a UART raises RXFIFO_TOUT once the line has been idle for the
-# threshold the firmware set, as boards do, and not as soon as its FIFO holds a
-# byte, on every chip but the S31; the runner tells the bus after each byte it
-# puts in a FIFO (chip::uart_needs_time), or the timeout would never come on
-# the S3, C3, C6 and P4. #509 is esp32sim's own network, which the runner does
-# not use. It retains #503 and #502:
+# same revision: 7b6559d, the merge of mikroverk/esp32sim#522 on 2026-12-24.
+# From #521 on, the classic ESP32's compiled loads and stores reach internal
+# SRAM, mask ROM, RTC FAST and mapped flash through a table of host pointers
+# (`Bus::fast_mem`), as the S3's did, instead of calling a helper; the pointers
+# are into the bus's buffers, so the runner writes those in place and never
+# replaces them. #516 lets an I2C device hold SCL low on the S3, C3 and C6
+# (`I2cDevice::stretch_ns`, 0 unless a device says otherwise, and the runner's
+# do not). The other merges since #509 are board devices the runner does not
+# attach, a turned display view, and web, wasm and tooling.
+# It retains #508: from it on, a UART raises RXFIFO_TOUT once the line has been
+# idle for the threshold the firmware set, as boards do, and not as soon as its
+# FIFO holds a byte, on every chip but the S31; the runner tells the bus after
+# each byte it puts in a FIFO (chip::uart_needs_time), or the timeout would
+# never come on the S3, C3, C6 and P4. #509 is esp32sim's own network, which
+# the runner does not use. It retains #503 and #502:
 # from #502 on, the classic ESP32's and the S3's Xtensa code runs as native
 # x86-64 code on Linux and macOS, a block compiled at its 32nd entry
 # (XTENSA_JIT_HOT), as it already did on AArch64, compiled at decode; the
@@ -68,19 +76,19 @@ rust-version = "1.95"
 # `Uart` inside it, which drops it. This revision is the project's esp32sim pin;
 # changing it here changes it everywhere.
 [dependencies]
-esp32 = { git = "https://github.com/mikroverk/esp32sim", rev = "5f5bc3414096baccdae23b1a2337aec0b02520e3" }
-esp32s3 = { git = "https://github.com/mikroverk/esp32sim", rev = "5f5bc3414096baccdae23b1a2337aec0b02520e3" }
-esp32c3 = { git = "https://github.com/mikroverk/esp32sim", rev = "5f5bc3414096baccdae23b1a2337aec0b02520e3" }
-esp32c6 = { git = "https://github.com/mikroverk/esp32sim", rev = "5f5bc3414096baccdae23b1a2337aec0b02520e3" }
-esp32p4 = { git = "https://github.com/mikroverk/esp32sim", rev = "5f5bc3414096baccdae23b1a2337aec0b02520e3" }
-esp32s31 = { git = "https://github.com/mikroverk/esp32sim", rev = "5f5bc3414096baccdae23b1a2337aec0b02520e3" }
-esp-soc = { git = "https://github.com/mikroverk/esp32sim", rev = "5f5bc3414096baccdae23b1a2337aec0b02520e3" }
+esp32 = { git = "https://github.com/mikroverk/esp32sim", rev = "7b6559d7c727f5fff016cb89bc402ec668623d4d" }
+esp32s3 = { git = "https://github.com/mikroverk/esp32sim", rev = "7b6559d7c727f5fff016cb89bc402ec668623d4d" }
+esp32c3 = { git = "https://github.com/mikroverk/esp32sim", rev = "7b6559d7c727f5fff016cb89bc402ec668623d4d" }
+esp32c6 = { git = "https://github.com/mikroverk/esp32sim", rev = "7b6559d7c727f5fff016cb89bc402ec668623d4d" }
+esp32p4 = { git = "https://github.com/mikroverk/esp32sim", rev = "7b6559d7c727f5fff016cb89bc402ec668623d4d" }
+esp32s31 = { git = "https://github.com/mikroverk/esp32sim", rev = "7b6559d7c727f5fff016cb89bc402ec668623d4d" }
+esp-soc = { git = "https://github.com/mikroverk/esp32sim", rev = "7b6559d7c727f5fff016cb89bc402ec668623d4d" }
 # For the SD card's image: esp32sim's `SdStore` and its write-through `FileStore`.
-esp-periph = { git = "https://github.com/mikroverk/esp32sim", rev = "5f5bc3414096baccdae23b1a2337aec0b02520e3" }
+esp-periph = { git = "https://github.com/mikroverk/esp32sim", rev = "7b6559d7c727f5fff016cb89bc402ec668623d4d" }
 # For its `Bus` trait, whose `tick` moves a sleeping chip's clock on in long
 # steps, and `Stop::CostModelLifecycle` in a test; neither crate above
 # re-exports them.
-emu-core = { git = "https://github.com/mikroverk/esp32sim", rev = "5f5bc3414096baccdae23b1a2337aec0b02520e3" }
+emu-core = { git = "https://github.com/mikroverk/esp32sim", rev = "7b6559d7c727f5fff016cb89bc402ec668623d4d" }
 # SIGTERM and SIGINT end a run with `stats` (docs/protocol.md, section 9); std
 # has no way to handle a signal.
 signal-hook = { version = "0.4.5", default-features = false }

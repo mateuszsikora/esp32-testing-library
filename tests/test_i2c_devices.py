@@ -28,7 +28,7 @@ from esp32tl.link.protocol import (
 from esp32tl.report import RunLog
 from esp32tl.units import Duration
 
-HELLO = RunnerHello(2, "esp32", "emulated-fifo-write", "5f5bc3414096baccdae23b1a2337aec0b02520e3")
+HELLO = RunnerHello(2, "esp32", "emulated-fifo-write", "7b6559d7c727f5fff016cb89bc402ec668623d4d")
 ROUTE = I2cRoute(sda=21, scl=22)
 MS = 1_000_000
 

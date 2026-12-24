@@ -3,9 +3,58 @@
 Why the `esp32tl-runner` crate in `runner/`, its esp32sim pin and the link protocol it speaks
 with the harness ([`docs/protocol.md`](../protocol.md)) are the way they are.
 
+## esp32sim is pinned past the classic ESP32's fast_mem
+
+Status: decided (#415)
+
+`runner/Cargo.toml` takes every esp32sim crate from `7b6559d7c727f5fff016cb89bc402ec668623d4d`,
+the merge of mikroverk/esp32sim#522 on 2026-12-24, upstream's newest merge when the pin moved.
+`5f5bc34..7b6559d` has fifteen first-parent merges, of which two touch what the runner runs:
+
+- **Compiled loads and stores on the classic ESP32 (#521).** The classic chip's bus gives native
+  code a table of its memory (`Bus::fast_mem`, `esp32/src/fast_mem.rs`), as the S3's did, so that a
+  compiled load of internal SRAM, mask ROM, RTC FAST or a mapped page wholly inside the flash, and
+  most stores to SRAM and RTC FAST, are a host access instead of a call of a helper, except while
+  the interrupt lines are dirty ([native code](../features/runner-technical.md#native-code)). It
+  changes the host's work alone. The table holds pointers into the bus's buffers, taken when the
+  bus is made and when `set_flash_size` replaces the flash, so nothing may replace a buffer
+  afterwards. The runner does not: a power cycle clears SRAM and RTC memory through `load_bytes`,
+  and `write_flash` copies into the flash in place. The runner's user CPU per emulated second fell
+  by 10 % on a busy image and 12 % with `wifi` on CI's x86-64 runner, and by 15 % on the busy image
+  and 10 % on `idle` and `modem` on an M2 Pro, the guest's instructions, slices and console the
+  same with either pin on each host (stage 0 findings, "Native loads and stores on the classic
+  ESP32").
+- **I2C clock stretching (#516).** A device can hold SCL low after a byte (`I2cDevice::stretch_ns`)
+  on the S3's, C3's and C6's controller, which then waits, or raises `I2C_TIME_OUT_INT` past the
+  firmware's timeout. The default is 0, and `I2cProxy` keeps it, so `--i2c-device`'s devices keep
+  the byte times they had. On the S3 and the C3 the I2C block's reset bit now stops a transaction
+  and clears the controller's registers, where it did nothing before. The bit that starts the
+  bus-clearing pulses (`SCL_SP_CONF.SCL_RST_SLV_EN`) now clears itself at once. ESP-IDF's
+  `s_i2c_master_clear_bus` polls it on the C3 and the C6 (v5.3.6, v5.5.4), so `i2c_master_bus_reset`
+  there no longer waits 50 ms, logs `clear bus failed.` and returns `ESP_ERR_INVALID_STATE`, with or
+  without a device that stretches the clock (read in esp32sim's and ESP-IDF's code, not run).
+
+The others: #514 turns the view of a panel for esp32sim's command line (`Machine::display_rotate`,
+`None` unless that sets it; the peer's frames come from the runner's own `display.rs`); #518, #519,
+#520, #522, #523 and #525 add panels and a GPIO device to esp32sim's `--board custom`, which the
+runner does not use; `BoardModel`, the trait the runner's board implements, did not change; #510, #513,
+#515, #517, #524 and #527 are the release, web pages, wasm and tools.
+
+**Rejected:** asking esp32sim to compile windowed calls and `RSIL` too, the rest of #229's entry P5.
+They still go through its interpreter (`h_exec`), which took 5 to 7 % of the host CPU in #521's
+profiles of the classic chip. That share is the most such a change could save, and part of it would
+stay.
+
+The esp32sim lines the current documentation cites in files that changed were moved to where that
+code is at `7b6559d`; three citations that were wrong before the bump were corrected with them.
+The entries below about earlier pins keep the line numbers of the revisions they describe.
+
 ## esp32sim is pinned past the UART receive timeout
 
-Status: decided (#413)
+Status: superseded (#415)
+
+Replaced by [the pin past the classic ESP32's fast_mem](#esp32sim-is-pinned-past-the-classic-esp32s-fast_mem).
+The following records the earlier pin.
 
 `runner/Cargo.toml` takes every esp32sim crate from `5f5bc3414096baccdae23b1a2337aec0b02520e3`,
 the merge of mikroverk/esp32sim#509 on 2026-12-22, upstream's newest merge when the pin moved.
@@ -24,8 +73,7 @@ the merge of mikroverk/esp32sim#509 on 2026-12-22, upstream's newest merge when 
 - **`--net nat,station=` (#509).** esp32sim's own virtual network and its command line; the runner
   relays Ethernet frames to the harness and runs neither.
 
-Every esp32sim line the current documentation cites was checked at `5f5bc34` and moved where it had.
-The entries below about earlier pins keep the line numbers of the revisions they describe.
+Every esp32sim line the documentation cited then was checked at `5f5bc34` and moved where it had.
 
 ## A received byte wakes the UART's clock through an empty uart_input
 
@@ -1046,7 +1094,7 @@ Status: decided (#53)
 
 The runner calls `Machine::run` in slices bounded by `max_cycles` and does the work that needs the
 bus between them: `uart_cfg`, the drop warnings, delivering paced bytes and `adc`. `run` cuts its
-last round at the ceiling (`esp-soc/src/machine.rs:701` at `8c65215`). `SocketBoard`'s callbacks
+last round at the ceiling (`esp-soc/src/machine.rs:691` at `8c65215`). `SocketBoard`'s callbacks
 only record events (protocol §11, item 10).
 
 **Rejected:** `BoardModel::next_deadline`, as plan 4.2 had it, because `BoardModel` callbacks get
@@ -1719,7 +1767,7 @@ Status: decided (#248)
 `--console stdout|socket|both` says where the console goes; `--console-port uart0|usb` says which
 of the guest's outputs it is: UART0, the default, or the chip's USB-Serial/JTAG controller. It sets
 esp32sim's `Console::mask` to bit 1 (UART0) or bit 0 (USB-Serial/JTAG) for stdout
-(`esp-soc/src/machine.rs:35`), and, with `--console socket` or `both`, the source of the `console`
+(`esp-soc/src/machine.rs:36`), and, with `--console socket` or `both`, the source of the `console`
 messages. `chip::Profile::usb_serial_jtag` is false on the classic ESP32 alone, and `cli::parse`
 refuses the flag there, `--console-port usb: esp32 has no USB-Serial/JTAG controller`, exit 2, as
 [what esp32sim lacks on a chip](#what-esp32sim-lacks-on-a-chip-is-refused-at-the-command-line) is.
@@ -1752,7 +1800,7 @@ carry a `baud` that means nothing; and pacing `console_rx` at a made-up line rat
 Status: decided (#248)
 
 esp32sim moves what the controller flushed into `Console::usb` inside `run`
-(`Machine::drain_console`, `esp-soc/src/machine.rs:428-478`), with no cycle, and it has no pins for
+(`Machine::drain_console`, `esp-soc/src/machine.rs:442-492`), with no cycle, and it has no pins for
 the socket board to record. The runner takes the backlog at every slice boundary
 (`Guest::take_usb_console`) and stamps it with the boundary's cycle: a byte's `t` is at most one
 slice, 1 ms while the board is on, after the guest wrote it. Measured on `console_repl_usb`: the
@@ -1808,7 +1856,7 @@ Status: decided (#233)
 esp32sim models ESP32-P4 rev < 3 and rev ≥ 3 as two machines, `Machine<Esp32p4<RevLt3>>` and
 `Machine<Esp32p4<RevGe3>>`, which differ in ISA, interrupt controller, memory layout and ROM; an
 image runs only on the revision it was built for. `--chip esp32p4` takes the revision from the
-images' headers, as esp32sim's command line does (`p4_rev3`, `cli/src/lib.rs:931-940`), by a rule
+images' headers, as esp32sim's command line does (`p4_rev3`, `cli/src/lib.rs:941-950`), by a rule
 of its own: before the setup `main` reads the header at the flash's bootloader address, 0x2000,
 from the last `--flash-at` file that covers it, a bootloader file of its own or an image of the
 whole flash from 0x0 (PlatformIO's `firmware.factory.bin`), and the first 24 bytes of every other

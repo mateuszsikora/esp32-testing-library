@@ -47,6 +47,8 @@ BAUD = 9600
 CHAR_SECONDS = 10 / BAUD
 # ESP-IDF's UART_FULL_THRESH_DEFAULT: the bytes in the FIFO at which its driver takes them.
 FIFO_FULL = 120
+# ESP-IDF's UART_TOUT_THRESH_DEFAULT: the characters of idle line after which it takes fewer.
+IDLE_CHARS = 10
 FIRST_LINE = "nmea_reader: UART1 RX GPIO5 TX GPIO4 9600 baud"
 FIX = b"$GPGGA,123519,4807.038,N,01131.000,E,1,08,0.9,545.4,M,46.9,M,,*47\r\n"
 # What the firmware has read when it prints the fix: it parses at the line ending's first byte.
@@ -1015,26 +1017,28 @@ def test_a_long_hold_drops_the_backlog_and_an_answer_reaches_the_guest_within_th
     # at most here; the source dropped the rest.
     assert source.dropped >= sum(sent) - 2 * real_source.BURST_BYTES
     events = in_events(tap)
-    stamps = [t for t, data in events for _ in data]
-    # The first whole sentence on the line, which the firmware printed the fix for; the device
-    # said it after the hold, as fast as the host let its thread. From the stamp of its line ending
-    # to the fix: at most the bound behind on the line, the wait in the FIFO, and the firmware's
-    # parsing. The line behind the bound has no gap, so no receive timeout ends that wait: it ends
-    # when the FIFO holds the driver's threshold. Without the drop it would wait behind the hold's
-    # bytes, two seconds of them.
-    ending = b"".join(data for _, data in events).index(HEARD) + len(HEARD) - 1
-    late = fix.at.ns - stamps[ending]
-    fifo = FIFO_FULL * 10 * 10**9 // BAUD
-    assert late < source.backlog_ns + fifo + 10 * MS, (
-        f"the fix came {late / MS} ms after its line ending"
-    )
     # As rule 5 of the protocol paces it: no message goes on the line more than the bound after
-    # its stamp.
+    # its stamp. Without the drop the answer would wait behind the hold's bytes, two seconds of
+    # them.
+    char = 10 * 10**9 // BAUD
     free = 0
+    arrived: list[int] = []  # when the line has carried each byte
     for t, data in events:
         start = max(t, free)
         assert start - t <= source.backlog_ns, f"at {t} ns the line is {(start - t) / MS} ms behind"
-        free = start + len(data) * 10 * 10**9 // BAUD
+        arrived += [start + (n + 1) * char for n in range(len(data))]
+        free = start + len(data) * char
+    # The first whole sentence on the line, which the firmware printed the fix for; the device
+    # said it after the hold, as fast as the host let its thread: on a busy one, a byte every few
+    # milliseconds. The firmware reads its line ending when the FIFO holds the driver's threshold,
+    # at the latest FIFO_FULL bytes on, however long the device takes over them, or once the line
+    # has been idle for the receive timeout; and then it parses.
+    ending = b"".join(data for _, data in events).index(HEARD) + len(HEARD) - 1
+    read = arrived[min(ending + FIFO_FULL, len(arrived)) - 1] + IDLE_CHARS * char
+    assert fix.at.ns < read + 10 * MS, (
+        f"the fix came {(fix.at.ns - arrived[ending]) / MS} ms after its line ending,"
+        f" {(fix.at.ns - read) / MS} ms after the firmware had it to read"
+    )
 
 
 @pytest.mark.app_path("../firmware/modem_at")
