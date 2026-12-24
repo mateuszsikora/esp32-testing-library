@@ -3946,8 +3946,11 @@ clock for one of three reasons, and each has its rule
   its median holds. The skip cannot tell a busy host from a harness slow to take its turns: its
   reason, with the lags, is in the short summary of every run (`-ra`). The long hold's bound was on
   the board's clock all along: the excess was the test's own device thread, slow to say the answer
-  on a busy host, and the bound now runs from the stamp of the answer's line ending, which no host
-  speed moves.
+  on a busy host. The bound runs from the answer's line ending on the line to where the firmware
+  has it to read: the driver's threshold of 120 bytes in the FIFO, or the line idle for the receive
+  timeout (#413). The device's thread sends those bytes too, one every 4.4 ms or so on a busy macOS
+  runner instead of 1.04 ms, so the test takes the time they arrived at from the tap, not from the
+  line rate (#415).
 
 Lower bounds, at least `AT_LEAST_S` of wall time for a second of the board's, only grow on a slow
 host, and stay.
