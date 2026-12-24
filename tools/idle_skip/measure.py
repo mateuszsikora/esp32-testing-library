@@ -1,11 +1,13 @@
-"""Compare the host CPU two runners spend on the same guest, workload by workload (#402, #411).
+"""Compare the host CPU two runners spend on the same guest, workload by workload (#402, #411,
+#415).
 
     .venv/bin/python tools/idle_skip/measure.py BEFORE AFTER [--pairs N] [--out DIR] [WORKLOAD ...]
 
 BEFORE and AFTER are runner binaries, typically one build of the same source against two esp32sim
-pins. Each WORKLOAD (`idle`, `modem`, `bt`, `wifi`, `s3`; all five when none is named) is a test of
-tools/idle_skip/workloads.py, run N times with each runner (3 by default) in alternating pairs,
-BEFORE then AFTER, then AFTER then BEFORE, so that a drift in the host's load falls on both alike.
+pins. Each WORKLOAD (`idle`, `modem`, `bt`, `wifi`, `crypto`, `s3`; all six when none is named) is
+a test of tools/idle_skip/workloads.py, run N times with each runner (3 by default) in alternating
+pairs, BEFORE then AFTER, then AFTER then BEFORE, so that a drift in the host's load falls on both
+alike.
 Each run is `python -m pytest` with `ESP32TL_RUNNER` set to the runner, `ESP32TL_IDLE_SIM_REV`
 to the esp32sim revision its `--runtime-version` gives (workloads.py makes the backend take it),
 and a pytest-embedded log directory of its own under DIR (`build/idle-skip` unless given). The
@@ -36,7 +38,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent.parent
-WORKLOADS = ("idle", "modem", "bt", "wifi", "s3")
+WORKLOADS = ("idle", "modem", "bt", "wifi", "crypto", "s3")
 END = re.compile(
     r"esp32tl-runner: end: (?P<cause>.*) at (?P<t>[\d.]+) s \((?P<wall>[\d.]+) s wall, "
     r"(?P<resets>\d+) resets, (?P<turns>\d+) turns, (?P<insns>\d+) instructions, "

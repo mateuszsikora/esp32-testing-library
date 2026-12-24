@@ -445,6 +445,54 @@ where both pins compile every block as it is decoded:
 - #229's entries P6 (+23 % runner CPU without native code, on the M2) and P1 (−7.8 % with a larger
   block cache) were measured on another guest, a production image, so the figures do not compare.
 
+## Native loads and stores on the classic ESP32
+
+On 2026-12-24, `tools/idle_skip/measure.py` compared the runner before and after #415, one against
+esp32sim `5f5bc34` and one against `7b6559d`, which has mikroverk/esp32sim#521: compiled code on
+the classic ESP32 reaches SRAM, mask ROM, RTC FAST and mapped flash through a table instead of a
+helper ([runner](features/runner-technical.md#native-code)). The workloads are the four of #402 and
+`crypto`, `tools/cryptobench` built for the classic chip with mbedTLS in software, the first 20
+emulated seconds of its phases with no idle stretch. Each ran three times with each runner, in
+alternating pairs, and every run of a workload on a host had the same guest instructions, end time,
+slices and console with either runner. The tables give the median of the runner's user CPU seconds
+over the emulated seconds; both runners compiled the same number of blocks.
+
+On CI's x86-64 runner, `ubuntu-24.04` (AMD EPYC 9V45, 4 vCPUs, load average about 1), in a temporary
+push-triggered workflow:
+
+| Workload | Emulated s | Guest instructions | Slices | CPU s per emulated s, `5f5bc34` | `7b6559d` | Change | Blocks compiled |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `idle` | 300 | 203 236 948 | 300 027 | 0.0062 | 0.0059 | −4.8 % | 24 550 |
+| `modem` | 120 | 59 082 233 | 121 204 | 0.0055 | 0.0053 | −3.0 % | 2 869 |
+| `bt` | 60 | 37 968 769 | 600 031 | 0.0130 | 0.0127 | −2.6 % | 3 414 |
+| `wifi` | 60 | 96 053 684 | 60 002 | 0.0187 | 0.0163 | −12.5 % | 7 362 |
+| `crypto` | 20 | 3 198 795 317 | 20 000 | 0.8610 | 0.7765 | −9.8 % | 2 643 |
+
+`scripts/check-determinism.py` on the same machine, with the runner at `7b6559d`, found its two runs
+of `tests/test_determinism.py` identical.
+
+On an Apple M2 Pro laptop (AArch64, macOS) under other work (load average 19 to 25, 12 cores):
+
+| Workload | Emulated s | Guest instructions | Slices | CPU s per emulated s, `5f5bc34` | `7b6559d` | Change | Blocks compiled |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `idle` | 300 | 203 242 319 | 300 027 | 0.0085 | 0.0076 | −10.5 % | 143 261 |
+| `modem` | 120 | 59 085 889 | 121 203 | 0.0067 | 0.0060 | −10.0 % | 15 025 |
+| `bt` | 60 | 37 975 138 | 600 031 | 0.0175 | 0.0167 | −4.8 % | 17 755 |
+| `wifi` | 60 | 95 972 019 | 60 002 | 0.0223 | 0.0213 | −4.5 % | 24 692 |
+| `crypto` | 20 | 3 198 794 557 | 20 000 | 0.9225 | 0.7865 | −14.7 % | 9 626 |
+
+- **On x86-64, `crypto` and `wifi` gain clearly.** The medians are 17.22 s of user CPU against
+  15.53 s on `crypto` and 1.12 s against 0.98 s on `wifi`. On `modem` and `bt` they are 0.02 s
+  apart, two steps of the end line's resolution, so those two show no more than that the pin costs
+  nothing there. The log has the medians only, not the single runs.
+- **On the M2, `crypto`, `idle` and `modem` gain clearly.** The three runs with one runner and the
+  three with the other do not overlap: 18.33 to 18.64 s of user CPU against 15.67 to 15.76 s on
+  `crypto`, 2.47 to 2.60 against 2.28 to 2.32 on `idle`, 0.79 to 0.83 against 0.71 to 0.73 on
+  `modem`.
+- **On the M2, `wifi` gains, by an uncertain amount.** The runs do not overlap (1.31 to 1.36 s
+  against 1.21 to 1.29 s), but a single pair before them, with other work beside it, gave −12.2 %.
+- **On the M2, `bt` is within the noise.** The runs overlap: 0.99 to 1.10 s against 0.98 to 1.02 s.
+
 ## Reproducing
 
 Build in the ESP-IDF v5.3.6 container from the table above. For an example, copy it out of
@@ -605,7 +653,7 @@ docker run --rm -v "$PWD":/project -w /project/tools/cryptobench \
   espressif/idf:v5.3.6@sha256:cee52f0c4fdaf088992a7a739f5993154e95cf1d3ab61c24f5b40e6d56a3a070 \
   idf.py -B build-esp32s3 -D SDKCONFIG=build-esp32s3/sdkconfig \
   -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.defaults.nohw" set-target esp32s3 build
-.venv/bin/python tools/idle_skip/measure.py /tmp/before /tmp/after --pairs 3
+.venv/bin/python tools/idle_skip/measure.py /tmp/before /tmp/after --pairs 3 idle modem bt wifi s3
 ```
 
 `tools/cryptobench/sdkconfig.defaults.esp32s3` is the S3's part of the configuration, which
@@ -615,6 +663,25 @@ a workflow on `push` to a temporary branch, whose log was read and the branch de
 variable and runs it (`exec env XTENSA_JIT_HOT=0 /tmp/after "$@"`), with `s3 wifi idle` as the
 workloads. The builds at the merges in between change the `rev` of every esp32sim dependency in a
 copy of `runner/` and run `cargo update` for those crates there.
+
+### Native loads and stores on the classic ESP32 (#415)
+
+As for the native code on x86-64, with the "before" build from the runner at `f71e6505`, the commit
+before #415 moved the pin, and with `crypto`'s image, `tools/cryptobench` built for the classic
+ESP32:
+
+```sh
+mkdir /tmp/before-src && git archive f71e6505 runner | tar -x -C /tmp/before-src
+(cd /tmp/before-src/runner && cargo build --release --locked) &&
+  cp /tmp/before-src/runner/target/release/esp32tl-runner /tmp/before
+(cd runner && cargo build --release --locked) && cp runner/target/release/esp32tl-runner /tmp/after
+docker run --rm -v "$PWD":/project -w /project/tools/cryptobench \
+  espressif/idf:v5.3.6@sha256:cee52f0c4fdaf088992a7a739f5993154e95cf1d3ab61c24f5b40e6d56a3a070 \
+  idf.py -B build-esp32 -D SDKCONFIG=build-esp32/sdkconfig \
+  -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.defaults.nohw" set-target esp32 build
+.venv/bin/python tools/idle_skip/measure.py /tmp/before /tmp/after --pairs 3 idle modem bt wifi crypto
+.venv/bin/python scripts/check-determinism.py
+```
 
 ### CASIC probe (#333)
 

@@ -4,8 +4,8 @@ version = 4
 
 [[package]]
 name = "emu-core"
-version = "0.4.0"
-source = "git+https://github.com/mikroverk/esp32sim?rev=5f5bc3414096baccdae23b1a2337aec0b02520e3#5f5bc3414096baccdae23b1a2337aec0b02520e3"
+version = "0.5.0"
+source = "git+https://github.com/mikroverk/esp32sim?rev=7b6559d7c727f5fff016cb89bc402ec668623d4d#7b6559d7c727f5fff016cb89bc402ec668623d4d"
 
 [[package]]
 name = "errno"
@@ -19,16 +19,16 @@ dependencies = [
 
 [[package]]
 name = "esp-periph"
-version = "0.4.0"
-source = "git+https://github.com/mikroverk/esp32sim?rev=5f5bc3414096baccdae23b1a2337aec0b02520e3#5f5bc3414096baccdae23b1a2337aec0b02520e3"
+version = "0.5.0"
+source = "git+https://github.com/mikroverk/esp32sim?rev=7b6559d7c727f5fff016cb89bc402ec668623d4d#7b6559d7c727f5fff016cb89bc402ec668623d4d"
 dependencies = [
  "emu-core",
 ]
 
 [[package]]
 name = "esp-soc"
-version = "0.4.0"
-source = "git+https://github.com/mikroverk/esp32sim?rev=5f5bc3414096baccdae23b1a2337aec0b02520e3#5f5bc3414096baccdae23b1a2337aec0b02520e3"
+version = "0.5.0"
+source = "git+https://github.com/mikroverk/esp32sim?rev=7b6559d7c727f5fff016cb89bc402ec668623d4d#7b6559d7c727f5fff016cb89bc402ec668623d4d"
 dependencies = [
  "emu-core",
  "esp-periph",
@@ -36,8 +36,8 @@ dependencies = [
 
 [[package]]
 name = "esp32"
-version = "0.4.0"
-source = "git+https://github.com/mikroverk/esp32sim?rev=5f5bc3414096baccdae23b1a2337aec0b02520e3#5f5bc3414096baccdae23b1a2337aec0b02520e3"
+version = "0.5.0"
+source = "git+https://github.com/mikroverk/esp32sim?rev=7b6559d7c727f5fff016cb89bc402ec668623d4d#7b6559d7c727f5fff016cb89bc402ec668623d4d"
 dependencies = [
  "emu-core",
  "esp-periph",
@@ -47,8 +47,8 @@ dependencies = [
 
 [[package]]
 name = "esp32c3"
-version = "0.4.0"
-source = "git+https://github.com/mikroverk/esp32sim?rev=5f5bc3414096baccdae23b1a2337aec0b02520e3#5f5bc3414096baccdae23b1a2337aec0b02520e3"
+version = "0.5.0"
+source = "git+https://github.com/mikroverk/esp32sim?rev=7b6559d7c727f5fff016cb89bc402ec668623d4d#7b6559d7c727f5fff016cb89bc402ec668623d4d"
 dependencies = [
  "emu-core",
  "esp-periph",
@@ -58,8 +58,8 @@ dependencies = [
 
 [[package]]
 name = "esp32c6"
-version = "0.4.0"
-source = "git+https://github.com/mikroverk/esp32sim?rev=5f5bc3414096baccdae23b1a2337aec0b02520e3#5f5bc3414096baccdae23b1a2337aec0b02520e3"
+version = "0.5.0"
+source = "git+https://github.com/mikroverk/esp32sim?rev=7b6559d7c727f5fff016cb89bc402ec668623d4d#7b6559d7c727f5fff016cb89bc402ec668623d4d"
 dependencies = [
  "emu-core",
  "esp-periph",
@@ -69,8 +69,8 @@ dependencies = [
 
 [[package]]
 name = "esp32p4"
-version = "0.4.0"
-source = "git+https://github.com/mikroverk/esp32sim?rev=5f5bc3414096baccdae23b1a2337aec0b02520e3#5f5bc3414096baccdae23b1a2337aec0b02520e3"
+version = "0.5.0"
+source = "git+https://github.com/mikroverk/esp32sim?rev=7b6559d7c727f5fff016cb89bc402ec668623d4d#7b6559d7c727f5fff016cb89bc402ec668623d4d"
 dependencies = [
  "emu-core",
  "esp-periph",
@@ -81,8 +81,8 @@ dependencies = [
 
 [[package]]
 name = "esp32s3"
-version = "0.4.0"
-source = "git+https://github.com/mikroverk/esp32sim?rev=5f5bc3414096baccdae23b1a2337aec0b02520e3#5f5bc3414096baccdae23b1a2337aec0b02520e3"
+version = "0.5.0"
+source = "git+https://github.com/mikroverk/esp32sim?rev=7b6559d7c727f5fff016cb89bc402ec668623d4d#7b6559d7c727f5fff016cb89bc402ec668623d4d"
 dependencies = [
  "emu-core",
  "esp-periph",
@@ -92,8 +92,8 @@ dependencies = [
 
 [[package]]
 name = "esp32s31"
-version = "0.4.0"
-source = "git+https://github.com/mikroverk/esp32sim?rev=5f5bc3414096baccdae23b1a2337aec0b02520e3#5f5bc3414096baccdae23b1a2337aec0b02520e3"
+version = "0.5.0"
+source = "git+https://github.com/mikroverk/esp32sim?rev=7b6559d7c727f5fff016cb89bc402ec668623d4d#7b6559d7c727f5fff016cb89bc402ec668623d4d"
 dependencies = [
  "emu-core",
  "esp-periph",
@@ -126,8 +126,8 @@ checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
 
 [[package]]
 name = "riscv-rv32"
-version = "0.4.0"
-source = "git+https://github.com/mikroverk/esp32sim?rev=5f5bc3414096baccdae23b1a2337aec0b02520e3#5f5bc3414096baccdae23b1a2337aec0b02520e3"
+version = "0.5.0"
+source = "git+https://github.com/mikroverk/esp32sim?rev=7b6559d7c727f5fff016cb89bc402ec668623d4d#7b6559d7c727f5fff016cb89bc402ec668623d4d"
 dependencies = [
  "emu-core",
 ]
@@ -169,8 +169,8 @@ dependencies = [
 
 [[package]]
 name = "xtensa-lx7"
-version = "0.4.0"
-source = "git+https://github.com/mikroverk/esp32sim?rev=5f5bc3414096baccdae23b1a2337aec0b02520e3#5f5bc3414096baccdae23b1a2337aec0b02520e3"
+version = "0.5.0"
+source = "git+https://github.com/mikroverk/esp32sim?rev=7b6559d7c727f5fff016cb89bc402ec668623d4d#7b6559d7c727f5fff016cb89bc402ec668623d4d"
 dependencies = [
  "emu-core",
 ]
