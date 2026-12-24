@@ -1271,9 +1271,9 @@ through the bus. The S3's bus had the table before; the classic ESP32's has it f
 
 | Classic ESP32 memory | Compiled loads and stores |
 |---|---|
-| internal SRAM (DRAM, IRAM, the cache RAM), RTC FAST | in the table, but a store into the first 3 bytes of a 256-byte page or across its end goes through a helper |
+| internal SRAM (DRAM from `0x3ffa_e000`, IRAM, the cache RAM), RTC FAST | in the table, but a store into the first 3 bytes of a 256-byte page or across its end goes through a helper |
 | mask ROM, flash pages the PRO CPU's MMU maps wholly inside the flash | loads in the table, stores through a helper |
-| registers, PSRAM, RTC SLOW | through a helper |
+| registers, PSRAM, RTC SLOW, the ROM's data below `0x3ffa_e000` | through a helper |
 
 While the interrupt lines are dirty (`irq_dirty`) a block gets an empty table, so every access of it
 takes the helper, which ends the block there as before. The table is filled when the bus is made,
