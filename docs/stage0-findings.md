@@ -482,9 +482,10 @@ On an Apple M2 Pro laptop (AArch64, macOS) under other work (load average 19 to 
 | `crypto` | 20 | 3 198 794 557 | 20 000 | 0.9225 | 0.7865 | −14.7 % | 9 626 |
 
 - **On x86-64, `crypto` and `wifi` gain clearly.** The medians are 17.22 s of user CPU against
-  15.53 s on `crypto` and 1.12 s against 0.98 s on `wifi`. On `modem` and `bt` they are 0.02 s
-  apart, two steps of the end line's resolution, so those two show no more than that the pin costs
-  nothing there. The log has the medians only, not the single runs.
+  15.53 s on `crypto` and 1.12 s against 0.98 s on `wifi`. `idle` gains less, 1.86 s against 1.77
+  s. On `modem` and `bt` they are 0.02 s apart, two steps of the end line's resolution, so those
+  two show no more than that the pin costs nothing there. The log has the medians only, not the
+  single runs.
 - **On the M2, `crypto`, `idle` and `modem` gain clearly.** The three runs with one runner and the
   three with the other do not overlap: 18.33 to 18.64 s of user CPU against 15.67 to 15.76 s on
   `crypto`, 2.47 to 2.60 against 2.28 to 2.32 on `idle`, 0.79 to 0.83 against 0.71 to 0.73 on

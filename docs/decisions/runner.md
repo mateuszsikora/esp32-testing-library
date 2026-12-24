@@ -13,16 +13,17 @@ the merge of mikroverk/esp32sim#522 on 2026-12-24, upstream's newest merge when 
 
 - **Compiled loads and stores on the classic ESP32 (#521).** The classic chip's bus gives native
   code a table of its memory (`Bus::fast_mem`, `esp32/src/fast_mem.rs`), as the S3's did, so that a
-  compiled load of internal SRAM, mask ROM, RTC FAST or mapped flash, and most stores to SRAM and
-  RTC FAST, are a host access instead of a call of a helper ([native
-  code](../features/runner-technical.md#native-code)). It changes the host's work alone. The table
-  holds pointers into the bus's buffers, taken when the bus is made and when `set_flash_size`
-  replaces the flash, so nothing may replace a buffer afterwards. The runner does not: a power
-  cycle clears SRAM and RTC memory through `load_bytes`, and `write_flash` copies into the flash in
-  place. The runner's user CPU per emulated second fell by 10 % on a busy image and 12 % with
-  `wifi` on CI's x86-64 runner, and by 15 % on the busy image and 10 % on `idle` and `modem` on an
-  M2 Pro, the guest's instructions, slices and console the same with either pin on each host (stage
-  0 findings, "Native loads and stores on the classic ESP32").
+  compiled load of internal SRAM, mask ROM, RTC FAST or a mapped page wholly inside the flash, and
+  most stores to SRAM and RTC FAST, are a host access instead of a call of a helper, except while
+  the interrupt lines are dirty ([native code](../features/runner-technical.md#native-code)). It
+  changes the host's work alone. The table holds pointers into the bus's buffers, taken when the
+  bus is made and when `set_flash_size` replaces the flash, so nothing may replace a buffer
+  afterwards. The runner does not: a power cycle clears SRAM and RTC memory through `load_bytes`,
+  and `write_flash` copies into the flash in place. The runner's user CPU per emulated second fell
+  by 10 % on a busy image and 12 % with `wifi` on CI's x86-64 runner, and by 15 % on the busy image
+  and 10 % on `idle` and `modem` on an M2 Pro, the guest's instructions, slices and console the
+  same with either pin on each host (stage 0 findings, "Native loads and stores on the classic
+  ESP32").
 - **I2C clock stretching (#516).** A device can hold SCL low after a byte (`I2cDevice::stretch_ns`)
   on the S3's, C3's and C6's controller, which then waits, or raises `I2C_TIME_OUT_INT` past the
   firmware's timeout. The default is 0, and `I2cProxy` keeps it, so `--i2c-device`'s devices keep
