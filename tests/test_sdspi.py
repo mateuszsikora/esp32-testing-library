@@ -2,15 +2,16 @@
 board profile's slot (plan M7): the test prepares a FAT image with mtools, the example mounts it
 over SPI, writes, renames and reads its files, and the test reads them back from the image with
 mtools. The same on the ESP32-S3, the ESP32-C3 and the ESP32-C6, whose SD SPI driver reads through
-GP-SPI RX DMA. Also what the card's fault rules do to the example, and what a test that uses the
-`sd_card` fixture out of order sees. Needs `make firmware` (sdspi, and its builds for the three
-chips) and mtools.
+GP-SPI RX DMA, with a fault rule of each kind on the card there too. Also what the card's fault
+rules do to the example on the classic ESP32, and what a test that uses the `sd_card` fixture out
+of order sees. Needs `make firmware` (sdspi, and its builds for the three chips) and mtools.
 """
 
 import itertools
 import json
 import os
 import subprocess
+from collections.abc import Sequence
 from pathlib import Path
 
 import pytest
@@ -20,7 +21,7 @@ from esp32tl.interfaces import RunEnded, SourceError
 from esp32tl.interfaces.console import Console
 from esp32tl.interfaces.gnss import Gnss
 from esp32tl.interfaces.modem import Modem
-from esp32tl.interfaces.sd_card import SdCard
+from esp32tl.interfaces.sd_card import FaultedOperation, SdCard
 from esp32tl.interfaces.uart import Uart
 from esp32tl.units import ms, seconds
 
@@ -59,6 +60,15 @@ def read(image: Path, name: str) -> bytes:
         capture_output=True,
         env={**os.environ, "MTOOLS_SKIP_CHECK": "1"},
     ).stdout
+
+
+def changed_blocks(before: bytes, after: bytes) -> set[int]:
+    """The 512-byte blocks of an image that differ."""
+    return {
+        n
+        for n in range(len(before) // 512)
+        if before[n * 512 : (n + 1) * 512] != after[n * 512 : (n + 1) * 512]
+    }
 
 
 def names(image: Path) -> list[str]:
@@ -187,21 +197,30 @@ def test_a_card_without_a_file_system_does_not_mount(
     assert image.read_bytes() == bytes(1 << 20)
 
 
-def test_read_delays_hold_each_read_on_the_board_s_clock(
-    tmp_path: Path, board: Esp32Sim, sd_card: SdCard, console: Console
-) -> None:
-    image = fat_image(tmp_path / "card.img", {"foo.txt": b"from the test\n"})
+def check_read_delays(
+    image: Path, board: Esp32Sim, sd_card: SdCard, console: Console
+) -> Sequence[FaultedOperation]:
+    """The example with every read 20 ms late, from the power-on; returns its reads."""
+    fat_image(image, {"foo.txt": b"from the test\n"})
     sd_card.insert(image)
     slow = sd_card.delay("read", ms(20))
     board.power_on()
     console.expect_exact("example: Card unmounted", timeout=TIMEOUT)
     reads = slow.hits
-    assert len(reads) > 1
     assert all(io.op == "read" and io.delay == ms(20) and io.action == "delay" for io in reads)
-    # the driver waits for each block before it asks for the next one
-    assert all(b.at - a.at >= ms(20) for a, b in itertools.pairwise(reads))
+    # the driver waits for each block before it asks for the next one, and has it soon after the
+    # delay: within 1.1 ms on the C3
+    gaps = [b.at - a.at for a, b in itertools.pairwise(reads)]
+    assert gaps and ms(20) <= min(gaps) < ms(25)
     assert read(image, "foo.txt") == b"Hello SIMSD!\n"
     assert sd_card.faulted == reads
+    return reads
+
+
+def test_read_delays_hold_each_read_on_the_board_s_clock(
+    tmp_path: Path, board: Esp32Sim, sd_card: SdCard, console: Console
+) -> None:
+    reads = check_read_delays(tmp_path / "card.img", board, sd_card, console)
     assert (
         f"  fault 1: sd_card.delay('read', seconds(0.02)) at 0 s; {len(reads)} operations"
         in board.report().splitlines()
@@ -269,12 +288,7 @@ def test_a_rule_that_observes_changes_nothing_the_firmware_sees(
     assert hits["read"] and not any(written for *_, written in hits["read"])
     writes = hits["write"]
     assert writes and all(written and n == 1 for _, _, n, _, written in writes)
-    before, after = source.read_bytes(), (out / "with.img").read_bytes()
-    changed = {
-        n
-        for n in range(len(before) // 512)
-        if before[n * 512 : (n + 1) * 512] != after[n * 512 : (n + 1) * 512]
-    }
+    changed = changed_blocks(source.read_bytes(), (out / "with.img").read_bytes())
     # a FAT update may write a block as it was; every block that changed was written
     assert changed and changed <= {block for _, block, *_ in writes}
     assert observed["faulted"] == sum(len(op) for op in hits.values())
@@ -297,10 +311,11 @@ def test_a_read_slower_than_the_driver_s_timeout_fails_the_mount_on_the_board_s_
     assert image.read_bytes() == before
 
 
-def test_a_failed_read_of_the_boot_sector_fails_the_mount(
-    tmp_path: Path, board: Esp32Sim, sd_card: SdCard, console: Console
+def check_failed_boot_sector(
+    image: Path, board: Esp32Sim, sd_card: SdCard, console: Console
 ) -> None:
-    image = fat_image(tmp_path / "card.img")
+    """The example with the first read of block 0 failed, from the power-on."""
+    fat_image(image)
     sd_card.insert(image)
     broken = sd_card.fail("read", blocks=0, count=1)
     board.power_on()
@@ -311,6 +326,12 @@ def test_a_failed_read_of_the_boot_sector_fails_the_mount(
     # then polls for one that never comes, and gives up after its 1 s read timeout.
     [timeout] = console.lines("sdmmc_read_blocks failed \\(0x107\\)")
     assert seconds(1) <= timeout.at - io.at < seconds(1.01)
+
+
+def test_a_failed_read_of_the_boot_sector_fails_the_mount(
+    tmp_path: Path, board: Esp32Sim, sd_card: SdCard, console: Console
+) -> None:
+    check_failed_boot_sector(tmp_path / "card.img", board, sd_card, console)
 
 
 def test_fault_rules_are_the_test_s_and_outlast_a_power_cycle(
@@ -437,6 +458,35 @@ def on_chip(chip: str) -> type:
             assert names(image) == ["::/FOO.TXT", "::/NIHAO.TXT"]
             assert read(image, "foo.txt") == b"Hello SIMSD!\n"
             assert read(image, "nihao.txt") == b"Nihao SIMSD!\n"
+
+        def test_read_delays_hold_each_read_on_the_board_s_clock(
+            self, tmp_path: Path, board: Esp32Sim, sd_card: SdCard, console: Console
+        ) -> None:
+            check_read_delays(tmp_path / "card.img", board, sd_card, console)
+
+        def test_rules_that_observe_report_what_the_example_reads_and_writes(
+            self, tmp_path: Path, board: Esp32Sim, sd_card: SdCard, console: Console
+        ) -> None:
+            image = fat_image(tmp_path / "card.img", {"foo.txt": b"from the test\n"})
+            before = image.read_bytes()
+            sd_card.insert(image)
+            reads, writes = sd_card.observe("read"), sd_card.observe("write")
+            board.power_on()
+            console.expect_exact("example: Card unmounted", timeout=TIMEOUT)
+            [mounting] = console.lines("example: Mounting filesystem")
+            [mounted] = console.lines("example: Filesystem mounted")
+            [unmounted] = console.lines("example: Card unmounted")
+            # the boot sector is read during the mount, the files are written after it
+            assert reads.hits[0].blocks == range(0, 1)
+            assert mounting.at < reads.hits[0].at < mounted.at
+            assert all(mounted.at < io.at < unmounted.at and io.written for io in writes.hits)
+            changed = changed_blocks(before, image.read_bytes())
+            assert changed and changed <= {io.blocks.start for io in writes.hits}
+
+        def test_a_failed_read_of_the_boot_sector_fails_the_mount(
+            self, tmp_path: Path, board: Esp32Sim, sd_card: SdCard, console: Console
+        ) -> None:
+            check_failed_boot_sector(tmp_path / "card.img", board, sd_card, console)
 
     Tests.__name__ = Tests.__qualname__ = f"TestOn{chip.upper()}"
     return Tests

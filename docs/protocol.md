@@ -1075,16 +1075,14 @@ with `observe` met as `N operations observed` ([runner](features/runner-user.md#
 The harness's `BoardLink` hands each `sd_op` to the SD card slot, which fails the link on a `fault`
 it never gave and on an `op`, `action` or `delay` that is not that rule's.
 
-The card's clock is the bus's: the board tells the slot the bus cycle at every tick
-(`BoardModel::advance_to`), and a transaction happens at the cycle of the tick before it, which is
-`bus.cycles()` at the register write that starts it (`esp32/src/bus.rs:702-714`, `:378-381`). All the
-bytes of one transaction are at one time. So a delay passes only between transactions, as a
-firmware's driver polls: ESP-IDF's `sdspi` polls a busy card one byte per transaction until its
-timeout, `esp_timer_get_time()` on the same clock, and gives up with `ESP_ERR_TIMEOUT` once
-it has passed (its write timeout is 5 s, its read timeout 1 s). Not on the ESP32-C3, whose bus tells
-the board the cycle only while I2C is active or at a read of GPIO_IN (`esp32c3/src/bus.rs:643-645`,
-`:182`): the card's clock stands still otherwise, and an `sd_op` comes with a `t` that is too early, `0`
-in a firmware that does neither.
+The card's clock is the bus's: the board gives the slot [its
+clock](features/runner-technical.md#the-boards-clock), and a transaction happens at the cycle of the
+tick before it, which is `bus.cycles()` at the register write that starts it
+(`esp32/src/bus.rs:702-714`, `:378-381`). All the bytes of one transaction are at one time. So a
+delay passes only between transactions, as a firmware's driver polls: ESP-IDF's `sdspi` polls a busy
+card one byte per transaction until its timeout, `esp_timer_get_time()` on the same clock, and gives
+up with `ESP_ERR_TIMEOUT` once it has passed (its write timeout is 5 s, its read timeout 1 s). It is
+so on every chip with a card slot, the classic ESP32, the S3, the C3 and the C6.
 
 ### 5.21 `flash_dump` and `flash_dump_ack` *ext* (#131)
 
@@ -1522,19 +1520,18 @@ as `BoardLink`'s bus does, gets the runner's order from it: the firmware's write
 order of the messages.
 
 `i2c_write` and `i2c_read`, from the runner: a write of the guest's to a device, or a read, once the
-transfer has ended: at its STOP, at the next START on the bus, which a repeated START is, or when
-a reset of the chip or the supply going off cuts it short. `data` is what the write carried after
-the pointer's bytes, or what the read read; `register` the pointer the data started at, the one
-the write set or the one it found, `null` for a device without a pointer. A write of the pointer
-alone, as before a read, a write whose pointer is not whole, and a transfer of no data byte send
-nothing: the read that follows says where it started. `t` is the bus cycle the board was last told
-at the transfer's end (`BoardModel::advance_to`), no earlier than the last message the board
-recorded before it nor than the slice boundary before it, so the runner's messages keep their order
-of `t` (section 4). Neither is an
-event: they carry no `seq`, set no block point and nothing answers them, and they reach the peer in
-`t` order with the other messages, before the `sync` of the turn whose block point is at or after
-their `t`. The examples are the expander write and the EEPROM read of `firmware/i2c_devices`, at
-times made up for them.
+transfer has ended: at its STOP, at the next START on the bus, which a repeated START is, or when a
+reset of the chip or the supply going off cuts it short. `data` is what the write carried after the
+pointer's bytes, or what the read read; `register` the pointer the data started at, the one the
+write set or the one it found, `null` for a device without a pointer. A write of the pointer alone,
+as before a read, a write whose pointer is not whole, and a transfer of no data byte send nothing:
+the read that follows says where it started. `t` is [the board's
+clock](features/runner-technical.md#the-boards-clock) at the transfer's end, no earlier than the
+last message the board recorded before it nor than the slice boundary before it, so the runner's
+messages keep their order of `t` (section 4). Neither is an event: they carry no `seq`, set no block
+point and nothing answers them, and they reach the peer in `t` order with the other messages, before
+the `sync` of the turn whose block point is at or after their `t`. The examples are the expander
+write and the EEPROM read of `firmware/i2c_devices`, at times made up for them.
 
 **Power.** When the supply goes off (5.17) every device holds its declared bytes again, the
 contents file of its `--i2c-device`, and its pointer goes back to 0; a transfer under way is sent
@@ -1569,16 +1566,17 @@ there.
 
 `lcd_frame`, from the runner: a complete frame that differs from the one before it, in its size or
 in a byte, or that is the first of its boot, whatever it shows. Every reset of the chip, a
-power-on's, an EN pulse's, a warm one or the guest's own, has the runner compare the next frame
-with nothing. A frame that repeats the one before sends nothing, however often the panel refreshes.
+power-on's, an EN pulse's, a warm one or the guest's own, has the runner compare the next frame with
+nothing. A frame that repeats the one before sends nothing, however often the panel refreshes.
 `width` and `height` are the frame's size in pixels; `digest` is FNV-1a, 64 bits, of its bytes, the
 offset basis `cbf29ce484222325` and the prime `100000001b3`, as 16 lowercase hexadecimal digits, a
-string since a JSON number loses precision above 2⁵³. `t` is the bus cycle the board was last told
-when the frame ended (`BoardModel::advance_to`), no earlier than the last message the board recorded
-before it nor than the slice boundary before it, as for `i2c_write` (5.27). It is not an event: it
-carries no `seq`, sets no block point and nothing answers it, and it reaches the peer in `t` order
-with the other messages, before the `sync` of the turn whose block point is at or after its `t`. The
-example is `firmware/rgb_panel`'s first frame, at a time made up for it.
+string since a JSON number loses precision above 2⁵³. `t` is [the board's
+clock](features/runner-technical.md#the-boards-clock) when the frame ended, no earlier than the last
+message the board recorded before it nor than the slice boundary before it, as for `i2c_write`
+(5.27). It is not an event: it carries no `seq`, sets no block point and nothing answers it, and it
+reaches the peer in `t` order with the other messages, before the `sync` of the turn whose block
+point is at or after its `t`. The example is `firmware/rgb_panel`'s first frame, at a time made up
+for it.
 
 `lcd_read`, from the peer in its turn, asks for the pixels of the last `lcd_frame` the runner has
 sent. Like `flash_dump` (5.21) it carries no `t` and does not go into the input queue: the runner
@@ -1943,8 +1941,8 @@ Section 4.1 of the plan is superseded by this document. What changed, and why:
     way is that board callbacks cannot reach the bus, which `uart_cfg`, the drop warnings and `adc`
     need; the run loop's slices give it to them and stop for `B` as well. For #11 this means:
     `SocketBoard` implements `uses_uart_pins`, `uart_tx` and `gpio_output_at` (recording only),
-    not `uart_rx`, `next_deadline` or `advance_to` (which #126 and #423 add, `next_deadline` as the far
-    future: 6.1); bytes reach the chip through
+    not `uart_rx`, `next_deadline` or `advance_to` (which #126, #423 and #425 add, `next_deadline` as
+    the far future, 6.1, and `uart_rx` for its cycle alone, item 20); bytes reach the chip through
     each port's `Uart` from the run loop (5.8); no `sync` between turns; `Unimplemented` and
     `Exceptions` go into `stats.end`, not `warn`. The WFI test case stays, as a test of the slices.
     #23 adds `input_levels`, `take_edges` and `released_inputs` for GPIO inputs (item 16).
@@ -1983,12 +1981,13 @@ Section 4.1 of the plan is superseded by this document. What changed, and why:
 19. **The `real` source renews its turn at the next whole emulated millisecond**, not one
     millisecond after each turn as plan M5 has it: the runner ends a slice there anyway (6.1), so
     the source's turns cost no slices of their own (12.3).
-20. **`SocketBoard` implements `advance_to` when it holds an SD card**, from #107, against item
-    10: the card needs the bus's time inside a transaction for the delays of the peer's rules, and
+20. **`SocketBoard` implements `advance_to` when it holds an SD card**, from #107, against item 10:
+    the card needs the bus's time inside a transaction for the delays of the peer's rules, and
     `spi_transfer_pins` carries none. The bus calls it at every tick (`deliver_board_inputs`,
-    `esp32/src/bus.rs:421-423`), but for the C3's (5.20), so no esp32sim change is needed on the
-    others. It only sets the card's
-    clock; GPIO inputs still reach the chip at the slice boundary (item 16).
+    `esp32/src/bus.rs:421-423`), but for the C3's, which gives every tick's cycle in `uart_rx`
+    instead (`esp32c3/src/bus.rs:654`), so from #425 on `SocketBoard` implements that too, and
+    returns no bytes from it. No esp32sim change is needed. Both only set the board's clock; GPIO
+    inputs still reach the chip at the slice boundary (item 16).
 21. **The last stretch of the wait at the block point is a sleep**, found while implementing #28,
     where the plan and #27 had the runner wait on the socket with the time left as the timeout. A
     read's timeout is rounded up to the kernel's tick, 4 ms at Linux's usual 250 Hz, on a wait that

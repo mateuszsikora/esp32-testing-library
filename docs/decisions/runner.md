@@ -49,7 +49,7 @@ Status: decided (#423)
 `SocketBoard::next_deadline` is `Some(VirtualCycle::MAX)`. esp32sim's C3 and C6 skip idle time only
 under a board that names a deadline if it has UART pins, as one that names none may answer at any cycle
 (mikroverk/esp32sim#526). Nothing in the harness's board comes due by itself: the run loop holds the
-peer's bytes and levels and ends a slice at each one's time, `uart_rx` returns nothing, and the SD
+peer's bytes and levels and ends a slice at each one's time, `uart_rx` returns no bytes, and the SD
 card and the I2C devices act only when the guest asks them something. So the far future is the true
 answer, and the slices stay what stops the guest ("The run loop works in slices
 instead of BoardModel::next_deadline"). Without it the new pin alone made an idle C3 4 % and an
@@ -60,13 +60,29 @@ idle step already, the board would have to be told each slice's end, and at that
 that has passed makes the C3's bus poll the board at every tick
 (`tick_with_pins`, `esp32c3/src/bus.rs`).
 
-**Postponed:** the SD card's clock on the C3 (#425). Its bus tells the board the time only with I2C active, at
-a deadline of the board that is due, or at a read of GPIO_IN, so fault rules do not work there
-([the card's clock on the C3](../features/runner-technical.md#the-cards-clock-on-the-c3)). It was so
-before the deadline, and is a fault of its own.
-
 **Rejected:** asking esp32sim to take `None` as "never", because for a board that queues UART
 replies and has no deadline, `None` is how it says that it must be polled.
+
+## The board takes its clock from uart_rx as well as advance_to
+
+Status: decided (#425)
+
+`SocketBoard` sets its clock, which times the SD card's fault rules, from the cycle of
+`BoardModel::advance_to` and from that of `BoardModel::uart_rx`, which returns no bytes. esp32sim's C3
+calls the first only with I2C active, at a deadline of the board that is due, or at a read of
+GPIO_IN, so the card's clock stood at 0 there and any rule ended the run; it calls the second at the
+end of every tick, for a board on UART pins, which the harness's always is
+([the board's clock](../features/runner-technical.md#the-boards-clock)). So the C3 has the times of
+the other chips, exact to the tick, and an idle C3 still skips to its next deadline while a rule is
+active.
+
+**Rejected:** the bus's cycle given to the card before each slice, because its clock would be up to a
+slice behind, 1 ms, and so would a delay's end and an operation's `at`; a deadline of the board that is
+due while the card has rules, because esp32sim then goes on one cycle at a time, idle or not, and a
+rule that only observes could change when interrupts come; and asking esp32sim to call `advance_to` at
+every tick of the C3, because the runner has the cycle without it. That is the ask should esp32sim stop
+calling `uart_rx` at every tick, which
+`chip::tests::card_clock::the_card_s_clock_is_the_bus_s_on_the_c3` would show.
 
 ## esp32sim is pinned past the classic ESP32's fast_mem
 
@@ -1324,15 +1340,15 @@ CMD6 and high speed, CMD23, and locking and write protection: each when a firmwa
 
 Status: decided (#107)
 
-The peer gives the card rules as inputs, `sd_fault` and `sd_clear`, and the card applies them
-within each transaction, as it answers everything else; what a rule did comes back as `sd_op`,
-which is not an event ([protocol 5.20](../protocol.md#520-sd_fault-sd_clear-and-sd_op-ext-107)).
-A rule names an operation (a block read, a block written, an erase), an error or a delay, its
-blocks and a count. A delay is on the bus's clock: the card learns the bus cycle from
-`BoardModel::advance_to`, which the bus calls at every tick, holds a read's data block back with
-0xff and stays busy with 0x00 after a write or an erase, and a firmware polling it sees time pass
-between its transactions, so its own timeouts fire as on a slow card. No esp32sim change was
-needed: `advance_to` exists, and `bus.cycles` moves only in the tick that calls it. A delayed
+The peer gives the card rules as inputs, `sd_fault` and `sd_clear`, and the card applies them within
+each transaction, as it answers everything else; what a rule did comes back as `sd_op`, which is not
+an event ([protocol 5.20](../protocol.md#520-sd_fault-sd_clear-and-sd_op-ext-107)). A rule names an
+operation (a block read, a block written, an erase), an error or a delay, its blocks and a count. A
+delay is on the bus's clock: the card learns the bus cycle from `BoardModel::advance_to`, or on the
+C3 from `uart_rx` ([above](#the-board-takes-its-clock-from-uart_rx-as-well-as-advance_to)), holds a
+read's data block back with 0xff and stays busy with 0x00 after a write or an erase, and a firmware
+polling it sees time pass between its transactions, so its own timeouts fire as on a slow card. No
+esp32sim change was needed: the callbacks exist, and `bus.cycles` moves only in a tick. A delayed
 write or erase is in the image when it starts; the busy is time only. Of the rules an operation
 matches, the one given last applies, so a one-shot rule can be put on top of a lasting one. Rules
 stay through a power cut, a chip reset and a change of card (#106), since they are the test's and

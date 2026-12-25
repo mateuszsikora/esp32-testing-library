@@ -7,7 +7,7 @@ The crate is `runner/`, package `esp32tl-runner`:
 | `runner/src/main.rs` | setup, the run without a peer, and the start and report of the run with one, generic over the chip |
 | `runner/src/chip.rs`, `runner/src/chip/{esp32,esp32s3,esp32c3,esp32c6,esp32p4,esp32s31}.rs` | the chips of `--chip` ([below](#chips)): each one's `Profile`, its `Target` for the setup and its `Guest` for the run loop |
 | `runner/src/cli.rs` | the command line |
-| `runner/src/socket_board.rs` | `SocketBoard`, the `BoardModel` on the chip's pins with `--board`: it records what the guest does, with its bus cycle, for the run loop, holds the GPIO levels the peer drives for the chip to take, hands SPI transactions to the SD card slot, tells it the bus cycle ([on the C3 seldom](#the-cards-clock-on-the-c3)), and records what the peer's fault rules did |
+| `runner/src/socket_board.rs` | `SocketBoard`, the `BoardModel` on the chip's pins with `--board`: it records what the guest does, with its bus cycle, for the run loop, holds the GPIO levels the peer drives for the chip to take, hands SPI transactions to the SD card slot, gives it [the board's clock](#the-boards-clock), and records what the peer's fault rules did |
 | `runner/src/sd_card.rs` | `SdCard`, an SD card in SPI mode, with the peer's fault rules; `Slot`, the slot of `--sd-spi` and the card in it, which the peer's `sd_card` empties and fills; and `CardBoard`, the board that holds the slot alone without `--board` |
 | `runner/src/session.rs` | `Session`, the run loop with a peer: slices, turns, coalescing, pacing, warnings, the Wi-Fi station's Ethernet frames and access point with `--wifi`, the SD card going in and out with `--sd-spi`, `stats` |
 | `runner/src/hci.rs` | `Forwarder`, the `HciController` of `--bt` in esp32sim's VHCI session: it keeps the guest's H4 packets with their bus cycle for the run loop and hands the guest the peer's; `Images`, the `--bt` ELFs, whose hooks follow the app the bootloader started; `sha256`, of each ELF file |
@@ -356,23 +356,34 @@ the write and the erase go to the image.
 reached it, it clears it. A card not selected returns 0xff from `transfer` before `exchange`, as
 before. Every command clears `access` along with `out`, as it ends a read under way.
 
-`now` is the card's clock, in bus cycles: `SocketBoard::advance_to(cycle)`, which the bus calls at
-every tick through `advance_inputs_with_clock` in `deliver_board_inputs`
-(`esp32/src/bus.rs:421-423`, `:702-714`), passes it through `Slot::advance` to `SdCard::advance`. `bus.cycles` changes only
-in `tick`, so at the register write that starts a transaction (`run_gp_spi`, `:378-381`) `now` is
-`bus.cycles`. `CardBoard`, without `--board`, has no `advance_to`: no rule can reach its card.
+`now` is the card's clock, in bus cycles: `SocketBoard::tick(cycle)` passes [the board's
+clock](#the-boards-clock) through `Slot::advance` to `SdCard::advance`. At the register write that
+starts a transaction (`run_gp_spi`, `esp32/src/bus.rs:378-381`; `deliver_spi2_transfer`,
+`esp32c3/src/bus.rs:247-252`) `now` is `bus.cycles`. `CardBoard`, without `--board`, keeps no clock:
+no rule can reach its card.
 
-#### The card's clock on the C3
+#### The board's clock
 
-The S3's and the C6's bus calls `advance_to` at every tick too (`esp32s3/src/bus.rs:1012`,
-`esp32c6/src/bus.rs:733`). The C3's calls it only in a tick with the I2C controller active or a
-deadline of the board due (`tick_with_pins`, `esp32c3/src/bus.rs:643-645`), which `SocketBoard`'s
-never is, and at a read of GPIO_IN (`:182`). A firmware that does neither leaves the card's clock at 0,
-so a rule there does not work: `Faulted::cycle` is 0, and the harness refuses the `sd_op` as earlier
-than the messages before it (`the runner sent sd_op at 0 ns after a message at 59320375 ns`, with
-ESP-IDF's `sdspi` and any of `fail`, `delay` and `observe`); a `delay` would not end either, as `now`
-never reaches its time. A card without rules reads no clock and works. It was so before #423 as well,
-with no deadline on the board; #425 is to fix it.
+`SocketBoard::tick` sets the clock of the card, of the I2C devices and of the RGB panel's frames. Two
+of esp32sim's callbacks call it, because no single one comes at every tick of the devices on every chip:
+
+| Callback | Classic ESP32 | S3 | C3 | C6 | P4, S31 |
+|---|---|---|---|---|---|
+| `advance_to(cycle)`, on a board with GPIO edges | every tick (`deliver_board_inputs`, `esp32/src/bus.rs:421-423`, `:708`) | every flush of its ticks (`tick_impl`, `esp32s3/src/bus.rs:1012`) | only a tick with the I2C controller active or a deadline of the board due, which `SocketBoard`'s never is (`tick_with_pins`, `esp32c3/src/bus.rs:643-645`), and a read of GPIO_IN (`:182`) | every tick (`esp32c6/src/bus.rs:733`) | every tick |
+| `uart_rx(cycle)`, on a board with UART pins | every tick (`:709`) | every flush (`:1018`) | every tick, at its end (`:654`, `:383`) | every tick (`:742`) | never |
+
+`uart_rx` returns no bytes, since the run loop delivers them; it is there for the C3, whose card had
+a clock that stood at 0 without it, so that any fault rule ended the run (#425). Where both come in
+a tick they give the same `bus.cycles`. On the S31 `advance_to` counts nanoseconds, but the P4 and
+the S31 have no card slot and no I2C devices here ([chips](#chips)), so nothing reads the clock
+there.
+
+At a transaction the clock is `bus.cycles` on each of the four. `bus.cycles` changes only in `tick`,
+which on the classic ESP32, the C3 and the C6 reaches the board each time. The S3's `tick` only counts
+the cycles, until 256 of them have gathered with a device active and up to 32 768 with none
+(`MAX_TICK_DEFER`, `QUIET_TICK_DEFER`, `esp32s3/src/bus.rs:162-168`, `:913-921`), so the clock lies
+behind in between; but the bus flushes them before every read and write of a device's register
+(`:513`, `:551`), and `Guest::run_until` does at the end of a slice (`runner/src/chip/esp32s3.rs`).
 
 ESP-IDF's `sdspi` scans the bytes it clocked with a command, and the two after a block's CRC, for
 the start token alone (`start_command_read_blocks`), and only `poll_data_token` looks at anything
@@ -442,38 +453,40 @@ the end, which `Session::take_turn` checked already; `power_off` drops the trans
 restores the declared cells and `at` 0.
 
 Every transfer the proxy ends goes into the board's log as `Recorded::I2c` (`Recorder::i2c`), at the
-cycle `advance_to` last gave `i2c::Devices::now`, raised to the cycle of the last entry in the log
-and to `Recorder::taken_at`, the slice boundary `Session::collect` last took the log at, so that
-the messages stay in the order of the bus's time even when esp32sim recorded a UART byte later in
-the same tick, or the guest started a transaction before the first tick of a slice. esp32sim calls `advance_to` on every tick on the classic ESP32, the S3 and the C6,
-whose `board_edges` `SocketBoard::uses_gpio_edges` sets, and on the C3 while the controller is
-active. The run loop sends each as `i2c_write` or `i2c_read` (`protocol::i2c_transfer`); neither is
-an event. Before every reset, the guest's own, an EN pulse, a warm reset, and before the supply goes
-off, `Session::end_i2c` ends the transfers under way at the bus's current cycle, so they go out
-before the `reset`; `power_off` then restores each device. The peer's `i2c_set` is an
-`Input::I2cSet` (a `HeldSet`): `apply_inputs` drops it with the supply off, else queues it in
-`Session::held_sets`, and `apply_held_sets`, at the start of every `apply_inputs` and after each new
-set, puts each into its device when `Device::busy` is false and no earlier set for the device still
-waits. Each set ends in an `Item::I2cSetAck`, `applied` or not, at the boundary's cycle, sent as
-`i2c_set_ack`; `power_off` drops the sets still waiting, after `end_i2c` and the restore.
+cycle `SocketBoard::tick` last gave `i2c::Devices::now`, raised to the cycle of the last entry in
+the log and to `Recorder::taken_at`, the slice boundary `Session::collect` last took the log at, so
+that the messages stay in the order of the bus's time even when esp32sim recorded a UART byte later
+in the same tick, or the guest started a transaction before the first tick of a slice.
+`SocketBoard::tick` ([the board's clock](#the-boards-clock)) comes before the I2C controller's own
+work in every tick of the devices in which the controller is active. The run loop sends each as
+`i2c_write` or `i2c_read` (`protocol::i2c_transfer`); neither is an event. Before every reset, the
+guest's own, an EN pulse, a warm reset, and before the supply goes off, `Session::end_i2c` ends the
+transfers under way at the bus's current cycle, so they go out before the `reset`; `power_off` then
+restores each device. The peer's `i2c_set` is an `Input::I2cSet` (a `HeldSet`): `apply_inputs` drops
+it with the supply off, else queues it in `Session::held_sets`, and `apply_held_sets`, at the start
+of every `apply_inputs` and after each new set, puts each into its device when `Device::busy` is
+false and no earlier set for the device still waits. Each set ends in an `Item::I2cSetAck`,
+`applied` or not, at the boundary's cycle, sent as `i2c_set_ack`; `power_off` drops the sets still
+waiting, after `end_i2c` and the restore.
 
 ### The RGB panel
 
-`runner/src/display.rs` keeps the panel on the ESP32-S3's LCD_CAM RGB interface. esp32sim's S3
-calls `BoardModel::lcd_frame(w, h, rgb565)` from `dma_lcd_step` each time `w * h * bpp` bytes have
-come out of the FIFO the engine fills from GDMA (`esp32s3/src/bus/dma.rs:713-763`), with `bpp` 2
-for a 16-bit bus and 1 for an 8-bit one, and raises `LCD_VSYNC_INT`; the other chips never call it.
+`runner/src/display.rs` keeps the panel on the ESP32-S3's LCD_CAM RGB interface. esp32sim's S3 calls
+`BoardModel::lcd_frame(w, h, rgb565)` from `dma_lcd_step` each time `w * h * bpp` bytes have come
+out of the FIFO the engine fills from GDMA (`esp32s3/src/bus/dma.rs:713-763`), with `bpp` 2 for a
+16-bit bus and 1 for an 8-bit one, and raises `LCD_VSYNC_INT`; the other chips never call it.
 `SocketBoard::lcd_frame` hands the frame to `Recorder::lcd_frame` with the cycle of the board's last
-tick, `SocketBoard::now`, which `advance_to` sets: the hook is given no cycle, and esp32sim calls
-`advance_to` at every tick of the S3, before the peripherals' work in it (`esp32s3/src/bus.rs:1012`).
-`display::Panel::frame` compares the frame with the last one, its size and its bytes, and returns
-a `display::Frame` (`width`, `height`, `digest`, `pixels` in an `Rc<Vec<u8>>`) only for one that
-differs, or the first since `Panel::forget`; the digest, `display::digest`, is FNV-1a of 64 bits,
-computed for a change only. `Recorder::lcd_frame` logs it as `Recorded::Lcd`, its cycle raised to
-the log's last and to `taken_at`, as an I2C transfer's (`Recorder::no_earlier`).
-`Session::process_pending` sends each as `lcd_frame` (`protocol::lcd_frame`), not an event, and
-keeps the frame in `Session::shown`. `Session::reset`, which every reset goes through, the
-power-on of the supply's return among them, calls `Panel::forget`.
+tick, `SocketBoard::now`, which `SocketBoard::tick` sets: the hook is given no cycle, and esp32sim
+calls `advance_to` at every flush of the S3's ticks, before the peripherals' work in it
+(`esp32s3/src/bus.rs:1012`). `display::Panel::frame` compares the frame with the last one, its size
+and its bytes, and returns a `display::Frame` (`width`, `height`, `digest`, `pixels` in an
+`Rc<Vec<u8>>`) only for one that differs, or the first since `Panel::forget`; the digest,
+`display::digest`, is FNV-1a of 64 bits, computed for a change only. `Recorder::lcd_frame` logs it
+as `Recorded::Lcd`, its cycle raised to the log's last and to `taken_at`, as an I2C transfer's
+(`Recorder::no_earlier`). `Session::process_pending` sends each as `lcd_frame`
+(`protocol::lcd_frame`), not an event, and keeps the frame in `Session::shown`. `Session::reset`,
+which every reset goes through, the power-on of the supply's return among them, calls
+`Panel::forget`.
 
 `Session::take_turn` answers `lcd_read { path }` where it reads it, as `flash_dump`: with a frame in
 `shown`, `write_whole` writes its pixels to `path.partial` and renames it; `protocol::lcd_read_ack`
@@ -1363,10 +1376,10 @@ same interrupts at the same cycles.
 `esp32c6/src/soc.rs:109`). The harness's board is one, so `SocketBoard::next_deadline` is
 `Some(VirtualCycle::MAX)`: never. That is true of it because nothing waits in the board while `run`
 runs. The peer's bytes and levels wait in `Session` and reach the chip at the boundary they come due
-at (`deliver`, `take_gpio_inputs`), where a slice ends; `uart_rx` stays esp32sim's default, no bytes;
+at (`deliver`, `take_gpio_inputs`), where a slice ends; `uart_rx` returns no bytes;
 and the SD card and the I2C devices have nothing to raise: they act only in a transaction the guest
-starts. That a delay of the card compares its times with a clock that stands still on the C3
-([above](#the-cards-clock-on-the-c3)) is no different with a deadline or without. With `None` instead,
+starts, and a delay of the card is a time it compares with [its clock](#the-boards-clock) then, which
+goes on without a deadline. With `None` instead,
 the new pin alone saves nothing under the harness and costs 4 to 8 % more on an idle guest (stage 0
 findings, "Idle skip on the ESP32-C3 and the ESP32-C6"). A board that comes to hold something back
 between two slices must count it in the deadline. On the other chips the far future changes nothing:
@@ -1934,6 +1947,10 @@ and in `tests/test_runner_link.py` against the real binary. The rest:
   GPIO changes of watched pins, enable-only changes included; and the peer's levels and releases
   it hands the chip, in order, with `input_levels` after them; and, with a card in the slot, the
   bus cycle from `advance_to` on a rule's report, which goes into the log.
+  `runner/src/chip/tests.rs::card_clock` runs the card's clock on esp32sim's own buses, on the
+  classic ESP32, the S3, the C3 and the C6, with a guest that sleeps and one that runs, neither with
+  I2C or a read of GPIO: a delayed read is stamped with the bus's cycle, and its block comes at the
+  delay's end and not before.
 - `runner/src/transport/tests.rs`: lines both ways over a socket pair, a line over 1 MiB, the
   `--peer-timeout` on a read and on a write the peer does not read, a signal ending a blocked
   read, a write cut short by a signal that goes on once `closing` is called, the teardown limit,
@@ -2116,23 +2133,21 @@ with the card on ESP-IDF's `sdspi` example, through the backend: a FAT image the
 writes and reads, one without a file system, and an empty slot; `tests/test_sd_remount.py` takes
 the card out of `sd_remount` and puts cards in while it runs. They check no runner line either;
 the card's image errors and its lines on stderr are not covered.
-`examples/sd_data_logger/tests/test_logger.py` runs the fault rules on the real binary through
-the backend: a failed read and a failed write, a write busy within ESP-IDF's timeout and one busy
-past it, with the firmware's timeouts on the board's clock; `tests/test_sdspi.py`, reads held on
-that clock, a slow and a failed read that fail the mount, and rules that outlast a power cycle and
-a chip reset; `tests/test_sd_remount.py`, a rule that stays through a change of card. An erase rule and a multiple block operation on a real image are
-not covered: what `sdspi` clocks around a CMD18 comes from its source at ESP-IDF v5.3.6, in the unit
-test above.
-`tests/test_http_request.py`
-runs the real binary with `--wifi` on ESP-IDF's `http_request` example, through the backend and
-the harness's network: a fetch, a rejoin after the access point goes off and comes back, no access
-point, a wrong passphrase. It checks no runner line either; the `Wi-Fi` lines on stderr, the
-`--wifi-nearby` networks in a real scan, frames dropped by the relay or the receive ring, and an
-access point that leaves during a chip reset are not covered. No test runs the real binary with
-`--bt`: at esp32sim's pin the Classic firmware the harness's controller (the `bt` fixture,
-[bluetooth-peer-technical.md](bluetooth-peer-technical.md)) is for cannot enable its controller
-(above). The `Bluetooth controller` line on stderr is not
-covered.
+`examples/sd_data_logger/tests/test_logger.py` runs the fault rules on the real binary through the
+backend: a failed read and a failed write, a write busy within ESP-IDF's timeout and one busy past
+it, with the firmware's timeouts on the board's clock; `tests/test_sdspi.py`, reads held on that
+clock, a slow and a failed read that fail the mount, and rules that outlast a power cycle and a chip
+reset, and on the S3, the C3 and the C6 a rule of each kind; `tests/test_sd_remount.py`, a rule that
+stays through a change of card. An erase rule and a multiple block operation on a real image are not
+covered: what `sdspi` clocks around a CMD18 comes from its source at ESP-IDF v5.3.6, in the unit
+test above. `tests/test_http_request.py` runs the real binary with `--wifi` on ESP-IDF's
+`http_request` example, through the backend and the harness's network: a fetch, a rejoin after the
+access point goes off and comes back, no access point, a wrong passphrase. It checks no runner line
+either; the `Wi-Fi` lines on stderr, the `--wifi-nearby` networks in a real scan, frames dropped by
+the relay or the receive ring, and an access point that leaves during a chip reset are not covered.
+No test runs the real binary with `--bt`: at esp32sim's pin the Classic firmware the harness's
+controller (the `bt` fixture, [bluetooth-peer-technical.md](bluetooth-peer-technical.md)) is for
+cannot enable its controller (above). The `Bluetooth controller` line on stderr is not covered.
 
 ## See also
 

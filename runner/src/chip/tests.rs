@@ -1579,6 +1579,133 @@ mod idle_skip {
     }
 }
 
+/// The harness's board on each chip with a card slot, on esp32sim's own bus: the card's clock is the
+/// cycle of the bus's last tick, whether the guest sleeps or runs, so a rule's report is stamped with
+/// the cycle its operation starts at and a delay ends at its time. The guest has no I2C and reads no
+/// GPIO, which is all that makes the C3's bus call `BoardModel::advance_to`.
+macro_rules! card_clock_test {
+    ($name:ident, $machine:ty, $entry:expr, $asleep:expr, $busy:expr) => {
+        #[test]
+        fn $name() {
+            let ms = <$machine as Target>::PROFILE.cpu_hz / 1000;
+            for program in [&$asleep[..], &$busy[..]] {
+                let mut m = <$machine as Target>::new(4 << 20);
+                let shared = Shared::default();
+                let slot = slot_with_a_card();
+                let board = SocketBoard::new(shared.clone(), Some(slot.clone()));
+                Target::install_board(&mut m, Some(Box::new(board)));
+                m.bus.load_bytes($entry, program).unwrap();
+                m.cores[0].pc = $entry;
+                command(&mut *m.bus.board, 0, 0);
+                command(&mut *m.bus.board, 8, 0x1aa);
+                for _ in 0..2 {
+                    command(&mut *m.bus.board, 55, 0);
+                    command(&mut *m.bus.board, 41, 1 << 30);
+                }
+                let delay = 2_000_000;
+                slot.borrow_mut().install(sd_card::Fault {
+                    id: 1,
+                    op: sd_card::Op::Read,
+                    action: sd_card::Action::Delay(delay),
+                    blocks: None,
+                    count: None,
+                });
+                assert!(matches!(Guest::run_until(&mut m, 3 * ms), Stop::Halted));
+                let started = Guest::cycles(&m);
+                assert!(started >= 3 * ms);
+                command(&mut *m.bus.board, 17, 3);
+                let stamped: Vec<_> = shared.borrow().log.iter().map(Recorded::cycle).collect();
+                assert_eq!(stamped, [started]);
+                let ends = started + crate::protocol::cycles(delay);
+                assert!(matches!(
+                    Guest::run_until(&mut m, ends - ms / 10),
+                    Stop::Halted
+                ));
+                assert_eq!(clock_out(&mut *m.bus.board, &[0xff; 4]), [0xff; 4]);
+                assert!(matches!(Guest::run_until(&mut m, ends), Stop::Halted));
+                assert_eq!(
+                    clock_out(&mut *m.bus.board, &[0xff; 4]),
+                    [0xff, 0xfe, 0, 0],
+                    "the start token and the block"
+                );
+            }
+        }
+    };
+}
+mod card_clock {
+    use super::*;
+    use crate::sd_card;
+    use crate::socket_board::{Recorded, Shared, SocketBoard};
+    use esp_soc::board::{BoardModel, SpiPins};
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    const WIRING: sd_card::Wiring = sd_card::Wiring {
+        sclk: 5,
+        mosi: 4,
+        miso: 6,
+        cs: 1,
+    };
+    /// `j .`
+    const XTENSA_BUSY: [u8; 3] = [0x06, 0xff, 0xff];
+    const RISCV_BUSY: [u8; 4] = [0x6f, 0x00, 0x00, 0x00];
+
+    fn slot_with_a_card() -> sd_card::Shared {
+        let mut slot = sd_card::Slot::new(WIRING);
+        let store = esp_periph::sdmmc::MemStore(vec![0; sd_card::UNIT as usize]);
+        slot.insert("card", Box::new(store)).unwrap();
+        Rc::new(RefCell::new(slot))
+    }
+
+    fn clock_out(board: &mut dyn BoardModel, tx: &[u8]) -> Vec<u8> {
+        let pins = SpiPins {
+            sclk: 1 << WIRING.sclk,
+            mosi: 1 << WIRING.mosi,
+            miso: Some(WIRING.miso),
+            cs: 1 << WIRING.cs,
+        };
+        board.spi_transfer_pins(2, pins, tx, tx.len())
+    }
+
+    /// A command, and the eight bytes after it, which are any answer but a data block.
+    fn command(board: &mut dyn BoardModel, index: u8, arg: u32) {
+        let mut tx = vec![0x40 | index];
+        tx.extend(arg.to_be_bytes());
+        tx.push(sd_card::crc7(&tx) << 1 | 1);
+        tx.resize(6 + 8, 0xff);
+        clock_out(board, &tx);
+    }
+
+    card_clock_test!(
+        the_card_s_clock_is_the_bus_s_on_the_esp32,
+        ::esp32::Machine,
+        0x4008_0000,
+        XTENSA_WAIT,
+        XTENSA_BUSY
+    );
+    card_clock_test!(
+        the_card_s_clock_is_the_bus_s_on_the_s3,
+        ::esp32s3::Machine,
+        0x4038_0000,
+        XTENSA_WAIT,
+        XTENSA_BUSY
+    );
+    card_clock_test!(
+        the_card_s_clock_is_the_bus_s_on_the_c3,
+        ::esp32c3::Machine,
+        0x4038_0000,
+        RISCV_WAIT,
+        RISCV_BUSY
+    );
+    card_clock_test!(
+        the_card_s_clock_is_the_bus_s_on_the_c6,
+        ::esp32c6::Machine,
+        0x4080_0000,
+        RISCV_WAIT,
+        RISCV_BUSY
+    );
+}
+
 /// An open-drain output that is HIGH drives nothing (mikroverk/esp32sim#540): the guest reads its
 /// pad's pull, or the level the peer drives. The harness's board is still told what the GPIO
 /// registers say, output enabled and latch 1, so `gpio_out` is what it was. `$pad` is GPIO 5's IO_MUX

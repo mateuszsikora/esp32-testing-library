@@ -872,9 +872,9 @@ tracks each gap.
   on the S3, C3 and C6 from the pin `2601f2a` on (mikroverk/esp32sim#462): ESP-IDF's `sdspi`
   example, unmodified, mounts the card, writes and reads its files on all three
   (`tests/test_sdspi.py`). Before it, those reads never reached memory and the card's
-  initialisation timed out (`sdmmc_card_init failed (0x107)`). The peer's fault rules (`sd_fault`) do
-  not work on the C3: esp32sim seldom tells the board the time there, so an `sd_op` comes stamped too
-  early ([why](runner-technical.md#the-cards-clock-on-the-c3)).
+  initialisation timed out (`sdmmc_card_init failed (0x107)`). The peer's fault rules (`sd_fault`)
+  work on all four chips, at the same precision: an operation's time is the cycle of the bus's last
+  tick, and a delay ends at its cycle.
 - **I2C devices.** `--i2c-device` works on the classic ESP32 and the S3, whose two I2C
   controllers each find the device when the guest routes them to its pins, and on the C3 and the
   C6, with one controller. esp32sim's P4 and S31 set no pins on their I2C controllers, so a device

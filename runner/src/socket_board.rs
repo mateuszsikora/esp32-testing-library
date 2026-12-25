@@ -1,36 +1,42 @@
 //! `SocketBoard`, the board on the runner's socket (protocol 6.1). Its callbacks get no access to
 //! the bus, so they do no socket work: they record what the guest did, with its bus cycle, into a
 //! log the run loop takes between slices. Received bytes do not go through the board either
-//! (`uart_rx`): the run loop delivers them to each port itself, where it can see the route and
-//! the FIFO, and decides and reports what is dropped. Nor does the board stop the guest for them:
-//! the run loop's slices do, and for the block point (protocol 11.10), so its `next_deadline` is the
-//! far future. GPIO inputs do go through it: the run loop hands the peer's `gpio_in` and `release`
-//! to the board when they come due, and the chip takes them through `take_edges` and
-//! `released_inputs`. With `--sd-spi`, the SD card slot is on its pins as well: the card in it
-//! answers the chip's SPI transactions in the board, which tells it the bus cycle esp32sim last gave
-//! the board (`advance_to`), for the delays of the peer's fault rules: every tick's, but on the C3
-//! only those of a tick with I2C active and of a read of GPIO_IN. Of the card, only the peer's
-//! `sd_card`, `sd_fault` and `sd_clear` and the runner's `sd_card_ack` and `sd_op` go on the socket;
-//! an `sd_op` is recorded after the transaction it happened in.
+//! (`uart_rx` returns none): the run loop delivers them to each port itself, where it can see the
+//! route and the FIFO, and decides and reports what is dropped. Nor does the board stop the guest
+//! for them: the run loop's slices do, and for the block point (protocol 11.10), so its
+//! `next_deadline` is the far future. GPIO inputs do go through it: the run loop hands the peer's
+//! `gpio_in` and `release` to the board when they come due, and the chip takes them through
+//! `take_edges` and `released_inputs`. With `--sd-spi`, the SD card slot is on its pins as well: the
+//! card in it answers the chip's SPI transactions in the board, which gives it the board's clock
+//! (`tick`) for the delays of the peer's fault rules. Of the card, only the peer's `sd_card`,
+//! `sd_fault` and `sd_clear` and the runner's `sd_card_ack` and `sd_op` go on the socket; an `sd_op`
+//! is recorded after the transaction it happened in.
+//!
+//! The board's clock is the bus cycle of the last tick of the devices. esp32sim gives it in two
+//! callbacks, and no single one comes at every such tick of every chip: `advance_to` does not on the
+//! C3, whose bus calls it only in a tick with I2C active or a board deadline due and at a read of
+//! GPIO_IN, and `uart_rx`, which asks a board on UART pins for received bytes at the end of every
+//! tick there, does not come on the P4 and the S31. Both set the clock. Where both come in a tick,
+//! they give the same cycle. The S3 gathers its ticks, so the clock may lie behind the bus there, but
+//! it catches up before every access to a device's register, and so before a transaction.
 //!
 //! With `--i2c-device`, the board's I2C devices are on its buses: `i2c_devices` gives esp32sim a
 //! proxy of each, on every controller of the chip that matches devices by their pins, and the
 //! proxies share the devices, so a chip reset, after which esp32sim asks for the devices again,
 //! finds them as they were. A proxy answers the controller from its device at once, and records
-//! each transfer the device ends, with the bus cycle the board was last told (`advance_to`), as an
-//! `i2c_write` or `i2c_read` for the peer (protocol 5.27).
+//! each transfer the device ends, with the board's clock, as an `i2c_write` or `i2c_read` for the
+//! peer (protocol 5.27).
 //!
 //! On the ESP32-S3 the panel on the LCD_CAM RGB interface is the board's too (`lcd_frame`): the
 //! board's [`display::Panel`] keeps the last complete frame, and records each frame that changes
-//! it, with the bus cycle the board was last told (`advance_to`), as an `lcd_frame` for the peer
-//! (protocol 5.28). The run loop keeps the pixels of the last one it sent, for the peer's
-//! `lcd_read`.
+//! it, with the board's clock, as an `lcd_frame` for the peer (protocol 5.28). The run loop keeps
+//! the pixels of the last one it sent, for the peer's `lcd_read`.
 use crate::display;
 use crate::i2c;
 use crate::sd_card;
 use esp_periph::i2c::I2cDevice;
 use esp_soc::board::{BoardEdge, BoardModel, SpiPins, VirtualCycle};
-use esp_soc::uart::UartRoute;
+use esp_soc::uart::{UartInput, UartRoute};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -154,8 +160,7 @@ pub struct SocketBoard {
     /// The I2C devices, and how many of the chip's controllers match devices by their pins: the
     /// buses `i2c_devices` puts each on.
     i2c: Option<(i2c::Shared, u8)>,
-    /// The bus cycle of the last tick (`advance_to`): the time of a panel's frame, which its hook
-    /// is not told.
+    /// The board's clock (`tick`): the time of a panel's frame, which its hook is not told.
     now: VirtualCycle,
 }
 
@@ -166,6 +171,18 @@ impl SocketBoard {
             card,
             i2c: None,
             now: 0,
+        }
+    }
+
+    /// The bus has reached `cycle`: the slot's clock, for the delays of fault rules, the I2C
+    /// devices', for the times of their transfers, and the panel's, for those of its frames.
+    fn tick(&mut self, cycle: VirtualCycle) {
+        self.now = cycle;
+        if let Some(slot) = &self.card {
+            slot.borrow_mut().advance(cycle);
+        }
+        if let Some((devices, _)) = &self.i2c {
+            devices.borrow_mut().now = cycle;
         }
     }
 
@@ -239,8 +256,8 @@ impl BoardModel for SocketBoard {
     /// Never: the board does nothing of its own, and between two calls of `run` nothing waits in it.
     /// The run loop paces the peer's bytes and levels itself and hands each to the chip at the slice
     /// boundary it comes due at, so a slice's end is what stops the guest for it; the card and the
-    /// I2C devices act only when the guest asks them something. The card's clock is no reason for a
-    /// deadline either: on the C3 it stands still with one and without (`advance_to`).
+    /// I2C devices act only when the guest asks them something, and the card's clock goes on without a
+    /// deadline (`uart_rx`).
     /// The far future, not `None`: on the C3 and the C6 esp32sim takes a board on UART pins that
     /// names no deadline for one that may answer at any cycle, and steps through idle time 64 cycles
     /// at a time (`untimed_uart_board`, `esp32c3/src/soc.rs`, mikroverk/esp32sim#526).
@@ -263,18 +280,14 @@ impl BoardModel for SocketBoard {
         }
         rx
     }
-    /// The bus's tick: the slot's clock, for the delays of fault rules, the I2C devices', for the
-    /// times of their transfers, and the panel's, for those of its frames. The C3's bus calls it only
-    /// in a tick with I2C active or a board deadline due, and at a read of GPIO_IN
-    /// (`esp32c3/src/bus.rs:182`, `:643-645`), so the slot's clock stands still there otherwise.
     fn advance_to(&mut self, cycle: VirtualCycle) {
-        self.now = cycle;
-        if let Some(slot) = &self.card {
-            slot.borrow_mut().advance(cycle);
-        }
-        if let Some((devices, _)) = &self.i2c {
-            devices.borrow_mut().now = cycle;
-        }
+        self.tick(cycle);
+    }
+    /// No bytes: the run loop delivers them. What counts is the call, which the C3's bus makes at
+    /// the end of every tick (`tick_with_pins`, `esp32c3/src/bus.rs:642-656`).
+    fn uart_rx(&mut self, cycle: VirtualCycle) -> Vec<UartInput> {
+        self.tick(cycle);
+        Vec::new()
     }
     /// A proxy of each device on each of the first `buses` controllers. esp32sim asks again after
     /// every reset of the chip, which ends the transfers under way.

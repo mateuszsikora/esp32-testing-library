@@ -404,6 +404,7 @@ guide](../guides/documentation.md#decisions-docsdecisionsdomainmd) says how to a
 |---|---|---|
 | [esp32sim is pinned past the C3's and the C6's idle skip](runner.md#esp32sim-is-pinned-past-the-c3s-and-the-c6s-idle-skip) | `runner.md` | decided (#423) |
 | [The harness's board names a deadline that never comes](runner.md#the-harnesss-board-names-a-deadline-that-never-comes) | `runner.md` | decided (#423) |
+| [The board takes its clock from uart_rx as well as advance_to](runner.md#the-board-takes-its-clock-from-uart_rx-as-well-as-advance_to) | `runner.md` | decided (#425) |
 | [esp32sim is pinned past the classic ESP32's fast_mem](runner.md#esp32sim-is-pinned-past-the-classic-esp32s-fast_mem) | `runner.md` | superseded (#423) |
 | [esp32sim is pinned past the UART receive timeout](runner.md#esp32sim-is-pinned-past-the-uart-receive-timeout) | `runner.md` | superseded (#415) |
 | [A received byte wakes the UART's clock through an empty uart_input](runner.md#a-received-byte-wakes-the-uarts-clock-through-an-empty-uart_input) | `runner.md` | decided (#413) |

@@ -1399,9 +1399,6 @@ def test_a_failed_write_raises_the_error_pin(board: Board):
     assert not fault.active  # spent: the next write goes through
 ```
 
-- On the ESP32-C3, `fail`, `delay` and `observe` do not work yet: at the first operation a rule meets the
-  run ends with `the link failed: the runner sent sd_op at 0 ns after a message at …`, because esp32sim
-  does not keep the card's clock going there (#425). A card without rules works.
 - `sd_card.fail(op, *, count=None, blocks=None)`, `op` `"read"` or `"write"`: a read gets the
   data error token "card ECC failed" instead of its data, a write the data response "write error",
   and its block on the image stays as it was. ESP-IDF's driver returns `ESP_FAIL` for the write at
