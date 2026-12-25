@@ -95,7 +95,9 @@ the names to `I2cRoute`s.
 `[lines.<role>]` maps a line's name to its GPIO, either as an integer (`pwrkey = 4`) or as a table
 `{ pin = 33, pull = "down" }`, where `pull` is `up` or `down` and may be left out. A bare integer
 says nothing about the board's pull. On `esp32sim` a pull is a level the harness drives on the line
-while the test does not, which the firmware's own output wins over.
+while the test does not. `Lines` counts a line the firmware drives as the firmware's all the same; what
+the firmware reads back from it is its own output on the classic ESP32, and the pull on the S3, the C3
+and the C6 ([protocol 5.11](../protocol.md#511-gpio_in-and-release-m3)).
 
 Across the profile, no two routes share a `port`, and no GPIO serves two uses (a route's `tx` and
 `rx`, a line, a pin of the slot, a bus's `sda` or `scl`: `x.toml: i2c.main.scl: GPIO 21 is

@@ -140,10 +140,11 @@ class Lines(Interface):
     A line is named by its GPIO number or as `<role>.<line>`, `modem.ri`. `drive` and `release`
     act at the board's current instant, `now()` in nanoseconds, which is 0 before power-on: from
     the start of the run. A line the board pulls (`pull = "down"` in the profile) is at its pull
-    while the test does not drive it, from power-on and after a `release`; on the chip the pull is
-    the weaker side, so the firmware's own output wins over it. `level` says what the firmware
-    drives, and `events` every change of either end. With a `log`, each call of the test's is a step
-    of the run, and each change of the firmware's an entry.
+    while the test does not drive it, from power-on and after a `release`. `level` says what the
+    firmware drives, over a pull as over nothing, and `events` every change of either end; what the
+    firmware reads back from a line it drives against a pull is its own output on the classic ESP32,
+    and the pull on the S3, C3 and C6. With a `log`, each call of the test's is a step of the run,
+    and each change of the firmware's an entry.
 
     A model can reserve an output and observe a firmware input through `attach`; its changes
     use `model_drive`. The test calls from its own thread while the link is held, the link

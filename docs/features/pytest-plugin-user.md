@@ -1521,10 +1521,13 @@ def test_the_firmware_follows_ri_and_drives_pwrkey(board):
   firmware's, at 1, on every chip.
 - The board's pulls hold from power-on in every test on the profile, whether it uses `lines` or
   not, so RI reads 0 with no modem at the far end. A pull is weaker than the firmware's own
-  output: firmware that drives a pulled line wins over the pull. The harness puts a pull on the
-  line as a level it drives, so the release of a pulled line that the firmware drives as an output
-  is reported as an `input_on_output` warning in [the link's
-  report](esp32sim-backend-user.md#the-links-report), as a drive of it is.
+  output: where the firmware drives a pulled line, `lines` has the firmware's level. The firmware
+  itself reads that level back on the classic ESP32 alone; on the ESP32-S3, the C3 and the C6 it reads
+  the pull, 0 from a line it drives to 1 with `pull = "down"`. That is because the harness puts a pull
+  on the line as a level it drives, which esp32sim puts before any output there. For the same reason
+  the release of a pulled line that the firmware drives as an output is reported as an
+  `input_on_output` warning in [the link's report](esp32sim-backend-user.md#the-links-report), as a
+  drive of it is.
 - `lines.level(line)` is what the firmware drives the line to, 0 or 1, or `None` while its output
   is off; it is a condition for `board.wait_until`, as above. A change on a line takes no turn of
   the link of its own, so `wait_until` sees it at its next look, within 100 ms of the board's

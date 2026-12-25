@@ -959,7 +959,8 @@ tracks each gap.
   `--wifi` and `--bt` too: on an M2 Pro and on CI's x86-64 runner an idle image takes 96 to 98 % less
   host CPU per emulated second, the guest running the same instructions. `--realtime` keeps the
   64-cycle steps, and so do a firmware's I2S input, an LEDC overflow interrupt, the C3's RTC watchdog
-  and the C6's MCPWM while they run ([the technical document](runner-technical.md#idle-time-on-the-esp32-c3-and-the-esp32-c6)).
+  and the C6's MCPWM while they run
+  ([the technical document](runner-technical.md#idle-time-on-the-esp32-c3-and-the-esp32-c6)).
   The other chips step through idle time as before: 512 CPU cycles at a time on the S3, 64 on the P4
   and the S31.
 
