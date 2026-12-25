@@ -69,12 +69,12 @@
    column, `ota_0`, and esp32tl by the subtype `0x10` in `partitions.bin`: a CSV that writes the
    subtype as `0x10` gets `firmware.bin` at `0x10000` from pioarduino and at `ota_0` from esp32tl.
 5. The backend reads the `Build`: `runner_command` passes one `--flash-at {offset:#x}={path}` per
-   flash file, in order; `Esp32Sim._partition_table` parses `Build.table()` with
-   `flash.partitions`, for `board.nvs` and `board.flash`; `tap.app_image_sha256` hashes
+   flash file, in order; `Esp32Sim._partition_table` parses `Build.table()` with `flash.partitions`,
+   for `board.nvs`, `board.write_partition` and `board.flash`; `tap.app_image_sha256` hashes
    `app_image`; `Esp32Sim.bluetooth` passes `elf` to `--bt`. `serial.check_artifact` returns the
    `kind` with the hash, and for a `PLATFORMIO` build the plugin gives pytest-embedded
-   `serial.PlatformioApp`, an `IdfApp` of the `Build`'s files, which `IdfSerial` flashes
-   ([serial backend](serial-backend-technical.md#data-flow)).
+   `serial.PlatformioApp`, an `IdfApp` of the `Build`'s files, which `IdfSerial` flashes ([serial
+   backend](serial-backend-technical.md#data-flow)).
 6. **`header_flash(build)`** gives the esp32sim backend the flash size the build is for
    (`esp32sim.runner_flash_mb`, [esp32sim backend](esp32sim-backend-technical.md#data-flow)). It
    reads two image headers: the bootloader's, at the chip's bootloader offset (`BOOTLOADER_OFFSETS`)
@@ -158,8 +158,8 @@ its base `App` on esp32sim, which reads no file of the build.
 | `{file}: firmware.bin goes at {offset}, where the table has no application partition` | `app_partition` | No application partition starts at `ota_0`'s offset, or at `0x10000` without `ota_0`; `{file}` is `partitions.bin` or `firmware.factory.bin` |
 | `{directory}/firmware.bin is {size} bytes, more than the {partition size} of the partition '{name}' at {offset}` | `app_partition` | `firmware.bin` is larger than its partition |
 | `{directory}/firmware.factory.bin does not hold firmware.bin at {offset}, in the partition '{name}': build again` | `platformio` | The bytes of the factory image at that partition's offset are not those of `firmware.bin` |
-| `{directory}/flasher_args.json names no partition table` | `Build.table` | An ESP-IDF build without a `partition-table` entry; `board.nvs` and `board.flash` prefix their name |
-| `no file of {directory} is flashed at {offset}` | `Build.read` | No flash file holds the offset; `board.nvs` and `board.flash` prefix their name |
+| `{directory}/flasher_args.json names no partition table` | `Build.table` | An ESP-IDF build without a `partition-table` entry; `board.nvs`, `board.write_partition` and `board.flash` prefix their name |
+| `no file of {directory} is flashed at {offset}` | `Build.read` | No flash file holds the offset; `board.nvs`, `board.write_partition` and `board.flash` prefix their name |
 | `cannot read the image headers of {directory}: {error.strerror}` | `header_flash` | A flash file or `app_image` cannot be read; the esp32sim backend's refusals of the size the headers give are [its own](esp32sim-backend-technical.md#failure-modes) |
 
 Anything else `IdfApp` raises, a `flasher_args.json` that is not JSON or has no `flash_files` for

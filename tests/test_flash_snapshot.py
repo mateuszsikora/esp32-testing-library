@@ -138,8 +138,8 @@ def test_the_flash_cannot_be_read_before_power_on_and_says_what_it_refuses(
     with pytest.raises(BoardOff) as off:
         board.flash()
     assert str(off.value) == (
-        "board.flash: read the flash after board.power_on(): until then it holds the build and the"
-        " test's NVS"
+        "board.flash: read the flash after board.power_on(): until then it holds the build and"
+        " what the test wrote into it"
     )
     board.power_on()
     snapshot = board.flash()

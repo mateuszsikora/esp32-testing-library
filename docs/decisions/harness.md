@@ -6496,3 +6496,51 @@ and fails on the wrong cause first.
 `wait_for_wake` has. The latency applies to every event the link sends, so each wait would take a
 turn within it of every `uart_tx`, `gpio_out` and `eth_tx`; a wait on a condition already takes a
 turn every 100 ms, which bounds how late the error comes, and a `board.wait` raises it at its end.
+
+## board.write_partition writes raw bytes into a named partition, in the order of the test's writes
+
+Status: decided (#418)
+
+`board.write_partition(name, data, *, offset=0)` puts the test's bytes, as they are, into the
+partition `name` of the build's table, `offset` bytes from its start, at the moments `board.nvs`
+writes: before the first power-on, as a `--flash-at` file after the build's, and while the board is
+off after `power_off()`, through `flash_write`. It is what a test needs to start from a state the
+firmware reaches only slowly, such as an OTA slot holding a download up to its last checkpoint: the
+firmware's own NVS record of the checkpoint comes from `board.nvs`, the slot's bytes from this call.
+Only the given bytes change; the rest of the partition keeps the build's bytes, the test's earlier
+writes or what the firmware left, and nothing is erased. Every write of the test's, this call's and
+`board.nvs`'s, applies in the order the test made it, so where two overlap the later one wins. A
+read-only partition is written, since the flag binds the firmware, not the flasher. On serial the
+call skips, as `board.nvs` does
+([above](#serial-adapters-preserve-skips-for-modem-models-and-nvs-replacement)).
+
+A partition the table marks encrypted is refused, as `board.nvs` refuses it: esp32tl writes and runs
+unencrypted flash only. That is a limit of what esp32tl offers, not something the firmware would
+trip over. esp32tl refuses a build that says it has flash encryption on (a PlatformIO build without
+`config/sdkconfig.json` does not say), and with it off ESP-IDF ignores the flag
+(`components/esp_partition/partition.c`, v5.3.6), so such firmware would read the test's bytes as
+they are. The refusal can go when a test of a table with the flag needs it.
+
+The name is `write_partition`, the verb in front, as the reader is `snapshot.partition(name)`:
+`flash_partition` reads as a noun beside `board.flash()`, which reads a snapshot, and a test would
+take it for a read.
+
+**Rejected:** erasing the rest of the partition, or the sectors the bytes touch, as esptool does
+when it flashes, because the case it is for, the first part of an image in an OTA slot, wants only
+those bytes, and a test that wants the rest erased writes `0xff` itself; an erase the test did not
+ask for would also hide what the firmware or the build left there.
+
+**Rejected:** an offset from the start of the flash, which the [partition-name
+decision](#flash-contents-besides-the-build-go-into-a-partition-of-the-builds-own-table-by-name)
+rejected for `board.nvs`: the offset here is within the named partition, which the table does not
+fix, so it does not repeat the table.
+
+**Rejected:** applying `board.nvs` images after every raw write, or the other way round, whatever
+order the test made them in. Either fixed order makes one of the two cases a test needs impossible:
+raw bytes over part of an NVS image, or an NVS image over a slot the test filled before. The order
+of the calls is the one a reader of the test sees.
+
+**Rejected:** a second `board.nvs` for the same partition before the first power-on keeping its
+earlier place in the order, as the mapping by partition did before. The new image is written to the
+same file, so the earlier place would put it under any raw write the test made after the first call
+and before the second, which is not the order the test made them in; it goes last instead.

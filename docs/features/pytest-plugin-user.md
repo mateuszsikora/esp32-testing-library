@@ -190,8 +190,12 @@ runner's flash for the next boot, with `merge=True` over what the firmware left;
 on it raises `BoardOff`. Integer values require a width,
 for example `u16(8883)` from `esp32tl`. On serial, `board.nvs(...)` skips without writing
 a replacement partition. See [flash contents](flash-contents-user.md).
-A test that supplies NVS and passes without calling `board.power_on()` fails teardown:
-it ran no firmware.
+`board.write_partition("ota_1", data, offset=0)` writes the test's bytes, as they are, into a named
+partition at the same moments, the rest of the partition as it was; writes and `board.nvs` calls
+apply in the order the test made them. On serial it skips. See [write bytes into a
+partition](flash-contents-user.md#write-bytes-into-a-partition).
+A test that supplies NVS or writes a partition and passes without calling `board.power_on()` fails
+teardown: it ran no firmware.
 
 From `board.power_on()` on, `board.flash()` returns an immutable copy of the flash: a partition by
 name, NVS in the shape `board.nvs` takes, and the OTA state. Reading it moves none of the board's
@@ -691,7 +695,8 @@ def test_the_count_survives_a_power_cut(board: Board):
   finds, `merge=True` keeping what the firmware stored
   ([flash contents](flash-contents-user.md#change-nvs-between-two-boots)), and with the board on it
   raises `BoardOff: board.nvs: the board is on: call board.power_off() first, and write the flash
-  while it is off`. What the firmware wrote to flash, a test reads with
+  while it is off`. `board.write_partition()` is not either, and raises the same with its own
+  name while the board is on. What the firmware wrote to flash, a test reads with
   [`board.flash()`](flash-contents-user.md#read-the-flash-of-a-run), through both.
 - `board.boots` is the chip's boots, in order, as `Boot`s (from `esp32tl`): `number`,
   1 for the first; `at`, the board's time the boot started, a `Duration`; `cause`, the reset cause

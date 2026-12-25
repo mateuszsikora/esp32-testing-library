@@ -103,15 +103,26 @@ is on, and `RunEnded` once the run has ended. It reads the build's partition tab
 (`0x8000` in a PlatformIO build: `partitions.bin`, or inside `firmware.factory.bin`), resolves the name and generates a whole NVS image through
 `esp32tl.flash`; with `merge`, from the partition's values now, `_partition_now`, with the test's
 keys over them. It writes `nvs-<offset in hex>.bin` beside `dut.logfile`, retaining it after
-teardown. Before the first power-on, `_nvs` keeps one `(offset, path)` per partition; a later
-successful call replaces it. `runner_command(..., extra_flash=())` appends those `--flash-at`
-arguments after every build file, so the test overrides any NVS image the build supplies. After a
+teardown. Before the first power-on, `_flash_writes` lists the test's writes as `FlashWrite(what,
+offset, path)` in the order of its calls, `write_partition`'s among them; a later successful `nvs`
+for the same partition drops the earlier one's entry and goes last. `runner_command(...,
+extra_flash=())` appends those `--flash-at` arguments after every build file, in that order, so the
+test overrides any NVS image the build supplies, and the later of two overlapping writes wins. After a
 `power_off()`, the board still off, it writes `nvs-<offset in hex>-t<now>.bin` instead, and
 `HeldClock.write_flash` has the runner write that file into its flash in the turn the link is held
 at (`flash_write`, protocol 5.25), and the board's time does not move. The call adds
 `board.nvs(partition='NAME')`, with `, merge=True` when given, to the run log, without values, and
-`set_up()` includes `the NVS partition 'NAME'` for each partition of `_nvs`, so a passing test that
-never powers on fails teardown.
+`set_up()` includes `the NVS partition 'NAME'` for each NVS partition in `_flash_writes`, so a
+passing test that never powers on fails teardown.
+
+**`Esp32Sim.write_partition(name, data, *, offset=0)`** takes the same way with the test's bytes:
+the same `BoardOff` and `RunEnded`, the same table, then `name` in it, not marked encrypted, and
+`offset + len(data)` within its size. The bytes go as they are to `entry.offset + offset`, through
+`_write_flash`, which `nvs` shares: before the first power-on a file `partition-<offset in hex>.bin`
+(`-2`, `-3` for later writes at the same offset, each kept) appended to `_flash_writes`, after a
+`power_off()` `partition-<offset in hex>-t<now>.bin` through `HeldClock.write_flash`. Nothing else
+of the partition is read, erased or written. The run log gets
+`board.write_partition('NAME', <N bytes>, offset=0xOFFSET)`, and `set_up()` `the partition 'NAME'`.
 [Flash contents](flash-contents-technical.md) owns the formats and failures.
 
 **`Esp32Sim.flash()`** raises `BoardOff` before the first `power_on`, reads the build's table through
@@ -295,9 +306,10 @@ cannot fail with this backend; it is there for another caller:
 runner has started, so the test can wait on a board that is off: the runner idles the guest and
 still takes the turns the clock bounds. `_asked` refuses a source or a tap once the runner has
 started, with or without the supply: `the board is on already` while it is on, `the board has been
-on` after. `nvs` refuses only while the supply is on, with `BoardOff: board.nvs: the board is on:
-call board.power_off() first, and write the flash while it is off`; with the supply off it writes
-the runner's flash for the next boot.
+on` after. `nvs` and `write_partition` refuse only while the supply is on, with `BoardOff:
+board.nvs: the board is on: call board.power_off() first, and write the flash while it is off`, or
+`board.write_partition: ...` alike; with the supply off they write the runner's flash for the next
+boot.
 
 A `reset()`, `power_off()` or `power_on()` once the run has ended (the runner exited, or the
 link failed, and the backend has ended the clock) raises `RunEnded` at once, through
@@ -373,29 +385,28 @@ clock's time as a `Duration`; `utc` adds it, in microseconds, to the UTC instant
 `utc_at(at)` adds `at` the same way, checked with `nanoseconds(at, "board.utc_at")` after `_on()`:
 it reads neither the clock nor the supply, so a model can call it from the link's thread, at an
 instant later than `now`, and after a `power_off`. `wait`, `wait_until`, `wait_on_clock`, `now`,
-`utc` and `utc_at` raise `BoardOff` before `power_on()`. `wait`, `wait_until`, `wait_for_wake`
-and `wait_on_clock` first call `refuse_wait("board.<method>")` (`esp32tl/net/handlers.py`), and
+`utc` and `utc_at` raise `BoardOff` before `power_on()`. `wait`, `wait_until`, `wait_for_wake` and
+`wait_on_clock` first call `refuse_wait("board.<method>")` (`esp32tl/net/handlers.py`), and
 `Console._expect` calls `refuse_wait("console.expect")` (`console.expect_exact`) before it reaches
 `wait_on_clock`; each raises `RuntimeError` while a handler or a policy of the test's runs in the
-calling thread, as the link's thread does while it runs one. `flash`, `nvs`, `reset`, `power_on`
-and `power_off` first call `refuse_board("board.<method>")`, which raises the same way: from the
-link's thread `HeldClock._ask` would wait for a turn only that thread can bring, and
-`board_input` would stamp a switch at the last turn, before the one it goes out in. Below them
+calling thread, as the link's thread does while it runs one. `flash`, `nvs`, `write_partition`,
+`reset`, `power_on` and `power_off` first call `refuse_board("board.<method>")`, which raises the
+same way: from the link's thread `HeldClock._ask` would wait for a turn only that thread can bring,
+and `board_input` would stamp a switch at the last turn, before the one it goes out in. Below them
 `HeldClock._settle`, which every wait goes through, and `_ask`, under `dump_flash` and
 `write_flash`, call `refuse_wait("the board's clock")`, so that a wait that names itself nowhere
 above raises too rather than hang. The interfaces that stamp the test's input with the last held
 turn refuse it the same way: `Console.write` and `sendline`, `Wifi._switch`
 (`wifi.access_point_off`, `wifi.access_point_on`) and `Lines.drive` and `release` call
-`refuse_board`. `Esp32Sim` gives `HeldClock.fail` to `Wifi` and to each
-`Modem` as `test_error`, which goes to every network they make. `wait_until` describes its
-condition as `the condition {condition.__qualname__}`, or by its `repr` when it has no qualified
-name; `wait_on_clock(condition, within, description)` takes the description from the caller, as the
-console does. `wait` logs `board.wait({seconds})` at the board's time it starts from, and `the run
-ended while the test waited` when it raises `RunEnded`; `wait_on_clock`, and with it `wait_until`
-and the console's expects, logs `waits up to {within} for {description}`, then `{description}:
-happened`, `{description}: did not happen within {within}`, followed by `: {why}` when the
-`NeverHappened` has a `why`, or `{description}: the run ended first`, at the board's time it
-returns or raises at.
+`refuse_board`. `Esp32Sim` gives `HeldClock.fail` to `Wifi` and to each `Modem` as `test_error`,
+which goes to every network they make. `wait_until` describes its condition as `the condition
+{condition.__qualname__}`, or by its `repr` when it has no qualified name; `wait_on_clock(condition,
+within, description)` takes the description from the caller, as the console does. `wait` logs
+`board.wait({seconds})` at the board's time it starts from, and `the run ended while the test
+waited` when it raises `RunEnded`; `wait_on_clock`, and with it `wait_until` and the console's
+expects, logs `waits up to {within} for {description}`, then `{description}: happened`,
+`{description}: did not happen within {within}`, followed by `: {why}` when the `NeverHappened` has
+a `why`, or `{description}: the run ended first`, at the board's time it returns or raises at.
 
 **The wait for a wake.** `wait_for_wake(*, within)` raises `BoardOff` before `power_on()`, and on
 a board that is off (`the board is off: board.wait_for_wake() waits for a board that is on`):
@@ -682,6 +693,7 @@ repository makes.
 | `Esp32Sim.power_off()`, `Esp32Sim.reset(kind="en")` | The supply off; a pulse of EN, or a warm reset with the kind's cause and hint. Both at the held clock's `now`, sent with the turn the link is held at; `BoardOff` when the board is not in the state they need, `RunEnded` once the run has ended |
 | `Esp32Sim.flash()` | A `FlashSnapshot` of the runner's flash at the board's time now, or as the run left it; `BoardOff` before the first `power_on` |
 | `Esp32Sim.nvs(namespaces, partition="nvs", *, merge=False)` | The test's keys in the named NVS partition: for the runner's start before the first `power_on`, into its flash while the supply is off after it; with `merge`, over the partition's values now; `BoardOff` with the supply on, `RunEnded` once the run has ended |
+| `Esp32Sim.write_partition(name, data, *, offset=0)` | The test's bytes at `offset` within the named partition, the rest of it as it was: for the runner's start before the first `power_on`, after the build's files and the test's earlier writes; into its flash while the supply is off after it. `BoardOff` with the supply on, `RunEnded` once the run has ended |
 | `Esp32Sim.powered`, `Esp32Sim.started` | Whether the supply is on, from `power_on` to `power_off`; whether `power_on` has started the runner |
 | `Esp32Sim.boots`, `Esp32Sim.boot` | The chip's boots as `Boot`s, the first at 0 with cause 1 and one per `reset` the link has read, each with the `uptime_zero` of the link's last `uptime` for it; the last. `BoardOff` before the first `power_on` |
 | `Esp32Sim.uptime_zero(boot)`, `Esp32Sim.next_boot(cause=None, *, uptime_zero=False)` | `Board`'s: a held `Boot`'s `uptime_zero` read again from `boots`; the next boot, with `uptime_zero=True` only once its `uptime_zero` is known |
@@ -795,6 +807,8 @@ In the test body:
 | `board.nvs: the board is on: call board.power_off() first, and write the flash while it is off` | `BoardOff` | `nvs()` with the supply on, also once the run has ended with it on, as `reset()` and `power_off()` check the supply first |
 | `board.nvs: the runner cannot write the flash: {error}` | `BackendError` | The runner's `flash_write_ack` says why it wrote nothing |
 | `board.nvs: the runner cannot dump the flash to merge over it: {error}` | `BackendError` | With `merge` between boots, the runner's `flash_dump_ack` says why it wrote no flash file |
+| `board.write_partition: the board is on: call board.power_off() first, and write the flash while it is off` | `BoardOff` | `write_partition()` with the supply on |
+| `board.write_partition: the runner cannot write the flash: {error}` | `BackendError` | The runner's `flash_write_ack` says why it wrote nothing |
 | `power_on: utc is {utc!r}, not a datetime with a timezone` | `TypeError`, `ValueError` | Not a `datetime`; a naive `datetime` |
 | `power_on: utc is the world's time at the first power-on; it has run on since, and the board's clock with it` | `ValueError` | A `utc` given to a `power_on()` after `power_off()` |
 | `{interface}: the board is on already: give an interface its source before board.power_on()` | `SourceError` | A source after power-on, `the board has been on` once the supply is off; not a card, which goes in and out once the run has started |
@@ -805,7 +819,7 @@ In the test body:
 | `{description} did not happen within {within}: waited from {start} to {end} of the board's time`, or `{description} did not happen within {within}: {why}; waited from …` when the condition's `waiting` returns `why` | `NeverHappened` | `wait_until`'s deadline, and `wait_for_wake`'s, with `a wake from deep sleep` |
 | `board.wait_for_wake: boot {number} at {at} is {reason} (reset cause {cause}), not a wake from deep sleep (DEEPSLEEP_RESET)` | `AssertionError` | The chip booted again through another reset: `esp_restart()`, a watchdog |
 | `{call}: called from {name}: a {handler\|policy} must not wait`, as `board.wait_until: called from the broker's on_publish handler for 'dev/+/req': a handler must not wait` | `RuntimeError` | `wait`, `wait_until`, `wait_for_wake` or `wait_on_clock`, or `console.expect`/`expect_exact`, from inside a handler or a policy of the test's, which the link's thread runs |
-| `{call}: called from {name}: a {handler\|policy} must not call the board`, as `board.flash: called from the broker's on_publish handler for 'dev/+/req': a handler must not call the board` | `RuntimeError` | `flash`, `nvs`, `reset`, `power_on` or `power_off` from inside a handler or a policy of the test's |
+| `{call}: called from {name}: a {handler\|policy} must not call the board`, as `board.flash: called from the broker's on_publish handler for 'dev/+/req': a handler must not call the board` | `RuntimeError` | `flash`, `nvs`, `write_partition`, `reset`, `power_on` or `power_off` from inside a handler or a policy of the test's |
 | `the board is off: board.wait_for_wake() waits for a board that is on` | `BoardOff` | `wait_for_wake` after `power_off()` |
 | `the run ended {when} while the test waited {what}: {reason}` | `RunEnded` | The run ended during, or before, a wait. `{when}` is `at {time}` from the runner's `stats`, `after the turn at {time}` without them, the last held turn being only a bound, or `before its first turn`. `{what}` is `until {time}` for `wait`, `for {description}` for `wait_until`, `for a wake from deep sleep` for `wait_for_wake`; `{reason}` is `[the link failed: {error}; ][{no_bluetooth}; ][{bluetooth_failed}; ]the runner exited with code {code}; its last output:` and the tail |
 
