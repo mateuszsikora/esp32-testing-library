@@ -2047,9 +2047,11 @@ def test_release(board, console):
 # SIGTERM until then, as the real runner does; `gone` exits 4 in turn 0 without reading it, as the
 # real runner does when the harness is gone; `bt_failed` prints esp32sim's `[ble]` line for a
 # controller task it could not create after the console line, and ends the run for it with exit
-# code 6, as the real runner does under --bt. $FAKE_WATCH is the pins the harness's hello must
+# code 6, as the real runner does under --bt; `mute` ends the run without its stats and exits 0, as
+# the real runner does when they cannot be written. $FAKE_WATCH is the pins the harness's hello must
 # watch, comma-separated: the default profile's console RX and GNSS route's.
 # $FAKE_PSRAM is the --psram-mb the runner must be given: the default profile's 0.
+# $FAKE_INSTRUCTIONS is the guest instructions its stats carry: 0 by default.
 # $FAKE_SD is the --sd-spi and --sd-rw it must be given, one per line:
 # by default the default profile's empty slot, its --sd-spi alone.
 LINK_RUNNER = """#!{python}
@@ -2079,6 +2081,8 @@ conn = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
 conn.connect(board.removeprefix("socket:"))
 lines = conn.makefile("rb")
 mode = os.environ.get("FAKE_LINK", "")
+# The guest instructions the stats carry.
+instructions = int(os.environ.get("FAKE_INSTRUCTIONS", "0"))
 # The time of the last message sent, which the stats carry.
 now = 0
 
@@ -2090,7 +2094,8 @@ def send(*messages):
 
 
 def end(how, code, detail=None):
-    send(p.Stats(now, how, 0, 1, (), 72, 0, 0, 0, detail=detail))
+    if mode != "mute":
+        send(p.Stats(now, how, 0, 1, (), 72, 0, 0, 0, instructions, detail=detail))
     if mode == "linger":
         os.set_inheritable(conn.fileno(), True)
         child = subprocess.Popen(["sleep", "300"], close_fds=False)
@@ -2211,7 +2216,10 @@ def test_the_backend_serves_the_link_and_ends_the_run_with_stop(
     )
     result.assert_outcomes(passed=1)
     # The user property is JSON, for code to read.
-    (prop,) = ElementTree.parse(link_runner.path / "report.xml").iter("property")
+    prop = ElementTree.parse(link_runner.path / "report.xml").find(
+        ".//property[@name='esp32sim_link']"
+    )
+    assert prop is not None
     assert prop.get("name") == "esp32sim_link"
     data = json.loads(prop.get("value", ""))
     assert data["stats"]["end"] == "stop"
@@ -2229,6 +2237,317 @@ def test_the_backend_serves_the_link_and_ends_the_run_with_stop(
             "  unrouted_rx_bytes 72, *",
         ]
     )
+
+
+def test_the_guest_instructions_are_a_user_property_and_in_the_report(
+    link_runner: pytest.Pytester, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("FAKE_INSTRUCTIONS", "25000000000")
+    result = link_runner.runpytest_subprocess(
+        "-p", "no:cacheprovider", "-rA", "--junitxml", "report.xml"
+    )
+    result.assert_outcomes(passed=1)
+    properties = {
+        prop.get("name"): prop.get("value")
+        for prop in ElementTree.parse(link_runner.path / "report.xml").iter("property")
+    }
+    assert properties["guest_instructions"] == "25000000000"
+    assert json.loads(properties["esp32sim_link"] or "")["stats"]["instructions"] == 25_000_000_000
+    result.stdout.fnmatch_lines(["  guest instructions 25_000_000_000"])
+    # no budget, no line about one
+    result.stdout.no_fnmatch_line("*instruction budget*")
+
+
+# The budget of the suite's one test, in pytest's ini file, or none.
+def budget_ini(pytester: pytest.Pytester, budget: str | None) -> None:
+    lines = ["[pytest]"] + ([] if budget is None else [f"esp32tl_instruction_budget = {budget}"])
+    pytester.makeini("\n".join(lines))
+
+
+@pytest.mark.parametrize(
+    ("ini", "marker", "outcome", "line"),
+    [
+        # within the project's budget, or at it
+        ("2_000_000", None, "passed", "within the budget of 2_000_000 (esp32tl_instruction_budget"),
+        ("1234567", None, "passed", "within the budget of 1_234_567"),
+        # a marker raises the project's budget, or takes it off
+        ("1_000_000", "2_000_000", "passed", "within the budget of 2_000_000 (instruction_budget"),
+        ("1_000_000", "None", "passed", None),
+        # a marker sets a budget the project has not, or lowers the project's
+        (None, "1_000_000", "errors", "over the budget of 1_000_000 (instruction_budget"),
+        ("5_000_000", "1_000_000", "errors", "over the budget of 1_000_000"),
+        ("1_000_000", None, "errors", "over the budget of 1_000_000 (esp32tl_instruction_budget"),
+    ],
+)
+def test_an_instruction_budget_fails_a_test_that_runs_more_at_its_teardown(
+    link_runner: pytest.Pytester,
+    monkeypatch: pytest.MonkeyPatch,
+    ini: str | None,
+    marker: str | None,
+    outcome: str,
+    line: str | None,
+) -> None:
+    monkeypatch.setenv("FAKE_INSTRUCTIONS", "1234567")
+    budget_ini(link_runner, ini)
+    mark = "" if marker is None else f"@pytest.mark.instruction_budget({marker})\n"
+    link_runner.makepyfile(
+        test_fake=f"""
+import pytest
+
+{mark}def test_hello(board, console):
+    board.power_on()
+    console.expect("Hello world!")
+"""
+    )
+    result = link_runner.runpytest_subprocess("-p", "no:cacheprovider", "-rA")
+    if outcome == "passed":
+        result.assert_outcomes(passed=1)
+    else:
+        # the body passed; the teardown fails it, naming the count, the budget and the way out
+        result.assert_outcomes(passed=1, errors=1)
+        result.stdout.fnmatch_lines(
+            [
+                "the test ran 1_234_567 guest instructions, over its instruction budget"
+                " of 1_000_000 (*): make it cheaper, or raise the budget with"
+                " @pytest.mark.instruction_budget(N) on the test, or esp32tl_instruction_budget"
+                " for every test; @pytest.mark.instruction_budget(None) takes it off"
+            ]
+        )
+        # a failed test's report shows the run, also when only the budget failed it
+        result.stdout.fnmatch_lines(["the run on the board's clock, * entries:"])
+    if line is None:
+        result.stdout.no_fnmatch_line("*instruction budget:*")
+    else:
+        result.stdout.fnmatch_lines([f"instruction budget: 1_234_567 guest instructions, {line}*"])
+
+
+def test_a_test_that_fails_and_runs_over_its_budget_reports_its_own_failure_first(
+    link_runner: pytest.Pytester, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("FAKE_INSTRUCTIONS", "1234567")
+    budget_ini(link_runner, "1000")
+    link_runner.makepyfile(
+        test_fake="""
+def test_hello(board, console):
+    board.power_on()
+    console.expect("Hello world!")
+    assert False, "the test's own failure"
+"""
+    )
+    result = link_runner.runpytest_subprocess(
+        "-p", "no:cacheprovider", "-v", "--junitxml", "report.xml"
+    )
+    result.assert_outcomes(failed=1, errors=1)
+    # the call's failure, then the teardown's, in the order the reports came
+    result.stdout.fnmatch_lines(
+        [
+            "test_fake.py::test_hello[[]esp32sim[]] FAILED*",
+            "test_fake.py::test_hello[[]esp32sim[]] ERROR*",
+        ]
+    )
+    # pytest prints its ERRORS section before its FAILURES: both are there, each with its own
+    result.stdout.fnmatch_lines(["E       AssertionError: the test's own failure"])
+    result.stdout.fnmatch_lines(
+        [
+            "the test ran 1_234_567 guest instructions, over its instruction budget of"
+            " 1_000 (esp32tl_instruction_budget = 1_000)*",
+        ]
+    )
+    # in JUnit XML too, the failure first, then the error, whose message names the budget
+    outcomes = [
+        (child.tag, child.get("message", ""))
+        for case in ElementTree.parse(link_runner.path / "report.xml").iter("testcase")
+        for child in case
+        if child.tag in ("failure", "error")
+    ]
+    assert [tag for tag, _ in outcomes] == ["failure", "error"], outcomes
+    assert "over its instruction budget of 1_000" in outcomes[1][1]
+
+
+@pytest.mark.parametrize("fixture", ["def broken(board):", "def broken():"])
+def test_another_fixture_s_teardown_error_is_reported_instead_of_the_budget(
+    link_runner: pytest.Pytester, monkeypatch: pytest.MonkeyPatch, fixture: str
+) -> None:
+    """One torn down before `board`, which it uses, and one torn down after it."""
+    monkeypatch.setenv("FAKE_INSTRUCTIONS", "1234567")
+    budget_ini(link_runner, "1000")
+    link_runner.makepyfile(
+        test_fake=f"""
+import pytest
+
+@pytest.fixture
+{fixture}
+    yield
+    raise RuntimeError("the fixture's own error")
+
+def test_hello(broken, board, console):
+    board.power_on()
+    console.expect("Hello world!")
+"""
+    )
+    result = link_runner.runpytest_subprocess("-p", "no:cacheprovider")
+    result.assert_outcomes(passed=1, errors=1)
+    result.stdout.fnmatch_lines(["E*RuntimeError: the fixture's own error"])
+    result.stdout.no_fnmatch_line("*the test ran 1_234_567 guest instructions, over*")
+    # the section still says how the test stood
+    result.stdout.fnmatch_lines(
+        ["instruction budget: 1_234_567 guest instructions, over the budget of 1_000 (*"]
+    )
+
+
+@pytest.mark.parametrize(
+    ("ini", "end", "outcomes"),
+    [
+        ("5_000_000", "", {"passed": 1, "errors": 1}),
+        # without a budget there is nothing to check
+        (None, "", {"passed": 1}),
+        # the test's own failure says enough
+        ("5_000_000", "assert False, 'its own failure'", {"failed": 1}),
+    ],
+)
+def test_a_run_that_loses_its_stats_does_not_pass_its_budget_unchecked(
+    link_runner: pytest.Pytester,
+    monkeypatch: pytest.MonkeyPatch,
+    ini: str | None,
+    end: str,
+    outcomes: dict[str, int],
+) -> None:
+    monkeypatch.setenv("FAKE_LINK", "mute")
+    budget_ini(link_runner, ini)
+    link_runner.makepyfile(
+        test_fake=f"""
+def test_hello(board, console):
+    board.power_on()
+    console.expect("Hello world!")
+    {end}
+"""
+    )
+    result = link_runner.runpytest_subprocess("-p", "no:cacheprovider", "-rA")
+    result.assert_outcomes(**outcomes)
+    message = (
+        "the run ended without the runner's stats, so the test's instruction budget of 5_000_000"
+        " (esp32tl_instruction_budget = 5_000_000) cannot be checked"
+    )
+    if "errors" in outcomes:
+        result.stdout.fnmatch_lines([message])
+    else:
+        result.stdout.no_fnmatch_line(message)
+
+
+def test_a_board_never_powered_on_has_no_count_and_no_budget_to_fail(
+    link_runner: pytest.Pytester,
+) -> None:
+    budget_ini(link_runner, "1")
+    link_runner.makepyfile(
+        test_fake="""
+def test_off(board):
+    pass
+"""
+    )
+    result = link_runner.runpytest_subprocess(
+        "-p", "no:cacheprovider", "-rA", "--junitxml", "report.xml"
+    )
+    result.assert_outcomes(passed=1)
+    result.stdout.fnmatch_lines(
+        [
+            "instruction budget: 1 (esp32tl_instruction_budget = 1), not checked: the run has no"
+            " count of guest instructions"
+        ]
+    )
+    names = [
+        prop.get("name")
+        for prop in ElementTree.parse(link_runner.path / "report.xml").iter("property")
+    ]
+    assert "guest_instructions" not in names
+
+
+@pytest.mark.parametrize(
+    ("ini", "marker", "error"),
+    [
+        (
+            "lots",
+            None,
+            "esp32tl_instruction_budget must be a whole number of guest instructions above 0,"
+            " such as 5_000_000_000, not 'lots'",
+        ),
+        ("0", None, "*not '0'"),
+        (
+            None,
+            "0",
+            "test_fake.py::test_hello[[]esp32sim[]]: instruction_budget takes a whole number of"
+            " guest instructions above 0, or None for no budget, not 0",
+        ),
+        (None, "True", "*not True"),
+        (None, "1.5e9", "*not 1500000000.0"),
+        (None, "instructions=5", "*instruction_budget takes one argument, *"),
+    ],
+)
+def test_a_budget_that_is_no_whole_number_is_a_usage_error(
+    link_runner: pytest.Pytester, ini: str | None, marker: str | None, error: str
+) -> None:
+    budget_ini(link_runner, ini)
+    mark = "" if marker is None else f"@pytest.mark.instruction_budget({marker})\n"
+    link_runner.makepyfile(
+        test_fake=f"""
+import pytest
+
+{mark}def test_hello(board):
+    pass
+"""
+    )
+    result = link_runner.runpytest_subprocess("-p", "no:cacheprovider")
+    assert result.ret == pytest.ExitCode.USAGE_ERROR
+    result.stderr.fnmatch_lines([f"ERROR: {error}"])
+
+
+# Runs every test twice on the same item, as pytest-rerunfailures runs a failed one again.
+RUN_TWICE = """
+import pytest
+from _pytest.runner import runtestprotocol
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_runtest_protocol(item, nextitem):
+    for _ in range(2):
+        runtestprotocol(item, nextitem=nextitem)
+    return True
+"""
+
+
+@pytest.mark.parametrize(
+    ("link", "outcomes"),
+    [
+        # 600 instructions each: 1_200 together, over a budget neither is over
+        ("", {"failed": 1, "passed": 1}),
+        # the second run passed and has no count, whatever the first came to
+        ("mute", {"failed": 1, "passed": 1, "errors": 1}),
+    ],
+)
+def test_a_test_run_again_is_held_to_its_budget_on_its_own(
+    link_runner: pytest.Pytester,
+    monkeypatch: pytest.MonkeyPatch,
+    link: str,
+    outcomes: dict[str, int],
+) -> None:
+    monkeypatch.setenv("FAKE_LINK", link)
+    monkeypatch.setenv("FAKE_INSTRUCTIONS", "600")
+    budget_ini(link_runner, "1000")
+    link_runner.makeconftest(RUN_TWICE)
+    link_runner.makepyfile(
+        test_fake="""
+attempts = []
+
+def test_hello(board, console):
+    board.power_on()
+    console.expect("Hello world!")
+    attempts.append(1)
+    assert len(attempts) == 2, "the first attempt's failure"
+"""
+    )
+    result = link_runner.runpytest_subprocess("-p", "no:cacheprovider", "-rA")
+    result.assert_outcomes(**outcomes)
+    result.stdout.no_fnmatch_line("*the test ran * guest instructions, over*")
+    if link == "mute":
+        result.stdout.fnmatch_lines(["the run ended without the runner's stats, so *"])
 
 
 @pytest.mark.parametrize("with_card", [False, True])
@@ -2460,7 +2779,10 @@ def test_the_report_of_a_failing_test_shows_the_run_on_the_board_s_clock(
         ]
     )
     # The routes are in the user property too.
-    (prop,) = ElementTree.parse(link_runner.path / "report.xml").iter("property")
+    prop = ElementTree.parse(link_runner.path / "report.xml").find(
+        ".//property[@name='esp32sim_link']"
+    )
+    assert prop is not None
     routes = json.loads(prop.get("value", ""))["routes"]
     assert routes["uart.gnss"] | {"bytes_in": None} == {
         "source": "replay",
@@ -2534,7 +2856,10 @@ def test_the_report_names_the_image_the_runner_read_at_power_on(
     result.assert_outcomes(passed=1)
     digest = hashlib.sha256(b"rebuilt").hexdigest()
     result.stdout.fnmatch_lines([f"build: * (ESP-IDF for esp32); app_sha256 {digest}"])
-    (prop,) = ElementTree.parse(link_runner.path / "report.xml").iter("property")
+    prop = ElementTree.parse(link_runner.path / "report.xml").find(
+        ".//property[@name='esp32sim_link']"
+    )
+    assert prop is not None
     assert json.loads(prop.get("value", ""))["build"]["app_sha256"] == digest
 
 

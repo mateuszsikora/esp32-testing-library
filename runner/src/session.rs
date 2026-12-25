@@ -218,6 +218,13 @@ pub trait Guest {
     fn resyncs(&self) -> u64 {
         0
     }
+    /// The instructions the guest has run on every core since the run started, across resets and
+    /// power cycles, which keep the cores and their counters, without the time a core waits for an
+    /// interrupt: for `stats.instructions` (protocol 5.9). The default is a scripted guest's,
+    /// which runs none.
+    fn instructions(&self) -> u64 {
+        0
+    }
     // The flash, asked only with `--flash-out`: the default is a chip without any.
 
     /// The whole flash, as the guest has left it.
@@ -2199,6 +2206,8 @@ impl<'a, G: Guest, L: Link> Session<'a, G, L> {
     /// that fails here changes nothing: the first cause decides the exit code.
     fn finish(&mut self, end: End) -> End {
         self.link.closing();
+        // before the returns below: the caller prints the count of a run without `stats` too
+        self.stats.instructions = self.guest.instructions();
         let t = match &end {
             End::PeerGone(_) => return end,
             End::MaxSeconds

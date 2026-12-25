@@ -6544,3 +6544,92 @@ of the calls is the one a reader of the test sees.
 earlier place in the order, as the mapping by partition did before. The new image is written to the
 same file, so the earlier place would put it under any raw write the test made after the first call
 and before the second, which is not the order the test made them in; it goes last instead.
+
+## A test's emulation cost is bounded in guest instructions, not in time
+
+Status: decided (#420)
+
+esp32tl replays real scenarios under controlled conditions so that they can run on every pull
+request, which only works while the suite stays fast. A consumer found one family of its tests
+spending about 25 G guest instructions each on setup, an OTA download, for weeks before anyone
+noticed: nothing reported or bounded what a test cost the emulator. The runner already counted the
+instructions, on every core over the whole run, but printed them only in its `end` line on stderr.
+
+The runner now sends that count as `stats.instructions` (protocol 5.9, a field added at version 2,
+which a peer that does not know it ignores), and the harness requires it, since the two come from
+one checkout. The `board` fixture reports it per test as the `guest_instructions` user property,
+beside `stats.instructions` in `esp32sim_link`, and as a line of the `esp32sim link` section. A
+budget bounds it: `esp32tl_instruction_budget` for the project, the closest `instruction_budget`
+marker for a test, its class or its module, `instruction_budget(None)` for no budget, and no
+budget by default. A test over its budget fails at the end of its teardown, after its body,
+with a message that names the count, the budget, where the budget came from and how to raise it.
+
+Instructions are the unit because, for one image and one test whose inputs come at the same emulated
+times, they are the same on every run and on every host (a `real` source or a network bridge puts
+the run on the wall clock, and its count varies with it): the determinism job already compares the
+`esp32sim_link` property of two runs, which now holds the count, and `tests/test_runner_link.py`
+compares two runs of `hello_world` directly. The count is not the host's cost exactly: a
+peripheral-heavy chip costs more host time per instruction than one that computes, and native code
+changes the host's time and not the count. A chip that waits for interrupts costs a little host time
+and counts next to nothing, so a budget does not catch a test that grew dearer by idling longer. It
+is close enough to show a test that went from millions to billions, which is the change worth
+catching.
+
+The failure comes at teardown so that it never takes the place of the test's own outcome: a
+fixture's teardown is not given the exception of the call, the call's report is out before it, and
+a test that failed and also ran over its budget is reported as `FAILED` with its own error and then
+as `ERROR` with the budget's. Another failure of the teardown, as a runner that exited with an
+error, is reported instead of the budget, which is not checked then: the run went wrong, and the
+count of a run that went wrong says little. The `board` fixture therefore only decides: the
+plugin's wrapper around `pytest_runtest_teardown` raises the failure, once every fixture is torn
+down, also those that use `board` and those set up before it, and only when none of them raised.
+
+A run on esp32sim that ends without its `stats` though the runner exited 0, which happens when the
+runner cannot write them, fails a test with a budget that has passed until then. The budget is a
+gate the project asked for, and a green test that was never checked would hide that it is open.
+Without a budget the report's `no stats` line is enough.
+
+The time a core waits for an interrupt is not counted. esp32sim's `Machine::insns` adds the cycles
+it skips in `wfi` on the RISC-V chips and not those in `waiti` on the Xtensa ones, so on a C3 it is
+mostly emulated time, rejected below; the runner sums the RISC-V cores' `retired_count` instead, for
+`stats` and for the `end` line.
+
+A test has one board and so one runner, whose count already holds every reset, power cycle and deep
+sleep of the run, since the cores and their counters live as long as the process. The budget is over
+that one count. A plugin that runs a failed test again, as pytest-rerunfailures does, keeps the
+pytest item, so the setup clears what the last attempt left on it, and each attempt is held to the
+budget on its own.
+
+The ini option is a whole number, and Python's `_` between digits is accepted there as in a marker's
+literal, `5_000_000_000`; the marker takes the integer. No unit helpers: `esp32tl.units` is for
+physical quantities a model takes, and an instruction count is a plain number that a literal with
+underscores already makes readable. The marker is named as `app_path` and `board_profile` are,
+without the `esp32tl_` prefix the ini options carry.
+
+On serial there is no count: a real chip counts nothing for the harness. The budget does not apply
+there, and the section says `not checked`, so that a suite with a project-wide budget still runs
+on hardware, as `esp32tl_watch_resets` does.
+
+**Rejected:** a budget in wall time or in the runner's user CPU time. Both change with the host, its
+load and whether esp32sim has native code for the chip on it, so a budget tight enough to catch a
+test that grew would fail on a busy CI machine, and one loose enough not to would catch nothing
+([the same reasoning for wall-time bounds](#a-tests-wall-time-bound-proves-what-was-not-waited-for-and-a-paced-one-holds-only-while-the-host-kept-up)).
+
+**Rejected:** a budget in the board's emulated time. An idle board runs minutes of its time for
+almost nothing, and a busy one a second for hundreds of millions of instructions: it does not measure
+what the emulator spends.
+
+**Rejected:** the user CPU time in `stats` beside the count. It would differ between two runs of the
+same test, and `stats` goes into the `esp32sim_link` property that the determinism job compares;
+the `end` line on stderr keeps it for whoever measures the host.
+
+**Rejected:** a limit in the runner (`--max-instructions`) that ends the run when it is reached. It
+would end the test in its body with `RunEnded`, in place of whatever the test would have found, and
+leave the test's real count unknown, which is what has to be compared with the budget to set it
+again.
+
+**Rejected:** a warning instead of a failure. A warning in a green run is what nobody read for
+weeks; a budget a project does not want to enforce is one it does not set.
+
+**Rejected:** a default budget. Projects differ by orders of magnitude, from a hello world of
+millions to a modem session of billions, and any number esp32tl chose would be wrong for most.

@@ -253,6 +253,11 @@ impl Guest for esp32c3::Machine {
     fn resyncs(&self) -> u64 {
         self.rt.resyncs
     }
+    fn instructions(&self) -> u64 {
+        // not `Machine::insns`, whose RISC-V counter also has the cycles skipped in WFI
+        let cores = &Target::machine_ref(self).cores;
+        cores.iter().map(|core| core.retired_count).sum()
+    }
     fn flash(&self) -> Cow<'_, [u8]> {
         super::flash_without_trampoline(&self.bus.flash, SocBus::flash_patch(&self.bus))
     }

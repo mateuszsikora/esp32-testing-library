@@ -73,8 +73,8 @@ reference. See [the real source](../features/real-source-user.md).
 - `testpaths = ["tests", "examples"]`: a bare `pytest` collects both suites.
 - `addopts = ["-ra", "--strict-markers"]`: the summary lists every outcome but passes, skip reasons
   included, and a marker nobody registered is an error. The esp32tl plugin registers `app_path`,
-  `app_recording` and `board_profile` itself, and pytest-timeout `timeout`; `requires_docker` and
-  `requires_mtools` are registered here.
+  `app_recording`, `board_profile` and `instruction_budget` itself, and pytest-timeout `timeout`;
+  `requires_docker` and `requires_mtools` are registered here.
 - `markers`: `requires_docker: needs a Docker daemon`, `requires_mtools: needs mtools (mformat,
   mcopy, mdir, mtype)`.
 

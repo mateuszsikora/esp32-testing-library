@@ -907,9 +907,18 @@ specifies it:
    runs the last ticks in esp32sim's idle rounds, which raise the wake's `Stop::SwReset`; when
    `sleep_until` has reached the slice's end, the loop goes to the next boundary without it
    ([decision](../decisions/runner.md#a-deep-sleep-runs-in-long-steps-of-the-rtc-to-just-short-of-its-alarm)).
-3. `finish` calls `Link::closing`, sends what is left where the end calls for it (after a last
-   `collect` for `max_seconds`, a signal and an emulator stop), adds up the station link's drops,
-   and sends `stats`, then `Link::close`.
+3. `finish` calls `Link::closing`, puts `Guest::instructions` in `Stats::instructions`, also for a
+   run whose peer is gone and gets no `stats`, sends what is left where the end calls for it (after
+   a last `collect` for `max_seconds`, a signal and an emulator stop), adds up the station link's
+   drops, and sends `stats`, then `Link::close`.
+   `Guest::instructions` is, on the classic ESP32 and the S3, `esp_soc::Machine::insns` of the
+   machine (`Target::machine_ref`), the sum of every core's `insn_count`. On the C3, C6, P4 and S31
+   it is the sum of every core's `retired_count`: their `insn_count` also takes the cycles
+   esp32sim skips while the core waits in `wfi` (`idle_advance`, `riscv-rv32/src/core.rs`), which
+   Xtensa's does not in `waiti`. `retired_count` leaves out an instruction that traps and an
+   interrupt's entry as well. esp32sim sets both to 0 only when it makes the core, so they count
+   the whole run through resets and power cycles; the `end` line prints the same value. The trait's
+   default, 0, is a scripted guest's ([protocol 5.9](../protocol.md#59-stats-ext)).
 
 Times on the socket are nanoseconds, from `protocol::ns` (cycles to ns, rounded down) and
 `protocol::cycles` (ns to cycles, rounded up), in 128-bit arithmetic.
@@ -1406,7 +1415,7 @@ The command line and the usage text: [runner-user.md](runner-user.md#run-an-imag
   - `esp32tl-runner: the emulator stopped before --max-seconds: {stop:?}`
   - with `--board`, instead of the last two: `esp32tl-runner: end: {cause} at {seconds:.6} s
     ({wall:.1} s wall, {resets} resets, {turns} turns, {instructions} instructions, {slices}
-    slices, {cpu:.2} s user CPU, {compiled} blocks compiled)`, with `Machine::insns`,
+    slices, {cpu:.2} s user CPU, {compiled} blocks compiled)`, with `Stats::instructions`,
     `session::SLICES`, `user_cpu` (`getrusage(RUSAGE_SELF)`'s `ru_utime`) and `compiled`, the sum
     over the cores of the third field of esp32sim's `Core::code_cache_stats` ([native
     code](#native-code)), and
@@ -1658,6 +1667,9 @@ by `realtime_needs_a_board` in `runner/src/cli/tests.rs`; the `wait_until` tests
 `runner/src/transport/tests.rs`, with a real socket pair; and, in `runner/src/session/tests.rs`,
 against a `FakePeer` whose `wait_until` returns at once and records the instant asked for:
 `realtime_says_wall_in_hello_and_rt_resyncs_in_stats`,
+`stats_carry_the_instructions_the_guest_ran_until_the_end` (a `FakeGuest` that runs one
+instruction a cycle: `stats.instructions` is its cycle count at the end; for a peer that is gone,
+`a_peer_that_goes_away_ends_the_run_with_nothing_more` checks the count `run` returns),
 `without_realtime_the_clock_is_emulated_and_nothing_waits_for_wall_time`,
 `pacing_starts_at_the_first_boundary_past_2_16_cycles_after_the_turn_there`,
 `a_turn_held_before_pacing_starts_does_not_count_against_the_wall_clock`,
@@ -1689,6 +1701,8 @@ flash, the copy and the hooks; another app's hooks, and an app with no ELF, leav
 and in `tests/test_runner_link.py` against the real binary. The rest:
 
 - `runner/src/chip/tests.rs`: each chip's machine on the emulator itself.
+  `waiting_on_the_<chip>_runs_no_instructions`, on all six chips: a millisecond in `waiti` or `wfi`
+  leaves `Guest::instructions` at 1, the wait itself.
   `every_chip_is_found_by_its_name_in_any_case` and `the_profiles_say_what_esp32sim_models` check
   `chip::ALL` and the profiles against esp32sim's own pin tables; for the S3, the C3 and the C6,
   `the_*_console_receives_on_gpio_*` checks, on the classic chip too, that esp32sim gives U0RXD
@@ -1796,7 +1810,7 @@ and in `tests/test_runner_link.py` against the real binary. The rest:
   `wifi_ap` with `on` of `1` or missing, `power` without `on` or `t` or with `on` a string,
   `chip_reset` without `t` or with a negative one, `sd_card` without `t` or with an `image` that
   is not a string; 1518 bytes taken and 1519 refused), the exact text of the runner's messages,
-  `eth_tx`, `sd_card_ack` and `stats` with `wifi` among them, `hci_rx` with an empty `data`,
+  `eth_tx`, `sd_card_ack` and `stats` with `instructions` and `wifi` among them, `hci_rx` with an empty `data`,
   bad base64 or no `t`, and `hci_packets_both_ways_and_the_limits_of_the_vhci` (the text of
   `hci_tx`, 1 and 496 bytes taken, 0 and 497 refused with their message),
   and `the_esp32sim_revision_is_the_one_cargo_builds`, which checks that the revision `hello`
@@ -2000,12 +2014,14 @@ and in `tests/test_runner_link.py` against the real binary. The rest:
 
 `tests/test_runner_link.py` runs the real binary on `hello_world` with `--board socket:`, against a
 minimal peer in Python: a run to `--max-seconds` with `--console socket` (the console on the socket
-and not on stdout, `stats`, the `end` line), `SIGTERM` while the runner waits for the peer under
-`--peer-timeout 0`, which nothing else would end (exit 0 with `stats`, `end: signal`, at the turn's
-200 ms), a late input and a version mismatch (exit 3 with `stats`), a peer that does not answer
-within `--peer-timeout 0.2` (exit 4, nothing more), and no peer listening (exit 4). Without a
-peer, `test_the_runner_prints_the_console_port_it_is_given_on_stdout` runs `console_repl_usb` on
-the S3, C3 and C6 with `--console-port usb` and `uart0` and reads stdout.
+and not on stdout, `stats`, the `end` line), two runs of it to compare `stats.instructions`
+(`test_stats_count_the_guest_s_instructions_the_same_on_every_run`: more than a million, the same as
+the `end` line's `I instructions`, and the same in both runs), `SIGTERM` while the runner waits for
+the peer under `--peer-timeout 0`, which nothing else would end (exit 0 with `stats`, `end: signal`,
+at the turn's 200 ms), a late input and a version mismatch (exit 3 with `stats`), a peer that does
+not answer within `--peer-timeout 0.2` (exit 4, nothing more), and no peer listening (exit 4).
+Without a peer, `test_the_runner_prints_the_console_port_it_is_given_on_stdout` runs
+`console_repl_usb` on the S3, C3 and C6 with `--console-port usb` and `uart0` and reads stdout.
 
 Not covered: the text of the usage messages but those of the SD card and of Wi-Fi
 (`usage_errors` checks only the error kind),

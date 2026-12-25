@@ -445,6 +445,7 @@ build: /home/me/esp32-testing-library/firmware/hello_world/build (ESP-IDF for es
 board esp32-devkitc, watching GPIO 4, GPIO 5
 runner: protocol version 2, esp32sim 7b6559d7c727f5fff016cb89bc402ec668623d4d, clock emulated-fifo-write; 2 turns taken by the harness
 stats: the run ended at 0.100000000 s (stop); 2 turns, 0 resets
+  guest instructions 4_567_772
   unrouted_rx_bytes 0, inputs_on_output 0, inputs_not_applied 0, rx_bytes_not_paced 0
 routes:
   uart.gnss: nothing at the far end; no bytes
@@ -460,7 +461,11 @@ each with its emulated time, the statistics per UART port, and the harness's err
 traceback when an interface raised. `the runner never
 connected`, which is what a test that never powered on gets, and `no stats: the link ended
 without them (the runner was killed, or died)` say what is missing. The statistics are those the
-runner sends as the run ends, one set per test. `routes:` gives, for every UART route of the
+runner sends as the run ends, one set per test. `guest instructions` is how many instructions the
+firmware ran on every core over the whole run, which is also the test's `guest_instructions` user
+property and `board.guest_instructions`, and what an instruction budget bounds
+([the test's cost](pytest-plugin-user.md#the-tests-cost-in-guest-instructions)). With a budget,
+the section ends with how the test stood against it. `routes:` gives, for every UART route of the
 profile, what the test put at its far end, the bytes that went in and came out, and the file it
 was tapped into. With an access point, the statistics have a `Wi-Fi:` line, the frames the
 station sent and received, and the report ends with the access point

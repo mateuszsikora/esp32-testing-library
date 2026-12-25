@@ -75,7 +75,7 @@ EVERY_MESSAGE: list[tuple[Sender, Message]] = [
     ("runner", HciTx(15, 4_300_000_000, b"\x02" * protocol.HCI_MAX)),
     (
         "runner",
-        Stats(5, "stop", 0, 2, (), 0, 0, 0, 0, wifi=WifiStats(3, 0, 2, 1, 0)),
+        Stats(5, "stop", 0, 2, (), 0, 0, 0, 0, 9, wifi=WifiStats(3, 0, 2, 1, 0)),
     ),
     ("runner", SdOp(2_100_000_000, 1, "write", (541, 541), "error", None, False)),
     ("runner", SdOp(2_200_000_000, 2, "erase", (64, 127), "delay", 250_000_000, True)),
@@ -110,6 +110,7 @@ EVERY_MESSAGE: list[tuple[Sender, Message]] = [
             0,
             3,
             40,
+            31_000_000_000,
             stop="Unimplemented",
             detail="Unimplemented(0x40080000)",
         ),
@@ -272,6 +273,14 @@ def test_a_runner_hello_of_another_version_decodes_on_its_version_alone() -> Non
             "gpio_out: changes holds 4, not a [pin, level] pair",
         ),
         ("runner", b'{"type":"stats","t":0,"end":"stop"}', "stats: no resets"),
+        # the runner and the harness come from one checkout: a runner's stats carry the count
+        (
+            "runner",
+            b'{"type":"stats","t":0,"end":"stop","resets":0,"turns":1,"uart":[],'
+            b'"unrouted_rx_bytes":0,"inputs_on_output":0,"inputs_not_applied":0,'
+            b'"rx_bytes_not_paced":0}',
+            "stats: no instructions",
+        ),
         ("harness", b'{"type":"uart_rx","t":0,"pin":5,"baud":0,"data":""}', "baud is 0, below 1"),
         ("harness", b'{"type":"adc","t":0,"pin":34,"volts":NaN}', "not JSON: NaN is not a JSON"),
         ("harness", b'{"type":"adc","t":0,"pin":34,"volts":"1"}', "volts is not a number"),
@@ -402,15 +411,15 @@ def test_a_chip_reset_the_runner_would_refuse_does_not_decode(fields: str, error
 
 
 def test_stats_without_wifi_has_no_wifi_field() -> None:
-    stats = Stats(5, "stop", 0, 2, (), 0, 0, 0, 0)
+    stats = Stats(5, "stop", 0, 2, (), 0, 0, 0, 0, 7)
     assert "wifi" not in as_json(stats)
     assert decode(encode(stats), "runner") == stats
 
 
 def test_stats_has_console_rx_lost_with_the_console_on_usb_only() -> None:
-    stats = Stats(5, "stop", 0, 2, (), 0, 0, 0, 0)
+    stats = Stats(5, "stop", 0, 2, (), 0, 0, 0, 0, 7)
     assert "console_rx_lost" not in as_json(stats)
-    lost = Stats(5, "stop", 0, 2, (), 0, 0, 0, 0, console_rx_lost=5)
+    lost = Stats(5, "stop", 0, 2, (), 0, 0, 0, 0, 7, console_rx_lost=5)
     assert as_json(lost)["console_rx_lost"] == 5
     assert decode(encode(lost), "runner") == lost
 

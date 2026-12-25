@@ -435,6 +435,7 @@ class FakeSim:
     report_section = "esp32sim"
     report_property = "esp32sim"
     started = True
+    guest_instructions = None
 
     def __init__(self, *args, **kwargs):
         self.watching = None

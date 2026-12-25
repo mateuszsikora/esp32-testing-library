@@ -219,6 +219,30 @@ def test_the_serial_report_names_the_build_the_test_loaded(pytester: pytest.Pyte
     }
 
 
+def test_an_instruction_budget_does_not_apply_on_serial(pytester: pytest.Pytester) -> None:
+    fake_build(pytester.path)
+    pytester.makeconftest(FAKE_SERIAL)
+    pytester.makeini("[pytest]\nesp32tl_instruction_budget = 1\n")
+    pytester.makepyfile("""
+        def test_console(board, console):
+            board.power_on()
+            console.expect("Hello world!")
+    """)
+    result = run_serial(pytester, "-rA", "--junitxml", "report.xml")
+    # a real chip counts no instructions for the harness: the test passes, and says so
+    result.assert_outcomes(passed=1)
+    result.stdout.fnmatch_lines(
+        [
+            "instruction budget: 1 (esp32tl_instruction_budget = 1), not checked: the run has no"
+            " count of guest instructions"
+        ]
+    )
+    names = [
+        p.get("name") for p in ElementTree.parse(pytester.path / "report.xml").iter("property")
+    ]
+    assert names == ["serial_console"]
+
+
 @pytest.mark.parametrize("fails", [False, True])
 @pytest.mark.parametrize("show_run", [False, True])
 def test_the_serial_report_shows_the_run_with_show_run_passed_or_failed(

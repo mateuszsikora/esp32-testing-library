@@ -254,6 +254,10 @@ version originally stayed 1, as with the Wi-Fi ones: the runner sends `hci_tx` o
 harness that speaks both gives it, and without `--bt` `hci_rx` is a protocol error
 ([decision](decisions/runner.md#the-bluetooth-messages-keep-the-link-protocol-at-version-1)).
 
+`stats.instructions` (5.9) leaves the version at 2: a peer that does not know the field ignores it
+(section 2), and the harness, which requires it, comes from one checkout with the runner; it refuses
+a `stats` without it as `stats: no instructions`.
+
 `console_rx` and `stats.console_rx_lost` (5.23) leave the version at 2 for the same reason: the
 runner reads `console_rx` only on a run started with `--console-port usb`, which only a harness
 that sends it gives it, or on a chip whose UART0 has no pins, the P4 and the S31, which only such a
@@ -555,10 +559,10 @@ same. Nothing changes on the wire: the warning is the same, and stays in the rep
 {"type": "stats", "t": 12000000000, "end": "max_seconds", "resets": 0, "turns": 13,
  "uart": [{"port": 1, "tx_bytes": 0, "rx_bytes": 864, "rxfifo_ovf": 0, "frm_err": 0}],
  "unrouted_rx_bytes": 72, "inputs_on_output": 0, "inputs_not_applied": 0,
- "rx_bytes_not_paced": 0}
+ "rx_bytes_not_paced": 0, "instructions": 112004718}
 {"type": "stats", "t": 15000000000, "end": "stop", "resets": 0, "turns": 1840, "uart": [],
  "unrouted_rx_bytes": 0, "inputs_on_output": 0, "inputs_not_applied": 0,
- "rx_bytes_not_paced": 0,
+ "rx_bytes_not_paced": 0, "instructions": 2147851902,
  "wifi": {"eth_tx": 38, "eth_tx_dropped": 0, "eth_rx": 41, "eth_rx_dropped": 0, "rx_dropped": 0}}
 ```
 
@@ -581,6 +585,17 @@ port that carried a watched route during the run, with the bytes each way and th
 `rt_resyncs`, only under `--realtime`, counts the times the run skipped a lag behind wall time
 (12.2). `console_rx_lost`, only with `--console-port usb` or on the P4 and the S31, counts the bytes of
 `console_rx` that came due while the board's supply was off (5.23). `BoardLink` puts the counts in the test report next to the matching engine's unseen requests.
+
+`instructions` counts the instructions the guest ran on every core, from the first to the end of the
+run: across its resets and power cycles, which keep esp32sim's cores and their counters, and, after
+a `stop`, including those the guest ran past the turn's `t`, which the run dropped. The time a core
+waits for an interrupt (`waiti`, `wfi`) adds nothing on any chip: the count is the sum of the cores'
+`insn_count` on the Xtensa chips and of their `retired_count` on the RISC-V ones, whose `insn_count`
+also has the cycles esp32sim skips while the core waits. It is the count the runner's end line on
+stderr gives as `I instructions`, and 0 for a guest that never ran an instruction. For one image and
+one schedule of inputs it is the same on every run and every host, unlike wall or CPU time, which is
+why the harness bounds a test's cost by it ([decision](decisions/harness.md#a-tests-emulation-cost-is-bounded-in-guest-instructions-not-in-time)).
+The harness requires it.
 
 `wifi` is there with `--wifi` or `--wifi-sta`, as in the second example, and counts the station's link over
 the whole run:

@@ -525,6 +525,10 @@ impl Guest for FakeGuest {
     fn resyncs(&self) -> u64 {
         self.lags.iter().filter(|&&at| at <= self.now).count() as u64
     }
+    /// One instruction a cycle, so that a test can tell the count is the guest's at the end.
+    fn instructions(&self) -> u64 {
+        self.now
+    }
     fn flash(&self) -> Cow<'_, [u8]> {
         Cow::Borrowed(&self.flash)
     }
@@ -1813,6 +1817,9 @@ fn a_peer_that_goes_away_ends_the_run_with_nothing_more() {
     assert!(matches!(r.end, End::PeerGone(_)), "{:?}", r.end);
     assert_eq!(r.end.exit_code(), 4);
     assert_eq!(r.peer.types(), ["hello", "sync", "sync"]);
+    // no `stats` went out, and the count is there for the end line
+    assert!(r.guest.now >= cycles(MS), "{}", r.guest.now);
+    assert_eq!(r.stats.instructions, r.guest.now);
 }
 
 #[test]
@@ -4042,6 +4049,15 @@ fn realtime_paces_a_deep_sleep_like_any_other_stretch() {
             run.guest.slices
         );
     }
+}
+
+#[test]
+fn stats_carry_the_instructions_the_guest_ran_until_the_end() {
+    let r = run(0.002, FakeGuest::new(vec![]), FakePeer::new(&[], every(MS)));
+    assert!(matches!(r.end, End::MaxSeconds), "{:?}", r.end);
+    assert!(r.guest.now >= cycles(2 * MS), "{}", r.guest.now);
+    assert_eq!(num(r.peer.stats(), "instructions"), r.guest.now);
+    assert_eq!(r.stats.instructions, r.guest.now);
 }
 
 #[test]

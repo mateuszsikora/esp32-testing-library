@@ -1021,6 +1021,7 @@ class BoardLink:
                 f"stats: the run ended at {_time(stats.t)} ({end});"
                 f" {counted(stats.turns, 'turn')}, {counted(stats.resets, 'reset')}"
             )
+            lines.append(f"  guest instructions {stats.instructions:_}")
             if stats.rt_resyncs is not None:
                 lines.append(
                     f"  {counted(stats.rt_resyncs, 'resync')}: stretches of wall time the guest did"

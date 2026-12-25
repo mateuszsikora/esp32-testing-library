@@ -31,6 +31,12 @@ give skips the test at the call that asks for it.
 The report gets the `esp32sim link` or `serial console` section for its backend, with the run
 on the board's clock after it when the test failed.
 
+Every test that uses `board` on esp32sim reports the instructions its firmware ran as the
+`guest_instructions` user property. `esp32tl_instruction_budget`, or the closest
+`instruction_budget` marker, bounds them: a test that ran more fails at the end of its teardown,
+after its body and every fixture, so that a failure of its own is reported first
+(`InstructionBudget`).
+
 Every test that uses `board` gets pytest-timeout's `timeout` marker of `DEFAULT_TIMEOUT` seconds of
 wall time, unless the session or the test sets a timeout of its own: the runner waits for the test
 for as long as the body runs, so this is what ends a run that hangs.
@@ -85,6 +91,11 @@ PROFILE_NAME = "esp32tl_board_profile"
 PROFILE_PATH = "esp32tl_board_profile_path"
 # Has every test that uses `board` call `board.watch_resets()` before its body runs.
 WATCH_RESETS = "esp32tl_watch_resets"
+# The most guest instructions a test that uses `board` may run, unless its marker says otherwise.
+INSTRUCTION_BUDGET = "esp32tl_instruction_budget"
+BUDGET_MARKER = "instruction_budget"
+# The user property that carries them, for code to read.
+GUEST_INSTRUCTIONS = "guest_instructions"
 # Shows the run on the board's clock in the report of a test that passed too.
 SHOW_RUN_OPTION = "--esp32tl-show-run"
 # The board of the test that is running, for the session's `card_cache`.
@@ -134,6 +145,13 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         default="",
     )
     parser.addini(
+        INSTRUCTION_BUDGET,
+        "the most guest instructions a test that uses board may run on esp32sim, a whole number;"
+        f" a test that runs more fails at its teardown; an {BUDGET_MARKER} marker replaces it"
+        " (default: no budget)",
+        default="",
+    )
+    parser.addini(
         WATCH_RESETS,
         "true: every test that uses board calls board.watch_resets() before its body, so that a"
         " reset the firmware causes fails the wait it interrupts (default: false)",
@@ -148,6 +166,90 @@ def watch_resets(config: pytest.Config) -> bool:
     if value not in ("true", "false"):
         raise pytest.UsageError(f"{WATCH_RESETS} must be true or false, not {str(raw).strip()!r}")
     return value == "true"
+
+
+def instruction_budget_option(config: pytest.Config) -> int | None:
+    """`esp32tl_instruction_budget`: a whole number of guest instructions above 0, with `_`
+    between digits as a Python literal has them, or `None` when it is empty."""
+    raw = str(config.getini(INSTRUCTION_BUDGET)).strip()
+    if not raw:
+        return None
+    try:
+        value = int(raw)
+    except ValueError:
+        value = 0
+    if value < 1:
+        raise pytest.UsageError(
+            f"{INSTRUCTION_BUDGET} must be a whole number of guest instructions above 0, such as"
+            f" 5_000_000_000, not {raw!r}"
+        )
+    return value
+
+
+@dataclass(frozen=True)
+class InstructionBudget:
+    """The most guest instructions a test may run, `None` for no limit, and what set it: the
+    closest `instruction_budget` marker, else `esp32tl_instruction_budget`.
+
+    The count is the runner's `stats.instructions` (protocol 5.9): every instruction on every
+    core over the whole run, its resets and power cycles included. A test has one board and so
+    one run; a test run again is held to the budget each time on its own. The serial backend
+    counts none, and no budget applies there."""
+
+    instructions: int | None
+    source: str
+
+    def exceeded(self, ran: int) -> str | None:
+        """The failure of a test that ran `ran` instructions, or `None` within the budget."""
+        if self.instructions is None or ran <= self.instructions:
+            return None
+        return (
+            f"the test ran {ran:_} guest instructions, over its instruction budget of"
+            f" {self.instructions:_} ({self.source}): make it cheaper, or raise the budget with"
+            f" @pytest.mark.{BUDGET_MARKER}(N) on the test, or {INSTRUCTION_BUDGET} for every"
+            f" test; @pytest.mark.{BUDGET_MARKER}(None) takes it off"
+        )
+
+    def unchecked(self) -> str:
+        """The failure of a test whose run should have a count and ended without one."""
+        return (
+            f"the run ended without the runner's stats, so the test's instruction budget of"
+            f" {self.instructions:_} ({self.source}) cannot be checked"
+        )
+
+    def line(self, ran: int | None) -> str:
+        """The line of the report section that says how the test stood against the budget."""
+        if ran is None:
+            return (
+                f"instruction budget: {self.instructions:_} ({self.source}), not checked: the run"
+                " has no count of guest instructions"
+            )
+        verdict = "over" if self.exceeded(ran) else "within"
+        return (
+            f"instruction budget: {ran:_} guest instructions, {verdict} the budget of"
+            f" {self.instructions:_} ({self.source})"
+        )
+
+
+def instruction_budget(item: pytest.Item) -> InstructionBudget:
+    """The budget of `item`: its closest `instruction_budget` marker's, else the project's.
+    Raises `MarkerError` for a marker that gives no whole number above 0 nor `None`."""
+    marker = item.get_closest_marker(BUDGET_MARKER)
+    if marker is None:
+        value = item.config.stash.get(BUDGET, None)
+        return InstructionBudget(value, f"{INSTRUCTION_BUDGET} = {value:_}" if value else "")
+    if marker.kwargs or len(marker.args) != 1:
+        raise MarkerError(
+            f"{BUDGET_MARKER} takes one argument, the whole number of guest instructions or None,"
+            f" not {marker.args!r} {marker.kwargs!r}"
+        )
+    (value,) = marker.args
+    if value is not None and (type(value) is not int or value < 1):
+        raise MarkerError(
+            f"{BUDGET_MARKER} takes a whole number of guest instructions above 0, or None for no"
+            f" budget, not {value!r}"
+        )
+    return InstructionBudget(value, f"{BUDGET_MARKER}({value:_})" if value else "")
 
 
 def card_cache_limit(config: pytest.Config) -> int:
@@ -173,6 +275,10 @@ class ProjectDefaults:
 DEFAULTS = pytest.StashKey[ProjectDefaults]()
 # `esp32tl_watch_resets`, read once, at configure.
 WATCHING = pytest.StashKey[bool]()
+# `esp32tl_instruction_budget`, read once, at configure.
+BUDGET = pytest.StashKey[int | None]()
+# What the budget fails the test with, once its whole teardown has passed; `None` for nothing.
+BUDGET_FAILURE = pytest.StashKey[str | None]()
 
 
 def project_defaults(config: pytest.Config) -> ProjectDefaults:
@@ -227,6 +333,7 @@ def pytest_configure(config: pytest.Config) -> None:
     card_cache_limit(config)
     config.stash[DEFAULTS] = project_defaults(config)
     config.stash[WATCHING] = watch_resets(config)
+    config.stash[BUDGET] = instruction_budget_option(config)
     # pytest applies later filters first: keep the consumer's ini and -W choices authoritative.
     config.getini("filterwarnings").insert(
         0,
@@ -254,6 +361,11 @@ def pytest_configure(config: pytest.Config) -> None:
         "board_profile(name) or board_profile(path=...): a bundled name or a local profile path"
         f" relative to the test file's directory; replaces {PROFILE_NAME} and {PROFILE_PATH},"
         f" {DEFAULT_PROFILE} without them",
+    )
+    config.addinivalue_line(
+        "markers",
+        f"{BUDGET_MARKER}(n): the most guest instructions the test may run on esp32sim, a whole"
+        f" number, or None for no budget; replaces {INSTRUCTION_BUDGET}",
     )
 
 
@@ -471,6 +583,11 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
             error = serial_port_error(port, flash_port, os.environ.get("ESPPORT"))
             if error:
                 raise pytest.UsageError(f"{item.nodeid}: {error}")
+        if "board" in getattr(item, "fixturenames", ()):
+            try:
+                instruction_budget(item)
+            except MarkerError as error:
+                raise pytest.UsageError(f"{item.nodeid}: {error}") from None
         late = late_board_marker(config, item)
         if late is not None:
             raise pytest.UsageError(
@@ -630,6 +747,20 @@ def serial_chip(profile: BoardProfile) -> None:
 @pytest.hookimpl(tryfirst=True)
 def pytest_runtest_setup(item: pytest.Item) -> None:
     number_authorities_from_zero()
+    # A plugin that runs the test again keeps the item, and with it how the last attempt ended.
+    item.stash[CALL_SAW_RUN_END] = False
+    item.stash[DID_NOT_PASS] = False
+    item.stash[FAILED] = False
+    item.stash[BUDGET_FAILURE] = None
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_teardown(item: pytest.Item) -> Iterator[None]:
+    """Fails a test for its instruction budget after every fixture's teardown, `board`'s and the
+    test's own, and only when none of them failed: `yield` raises what one did."""
+    yield
+    if (failure := item.stash.get(BUDGET_FAILURE, None)) is not None:
+        pytest.fail(failure, pytrace=False)
 
 
 @pytest.hookimpl(tryfirst=True)
@@ -735,20 +866,39 @@ def board(
             # every test with --esp32tl-show-run. A section for people, which pytest shows with a
             # failure or -rA, and a user property for code, as a JSON string, because JUnit XML
             # writes a property's str().
+            ran = backend.guest_instructions
+            budget = instruction_budget(request.node)
+            over = None
+            if ran is not None:
+                over = budget.exceeded(ran)
+            elif (
+                budget.instructions is not None
+                and isinstance(backend, Esp32Sim)
+                and backend.started
+                and not request.node.stash.get(DID_NOT_PASS, False)
+            ):
+                # The runner exited 0 and its stats never came: the test would pass unchecked.
+                over = budget.unchecked()
+            # Raised by pytest_runtest_teardown, once the other fixtures are torn down too.
+            request.node.stash[BUDGET_FAILURE] = over
             run = (
                 failing
+                or over is not None
                 or request.node.stash.get(FAILED, False)
                 or bool(request.config.getoption(SHOW_RUN_OPTION))
             )
-            request.node.add_report_section(
-                "teardown", backend.report_section, backend.report(run=run)
-            )
+            report = backend.report(run=run)
+            if budget.instructions is not None:
+                report += "\n" + budget.line(ran)
+            request.node.add_report_section("teardown", backend.report_section, report)
             request.node.user_properties.append(
                 (
                     backend.report_property,
                     json.dumps(backend.properties()),
                 )
             )
+            if ran is not None:
+                request.node.user_properties.append((GUEST_INSTRUCTIONS, ran))
 
 
 def skip_at_the_test(reason: str) -> NoReturn:
