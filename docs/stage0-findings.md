@@ -564,6 +564,74 @@ On an Apple M2 Pro laptop (AArch64, macOS) under other work (load average 14 fal
 host, over the C3's or the C6's tests of `hello_world`, `gpio_echo`, `nmea_reader`, `console_repl`,
 `http_request` and `gatt_server`.
 
+## Slices that end at an event
+
+On 2026-12-25, `tools/idle_skip/measure.py` compared the runner before and after #424, both against
+esp32sim `60e94fc`: before, at `2b44d4af`, every slice was at most the peer's `latency` long while no
+event was unacknowledged; after, the guest's first event ends its slice
+([runner](features/runner-technical.md#the-first-event-ends-its-slice)). The workloads are those of the
+sections above. Each ran nine times with each runner, in alternating pairs; every run of a workload had
+the same end time and console with either runner, and the same instructions and slices with one runner.
+The table gives the median of the runner's user CPU seconds over the emulated seconds.
+
+On CI's x86-64 runner, `ubuntu-24.04` (4 vCPUs, load average 1 to 1.5), in a temporary push-triggered
+workflow, `bt` and `bt_s3` on an Intel Xeon Platinum 8370C, the other workloads of the C3 and the C6
+but `wifi` on an AMD EPYC 9V45, and `idle`, `modem` and the three `wifi` on an AMD EPYC 7763:
+
+| Workload | Emulated s | Guest instructions, before | After | Slices, before | After | CPU s per emulated s, before | After | Change |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `bt` | 60 | 37 968 769 | 37 969 156 | 600 031 | 60 061 | 0.0228 | 0.0160 | −29.9 % |
+| `bt_s3` | 60 | 36 743 625 | 36 743 625 | 603 010 | 63 032 | 0.0317 | 0.0260 | −17.9 % |
+| `bt_c3` | 60 | 16 472 230 | 16 472 230 | 603 010 | 63 032 | 0.0080 | 0.0052 | −35.4 % |
+| `bt_c6` | 60 | 19 749 547 | 19 749 547 | 603 013 | 63 044 | 0.0087 | 0.0057 | −34.6 % |
+| `idle` | 300 | 203 236 948 | 203 236 948 | 300 027 | 300 027 | 0.0118 | 0.0119 | +0.8 % |
+| `modem` | 120 | 59 082 233 | 59 082 233 | 121 204 | 121 224 | 0.0104 | 0.0106 | +1.6 % |
+| `wifi` | 60 | 96 053 684 | 96 053 684 | 60 002 | 60 004 | 0.0300 | 0.0305 | +1.7 % |
+| `idle_c3` | 60 | 20 746 999 | 20 746 999 | 60 005 | 60 005 | 0.0040 | 0.0040 | 0.0 % |
+| `wifi_c3` | 60 | 35 433 503 | 35 433 503 | 60 001 | 60 002 | 0.0135 | 0.0135 | 0.0 % |
+| `idle_c6` | 60 | 20 280 987 | 20 280 987 | 60 005 | 60 005 | 0.0038 | 0.0038 | 0.0 % |
+| `wifi_c6` | 60 | 54 586 480 | 54 586 480 | 60 001 | 60 002 | 0.0175 | 0.0177 | +1.0 % |
+
+On an Apple M2 Pro laptop (AArch64, macOS) under other work (load average 9 to 60, 12 cores), three
+workloads at a time:
+
+| Workload | Emulated s | Guest instructions, before | After | Slices, before | After | CPU s per emulated s, before | After | Change |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `bt` | 60 | 37 975 143 | 37 974 564 | 600 031 | 60 061 | 0.0162 | 0.0103 | −36.1 % |
+| `bt_s3` | 60 | 36 743 817 | 36 743 817 | 603 010 | 63 032 | 0.0235 | 0.0173 | −26.2 % |
+| `bt_c3` | 60 | 16 472 577 | 16 472 577 | 603 010 | 63 032 | 0.0123 | 0.0080 | −35.1 % |
+| `bt_c6` | 60 | 17 889 324 | 17 889 324 | 603 002 | 63 031 | 0.0077 | 0.0043 | −43.5 % |
+| `idle` | 300 | 203 241 782 | 203 241 782 | 300 027 | 300 027 | 0.0074 | 0.0076 | +2.2 % |
+| `modem` | 120 | 59 630 150 | 59 630 150 | 121 203 | 121 223 | 0.0052 | 0.0053 | +3.2 % |
+| `wifi` | 60 | 95 977 435 | 95 977 435 | 60 002 | 60 004 | 0.0217 | 0.0220 | +1.5 % |
+| `idle_c3` | 60 | 20 748 163 | 20 748 163 | 60 005 | 60 005 | 0.0040 | 0.0040 | 0.0 % |
+| `wifi_c3` | 60 | 35 444 197 | 35 444 197 | 60 001 | 60 002 | 0.0075 | 0.0070 | −6.7 % |
+| `idle_c6` | 60 | 20 366 296 | 20 366 296 | 60 005 | 60 005 | 0.0030 | 0.0030 | 0.0 % |
+| `wifi_c6` | 60 | 53 395 374 | 53 395 374 | 60 001 | 60 002 | 0.0087 | 0.0085 | −1.9 % |
+
+- **With `bt`, a tenth of the slices, and 18 to 35 % less CPU on x86-64, 26 to 44 % on the M2.** Of the
+  10 000 slices per emulated second, about 1 000 are left, the milliseconds. On x86-64 no run after took
+  as long as the shortest before, on any chip: 0.93 to 0.96 s of user CPU against 1.35 to 1.41 s for
+  `bt`, 1.51 to 1.57 against 1.86 to 1.93 for `bt_s3`, 0.28 to 0.33 against 0.47 to 0.54 for `bt_c3`, 0.33
+  to 0.39 against 0.50 to 0.58 for `bt_c6`. On the M2 that holds for `bt` and `bt_c6`. The host's load
+  moved during its `bt_s3` and `bt_c3`, whose runs overlap (0.93 to 1.28 s against 1.14 to 1.73 s, and
+  0.27 to 0.59 s against 0.49 to 0.97 s), so their percentages there are less certain; three pairs
+  before these gave `bt_c3` −47.2 % and `bt_s3` +0.8 %, with one pair of `bt_s3` before those at −11.7 %.
+- **Without `bt`, nothing is saved.** Their peers' `latency` is the millisecond that ends every slice
+  anyway, or there is none. On x86-64 the classic chip's three may cost 1 to 2 % more: the runs overlap,
+  but only just (`idle` 3.46 to 3.57 s before and 3.54 to 3.66 s after, `wifi` 1.78 to 1.82 s and 1.81 to
+  1.84 s). What costs it was not looked into. On the C3 and the C6 the medians are at most 1 % apart, and
+  on the M2 the runs of each overlap widely.
+- **On the classic ESP32 `bt` ran a few hundred instructions more or fewer of 38 million**, 387 more
+  with CI's images and 579 fewer with the M2's. A slice's end cuts the round its two cores run in, so
+  fewer slices interleave them otherwise; the end time and the console are the same. On the other chips
+  the counts are equal.
+
+The suite's tests of `bt`, Wi-Fi, the modem, UART and GPIO that ran on the M2, those with
+images built there, passed alike with both runners. Their logs differ by what differs between any two
+runs (a `Date:` header, Wi-Fi traffic with a real server, `stop` or `signal` as a test ends at time 0)
+and by the time the classic ESP32's `bt` tests end at, 1 µs later.
+
 ## Reproducing
 
 Build in the ESP-IDF v5.3.6 container from the table above. For an example, copy it out of
@@ -706,8 +774,10 @@ git show 97e354f6:runner/Cargo.lock > /tmp/before-src/Cargo.lock
 The table was measured on #402's runner source on `97e354f6`, before #401 changed `runner/src` for
 mikroverk/esp32sim#491. The source after it, on `16896dc7`, still builds against `dbd421a`: one pair
 of each workload there, under a load average of 15, gave the same instructions, slices and consoles,
-and −67.8 %, −68.1 %, −48.0 % and −43.9 %. The script prints the table above and exits 1 if any run
-differs from the first of its workload in its instructions, end time, slices or console.
+and −67.8 %, −68.1 %, −48.0 % and −43.9 %. The script prints the table above, from #424 on with the
+instructions and the slices of each runner, and exits 1 if any run differs from the first of its
+workload in its end time or console, or from the first with its runner in its instructions or slices,
+or if two runners with the same slices ran other instructions.
 `ESP32TL_IDLE_BT_LATENCY_NS=1000000` before the last command, with `bt` as its only workload, gives
 the `bt` run with a 1 ms `latency`. The control without the skip makes `esp32::soc`'s
 `idle_skip_limit` return 0 in a copy of esp32sim at `b6d2b84`, with the runner's esp32sim
@@ -778,6 +848,20 @@ done
 On the M2 Pro the C6's images were built with a local ESP-IDF v5.5.5 instead of the container's
 version, so their instruction counts differ from those of CI's images. The control without the board's
 deadline takes `next_deadline` out of `runner/src/socket_board.rs`.
+
+### Slices that end at an event (#424)
+
+With the images of #402 and #423 and the "before" build from the runner at `2b44d4af`, the commit
+before #424:
+
+```sh
+(cd runner && cargo build --release --locked) && cp runner/target/release/esp32tl-runner /tmp/after
+mkdir /tmp/before-src && git archive 2b44d4af runner | tar -x -C /tmp/before-src
+(cd /tmp/before-src/runner && cargo build --release --locked) &&
+  cp /tmp/before-src/runner/target/release/esp32tl-runner /tmp/before
+.venv/bin/python tools/idle_skip/measure.py /tmp/before /tmp/after --pairs 9 \
+  bt bt_s3 bt_c3 bt_c6 idle modem wifi idle_c3 wifi_c3 idle_c6 wifi_c6
+```
 
 ### CASIC probe (#333)
 

@@ -1,6 +1,7 @@
 //! `SocketBoard`, the board on the runner's socket (protocol 6.1). Its callbacks get no access to
 //! the bus, so they do no socket work: they record what the guest did, with its bus cycle, into a
-//! log the run loop takes between slices. Received bytes do not go through the board either
+//! log the run loop takes between slices, and at the first one that is an event of the protocol
+//! ask esp32sim to end the slice there ([`EventStop`]). Received bytes do not go through the board either
 //! (`uart_rx` returns none): the run loop delivers them to each port itself, where it can see the
 //! route and the FIFO, and decides and reports what is dropped. Nor does the board stop the guest
 //! for them: the run loop's slices do, and for the block point (protocol 11.10), so its
@@ -32,8 +33,10 @@
 //! it, with the board's clock, as an `lcd_frame` for the peer (protocol 5.28). The run loop keeps
 //! the pixels of the last one it sent, for the peer's `lcd_read`.
 use crate::display;
+use crate::event_stop::EventStop;
 use crate::i2c;
 use crate::sd_card;
+use crate::session::PORTS;
 use esp_periph::i2c::I2cDevice;
 use esp_soc::board::{BoardEdge, BoardModel, SpiPins, VirtualCycle};
 use esp_soc::uart::{UartInput, UartRoute};
@@ -81,11 +84,47 @@ impl Recorded {
     }
 }
 
+/// Per port, the route of the last `uart_cfg` the peer was sent; before the first, every port
+/// counts as having no pins and no baud.
+#[derive(Debug)]
+pub struct SentRoutes([UartRoute; PORTS]);
+
+impl Default for SentRoutes {
+    fn default() -> Self {
+        Self(std::array::from_fn(crate::chip::no_uart))
+    }
+}
+
+impl SentRoutes {
+    /// Whether `route` is news to a peer with this `watch`, a `uart_cfg`: it differs from the
+    /// last one sent for its port, and either touches a watched pin.
+    pub fn is_news(&self, route: &UartRoute, watch: u64) -> bool {
+        let last = &self.0[route.port];
+        route != last && (touches(route, watch) || touches(last, watch))
+    }
+
+    pub fn sent(&mut self, route: UartRoute) {
+        self.0[route.port] = route;
+    }
+}
+
+/// Whether `route` has a pin of the mask `watch`.
+pub fn touches(route: &UartRoute, watch: u64) -> bool {
+    route.tx_pins & watch != 0
+        || route
+            .rx_pin
+            .is_some_and(|pin| pin < 64 && watch & 1 << pin != 0)
+}
+
 /// The state the board and the run loop share.
 #[derive(Debug, Default)]
 pub struct Recorder {
     /// The peer's `watch`, as a mask.
     pub watch: u64,
+    /// The routes the peer knows: a byte sent on another one is an event.
+    pub routes: SentRoutes,
+    /// Ends the slice at an event.
+    pub events: EventStop,
     pub log: Vec<Recorded>,
     /// Watched pins' output enable and latch as last reported, to see enable-only changes. The
     /// run loop sets them after a chip reset, which calls no hook.
@@ -325,10 +364,12 @@ impl BoardModel for SocketBoard {
             .lcd_frame(self.now, width, height, rgb565);
     }
     fn uart_tx(&mut self, cycle: VirtualCycle, route: UartRoute, byte: u8) {
-        self.shared
-            .borrow_mut()
-            .log
-            .push(Recorded::UartTx { cycle, route, byte });
+        let shared = &mut *self.shared.borrow_mut();
+        shared.log.push(Recorded::UartTx { cycle, route, byte });
+        // `uart_tx`, or the `uart_cfg` before it; a byte of the console alone is no event
+        if route.tx_pins & shared.watch != 0 || shared.routes.is_news(&route, shared.watch) {
+            shared.events.event();
+        }
     }
     fn gpio_output_at(
         &mut self,
@@ -358,6 +399,7 @@ impl BoardModel for SocketBoard {
             enabled: reported.0,
             output: reported.1,
         });
+        shared.events.event();
     }
     /// What the peer drives, for the chip to take again after a reset.
     fn input_levels(&self) -> Vec<(u8, bool)> {

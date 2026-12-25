@@ -432,7 +432,7 @@ guide](../guides/documentation.md#decisions-docsdecisionsdomainmd) says how to a
 | [A signal sets a flag, and the socket never blocks longer than 20 ms](runner.md#a-signal-sets-a-flag-and-the-socket-never-blocks-longer-than-20-ms) | `runner.md` | decided (#11) |
 | [Writes go out at sync, at 64 KiB and after 20 wall milliseconds](runner.md#writes-go-out-at-sync-at-64-kib-and-after-20-wall-milliseconds) | `runner.md` | decided (#11) |
 | [The last messages of a run ignore the signal and get two seconds](runner.md#the-last-messages-of-a-run-ignore-the-signal-and-get-two-seconds) | `runner.md` | decided (#11) |
-| [A slice is at most latency long while no event is unacknowledged](runner.md#a-slice-is-at-most-latency-long-while-no-event-is-unacknowledged) | `runner.md` | decided (#11) |
+| [A slice is at most latency long while no event is unacknowledged](runner.md#a-slice-is-at-most-latency-long-while-no-event-is-unacknowledged) | `runner.md` | superseded (#424) |
 | [A deep sleep runs in long steps of the RTC, to just short of its alarm](runner.md#a-deep-sleep-runs-in-long-steps-of-the-rtc-to-just-short-of-its-alarm) | `runner.md` | decided (#74) |
 | [The runner reads the socket only in the peer's turn](runner.md#the-runner-reads-the-socket-only-in-the-peers-turn) | `runner.md` | decided (#53) |
 | [sync is sent only at the block point, and lateness is measured against it](runner.md#sync-is-sent-only-at-the-block-point-and-lateness-is-measured-against-it) | `runner.md` | decided (#53) |
@@ -491,3 +491,4 @@ guide](../guides/documentation.md#decisions-docsdecisionsdomainmd) says how to a
 | [The RGB panel's frames cross the socket as changes, and their pixels through a file](runner.md#the-rgb-panels-frames-cross-the-socket-as-changes-and-their-pixels-through-a-file) | `runner.md` | decided (#379) |
 | [The S31's flash is read through esp32sim's read_flash, with no reset](runner.md#the-s31s-flash-is-read-through-esp32sims-read_flash-with-no-reset) | `runner.md` | decided (#299) |
 | [The run loop keeps its slice bounds under esp32sim's idle skip](runner.md#the-run-loop-keeps-its-slice-bounds-under-esp32sims-idle-skip) | `runner.md` | decided (#402) |
+| [The guest's first event ends its slice, not the latency ahead of it](runner.md#the-guests-first-event-ends-its-slice-not-the-latency-ahead-of-it) | `runner.md` | decided (#424) |

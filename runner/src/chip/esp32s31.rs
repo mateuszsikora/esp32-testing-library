@@ -20,7 +20,7 @@ use crate::hci;
 use crate::session::Guest;
 use esp_soc::board::BoardModel;
 use esp_soc::uart::UartRoute;
-use esp_soc::{Machine, SocBus, Stop};
+use esp_soc::{Machine, SocBus, Stop, StopRequest};
 use std::borrow::Cow;
 use std::collections::VecDeque;
 
@@ -257,6 +257,10 @@ impl Guest for S31 {
                 return stop;
             }
         }
+    }
+    fn stop_request(&self) -> Option<StopRequest> {
+        // the board hears of a GPIO change from `report_gpio`, once `run` has returned
+        None
     }
     fn chip_reset(&mut self) -> u32 {
         let hint = self.reset_hint();

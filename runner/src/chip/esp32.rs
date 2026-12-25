@@ -5,7 +5,7 @@ use crate::hci;
 use crate::session::Guest;
 use esp_soc::board::BoardModel;
 use esp_soc::uart::UartRoute;
-use esp_soc::{Machine, SocBus, Stop};
+use esp_soc::{Machine, SocBus, Stop, StopRequest};
 use std::borrow::Cow;
 
 pub const PROFILE: Profile = Profile {
@@ -199,6 +199,9 @@ impl Guest for esp32::Machine {
     fn run_until(&mut self, cycle: u64) -> Stop {
         self.max_cycles = cycle;
         self.run(u64::MAX)
+    }
+    fn stop_request(&self) -> Option<StopRequest> {
+        Some(Machine::stop_request(self))
     }
     fn chip_reset(&mut self) -> u32 {
         self.reboot()

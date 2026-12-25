@@ -17,8 +17,8 @@ the merge of mikroverk/esp32sim#507 on 2026-12-25, upstream's newest merge when 
   entry P7. Under the harness it needs the board to name a deadline: decision "The harness's board
   names a deadline that never comes".
 - **`StopRequest` (#511).** A board's or a Bluetooth controller's callback can end `run`, which returns
-  the new `Stop::Requested`. The runner asks for none, so it never sees the stop; `stop_name` has the
-  name. Ending a slice with it is #424.
+  the new `Stop::Requested`. #424 ends a slice with it: decision "The guest's first event ends its
+  slice, not the latency ahead of it".
 - **SCL before the ACK (#529).** `I2cDevice::stretch_before_ack_ns`, 0 by default, and `I2cProxy` keeps
   it, so `--i2c-device`'s devices keep the byte times they had.
 - **The S3's I2S output (#531).** A controller that only transmits says when its next frame is due, so
@@ -1089,7 +1089,10 @@ rejected: `--peer-timeout` as the limit, because its default of 60 s is past the
 
 ## A slice is at most latency long while no event is unacknowledged
 
-Status: decided (#11)
+Status: superseded (#424)
+
+Replaced by [the guest's first event ends its slice](#the-guests-first-event-ends-its-slice-not-the-latency-ahead-of-it),
+which keeps this bound where the event cannot end the slice. The following records the earlier rule.
 
 Besides the slice ends of protocol 6.1, `slice_end` caps a slice at `latency` while no event is
 unacknowledged ([protocol §11](../protocol.md#11-changes-from-the-plan), item 15): an event in the
@@ -2337,7 +2340,7 @@ Status: decided (#402)
 
 From the pin `b6d2b84` on, esp32sim's classic ESP32 skips idle time to the next deadline
 (mikroverk/esp32sim#489), but never past a slice's end: `run_until` sets `max_cycles` there. An
-awake slice still ends at the next millisecond of emulated time and, while nothing is
+awake slice still ends at the next millisecond of emulated time and, up to #424, while nothing was
 unacknowledged, at the peer's `latency` (`slice_end`). Measured with `tools/idle_skip`
 ([stage 0 findings](../stage0-findings.md#idle-skip-on-the-classic-esp32)), the skip cut the
 runner's CPU per emulated second by about 68 % on an idle image and on a modem session, 52 % with
@@ -2350,11 +2353,49 @@ later, stamped with its first byte's cycle (5.2); a console esp32sim keeps no ti
 USB-Serial/JTAG's or UART0's on the P4 and the S31, whose UARTs have no pins, is stamped at the end
 of the slice that brought it, at most 1 ms after the guest wrote it (5.7); a route change is seen at
 most 1 ms after the firmware made it (5.3); and an `uptime` load is placed between two boundaries
-(5.24; [protocol 6.1](../protocol.md#61-how-the-runner-meets-the-block-point)). The `latency` bound
-is there because the callback that records an event cannot stop `run`: a longer slice would carry
-the guest past `B = t + latency`, and a peer's answer stamped there would be late (protocol 6, rule
-2).
+(5.24; [protocol 6.1](../protocol.md#61-how-the-runner-meets-the-block-point)).
 
-**Postponed:** ending a slice at an event the guest makes rather than at `latency` ahead of it,
-which needs esp32sim to let a board callback stop `run` at a cycle (#229, P4). With `bt` that is
-the third left after the skip; an upstream ask needs the maintainer's yes.
+Ending a slice at an event the guest makes, rather than at `latency` ahead of it, was postponed here
+until esp32sim let a callback stop `run` (#229, P4), and is the decision below.
+
+## The guest's first event ends its slice, not the latency ahead of it
+
+Status: decided (#424)
+
+An event sets the block point to its `t + latency`, and a slice that goes on past it makes the peer's
+answer late. Up to #424 the run loop kept every slice within `latency` while no event was
+unacknowledged, 10 000 slices per emulated second with `bt`'s 100 µs. From mikroverk/esp32sim#511 on
+a callback can ask `run` to return at the end of the round it is called in, so the callbacks ask at the
+first event (`runner/src/event_stop.rs`), and the slices are as long as their other ends let them be:
+1 000 per emulated second in an idle `bt` run, for 18 to 35 % less runner CPU on CI's x86-64
+runner and 26 to 44 % on an M2 Pro
+([stage 0 findings](../stage0-findings.md#slices-that-end-at-an-event)).
+
+These bounds stay:
+
+- **The next whole millisecond, the queued inputs, the paced bytes, `quiet_until` and the end of the
+  run.** The millisecond is a promise of the protocol of its own (decision above), and no event of the
+  guest announces the others.
+- **`latency`, where the request comes too late or not at all.** A `latency` of 384 bus cycles or less may
+  pass within one round. The ESP32-S31's GPIO changes reach the board after `run`, and so does an output
+  the P4 enables at the level its pad already had, so neither gives a request. With `--wifi` and
+  `--wifi-sta`, esp32sim queues a station's frame and notes a join without calling the host; the run
+  loop finds them at a slice's end, and `eth_tx` is promised within `latency` of the frame (protocol
+  5.15). The default `latency` of a Wi-Fi run is long enough that the bound cuts no slice there, so
+  keeping it costs those runs nothing; `bt` and `wifi` together keep the 100 µs slices.
+
+`CardBoard`, which #424 also named, gets no request: it is the board of a run without a peer, which has
+no block point. Nor do `SocketBoard`'s records that are no events, an `sd_op`, an I2C transfer, a frame
+of the RGB panel.
+
+**Rejected:** a stop at every recorded event, because only the first one unacknowledged sets the block
+point. The later ones would cut a UART message into a slice per round, for turns that come no sooner.
+
+**Rejected:** dropping `latency` for every run and stamping an `eth_tx` up to a millisecond late, since a
+test that sets a short `latency` for the network would lose what it asked for. **Postponed:** a callback
+for the relay's frames, which would be an upstream request; nothing measured needs it.
+
+**Rejected:** the request on the P4 for the GPIO changes a callback does bring, as the issue's "every
+chip" reads, because an output enabled at its level would then be stamped up to a millisecond late for
+a peer with a shorter `latency`, where it was `latency` before. The slices it would save cost little
+there: the P4 has no Bluetooth in the runner, and the harness's line models have a `latency` of 1 ms.

@@ -1673,9 +1673,29 @@ cycle, into state the run loop shares. The run loop runs the machine in slices: 
 today at `--max-seconds`. A slice ends at the earliest of `B`, the next paced byte, the next
 queued input, the next whole emulated millisecond, and the end of the run, each converted to
 cycles (section 3); while the board's supply is off the guest does not run, and the next
-millisecond is left out (5.17). While no event is unacknowledged, so that `B` has no `latency` term yet, a
-slice is also at most `latency` long: an event in it sets `B = t + latency`, and the callback
-that records it cannot stop `run`, so a longer slice would carry the guest past that `B`.
+millisecond is left out (5.17).
+
+None of these is the `latency` term of `B` while no event is unacknowledged: an event the guest has
+yet to produce sets it, to `t + latency`. So the first event of such a slice ends it. The callback
+that records the event asks for that through esp32sim's `StopRequest` (mikroverk/esp32sim#511,
+`Machine::stop_request`), and `run` returns `Stop::Requested` at the end of the scheduling round the
+event happened in, where the slice ends as at any other boundary. A round is 64 instructions
+(`QUANTUM`, `esp-soc/src/machine.rs:187`), so that is at most 384 bus cycles after the event, 1.6 µs,
+at the classic chip's 40 MHz XTAL, and 64 bus cycles at a CPU clock equal to the bus's. The event keeps
+the `t` the callback got, and the request cuts no round short. Only the first event asks: `B` is known
+from then on and bounds the slices, and a slice that starts with an event unacknowledged asks for none.
+The events that ask are a `uart_tx` byte, or the byte that shows a new route (`uart_cfg`), a `gpio_out`
+and an `hci_tx`.
+
+`latency` itself bounds a slice, while no event is unacknowledged, only where the request cannot keep
+the guest short of `t + latency`:
+
+- a `latency` of 384 bus cycles or less, which a round may outlast;
+- the ESP32-P4 and the ESP32-S31, where a callback does not bring every event: the S31's GPIO changes,
+  and on the P4 an output enabled at the level its pad already had, reach the runner after `run`;
+- `--wifi` and `--wifi-sta`, as esp32sim calls nobody at a station's frame or a join: the runner finds
+  them at a slice boundary and stamps them there (5.15).
+
 Without `--realtime`, while the chip is in a deep sleep the RTC watchdog does not count through
 (off, or on the classic ESP32 held by `WDT_PAUSE_IN_SLP`), neither the
 next millisecond nor `latency` ends a slice: its digital domain is off, so no route changes and
@@ -1956,12 +1976,14 @@ Section 4.1 of the plan is superseded by this document. What changed, and why:
 14. **`SIGTERM` ends a run with `stats`**, and **`--peer-timeout`** bounds a turn (section 9). The
     plan ended a run early only by `stop`, which waits for a turn that may never come, and let a
     hung peer hang the runner.
-15. **A slice is at most `latency` long while no event is unacknowledged** (6.1), found while
+15. **The first event ends its slice, or `latency` bounds it** (6.1), found while
     implementing #11. The slice ends listed before it are all known when a slice starts; the
     `latency` term of `B` is not, since it comes from an event the guest has yet to produce.
-    Without this bound a request sent mid-slice, with the guest asleep in WFI waiting for the
+    Without this rule a request sent mid-slice, with the guest asleep in WFI waiting for the
     answer, would be seen only at the next millisecond, and an answer stamped `t + latency`
-    would reach the chip up to that late.
+    would reach the chip up to that late. Until #424 every slice was at most `latency` long while no
+    event was unacknowledged, as esp32sim had no way for a callback to end `run`; the cases listed
+    in 6.1 keep that bound.
 16. **GPIO inputs reach the chip at the slice boundary**, found while implementing #23. The plan
     has the bus take them through `advance_to` and `take_edges` at its own tick. That tick comes
     after the next round of instructions, so a level would raise its interrupt up to a quantum

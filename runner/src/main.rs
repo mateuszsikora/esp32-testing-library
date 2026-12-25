@@ -64,6 +64,7 @@
 mod chip;
 mod cli;
 mod display;
+mod event_stop;
 mod hci;
 mod i2c;
 mod parent;

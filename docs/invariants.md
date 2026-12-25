@@ -3471,3 +3471,25 @@ What the firmware shows on the ESP32-S3's RGB panel (`board.display`, protocol 5
   `runner/src/chip/tests.rs::an_idle_c3_skips_under_the_harness_s_board_and_its_inputs_keep_their_cycles`,
   `runner/src/chip/tests.rs::an_idle_c6_skips_under_the_harness_s_board_and_its_inputs_keep_their_cycles`,
   `runner/src/chip/tests.rs::the_card_s_board_lets_them_skip_too`
+
+## The first event ends its slice
+
+- **349.** While no event is unacknowledged, the guest's first event, a UART byte on a watched pin or a
+  new route, a change of a watched GPIO or an HCI packet, ends the slice it happens in within 384 bus
+  cycles, on the classic ESP32, the S3, the C3 and the C6, and the run it ends goes on as one that was not stopped: the same
+  events at the same cycles, and the same instructions. `latency` makes no other slice shorter,
+  except where that stop cannot keep the guest short of `t + latency`: a `latency` of 384 bus cycles
+  or less, the P4 and the S31, which have GPIO changes the board hears of only after esp32sim's `run`,
+  `--wifi` and `--wifi-sta`. There a slice is at most `latency` long.
+  `runner/src/session/tests.rs::an_event_ends_its_slice_and_the_latency_shortens_no_other`,
+  `runner/src/session/tests.rs::where_the_board_hears_of_an_event_after_the_slice_the_latency_bounds_it`,
+  `runner/src/session/tests.rs::a_latency_shorter_than_a_round_still_bounds_the_slices`,
+  `runner/src/session/tests.rs::the_station_frames_go_out_as_eth_tx_events_stamped_at_the_slice_boundary`,
+  `runner/src/socket_board/tests.rs::only_the_first_event_of_a_slice_asks_esp32sim_to_stop`,
+  `runner/src/hci/tests.rs::a_packet_from_the_host_asks_esp32sim_to_stop_the_slice`,
+  `runner/src/chip/tests.rs::a_watched_gpio_ends_the_run_on_the_esp32`,
+  `runner/src/chip/tests.rs::a_watched_gpio_ends_the_run_on_the_s3`,
+  `runner/src/chip/tests.rs::a_watched_gpio_ends_the_run_on_the_c3`,
+  `runner/src/chip/tests.rs::a_watched_gpio_ends_the_run_on_the_c6`,
+  `runner/src/chip/tests.rs::the_p4_tells_the_board_of_an_output_enabled_at_its_level_after_the_run`,
+  `runner/src/chip/tests.rs::the_s31_tells_the_board_of_a_gpio_change_after_the_run`

@@ -57,3 +57,17 @@ fn a_chip_reset_loses_what_the_host_has_not_read_and_keeps_the_forwarder() {
     m.bus.ble.session.send(&[0x01]);
     assert_eq!(hci.borrow().tx.last(), Some(&(9, vec![0x01])));
 }
+
+#[test]
+fn a_packet_from_the_host_asks_esp32sim_to_stop_the_slice() {
+    let (hci, mut session) = session();
+    let stop = esp_soc::StopRequest::default();
+    let events = EventStop::new(stop.clone());
+    hci.borrow_mut().events = events.clone();
+    events.arm(true);
+    hci.borrow_mut().rx.push_back(vec![0x04, 0x0e]);
+    session.pop_packet();
+    assert!(!stop.is_requested(), "what the host reads is no event");
+    session.send(&[0x01, 0x03, 0x0c, 0x00]);
+    assert!(stop.is_requested());
+}

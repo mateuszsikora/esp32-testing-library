@@ -65,9 +65,10 @@ def test_modem(board: Esp32Sim, broker: Broker) -> None:
 
 @pytest.mark.app_path("../../firmware/bt_spp_initiator")
 def test_bt(board: Esp32Sim, bt: Bluetooth) -> None:
-    """ESP-IDF's bt_spp_initiator with `bt` and no peer: one 38.4 s inquiry, then Bluedroid idles,
-    the peer's 100 µs `latency` bounding every slice. `ESP32TL_IDLE_BT_LATENCY_NS` gives the peer
-    another `latency`, to tell what the bound costs (docs/stage0-findings.md)."""
+    """ESP-IDF's bt_spp_initiator with `bt` and no peer: one 38.4 s inquiry, then Bluedroid idles.
+    The peer's 100 µs `latency` bounded every slice of a runner before #424.
+    `ESP32TL_IDLE_BT_LATENCY_NS` gives the peer another `latency`, to tell what that bound cost
+    (docs/stage0-findings.md)."""
     if "ESP32TL_IDLE_BT_LATENCY_NS" in os.environ:
         bt._latency = int(os.environ["ESP32TL_IDLE_BT_LATENCY_NS"])
     board.power_on()
@@ -122,7 +123,7 @@ def on_devkit(chip: str, profile: str) -> tuple[Callable[..., None], ...]:
     @image("gatt_server")
     @pytest.mark.board_profile(profile)
     def bt(board: Esp32Sim, bt: Bluetooth) -> None:
-        # it advertises to nobody, the peer's 100 µs `latency` bounding every slice
+        # it advertises to nobody
         board.power_on()
         board.wait(seconds(DEVKIT))
         keep_console(board)

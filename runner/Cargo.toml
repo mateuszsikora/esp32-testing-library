@@ -17,7 +17,7 @@ rust-version = "1.95"
 # From #526 on, an idle C3 or C6 goes to its bus's next deadline in one step
 # instead of 64 cycles at a time, still within the run loop's slice, as long as
 # a board on UART pins names a deadline of its own (SocketBoard::next_deadline).
-# #511 lets a board's callback end a run (Stop::Requested, not used yet); #529
+# #511 lets a board's callback end a run (Stop::Requested, src/event_stop.rs); #529
 # lets an I2C device hold SCL before the ACK (`stretch_before_ack_ns`, 0 unless
 # a device says otherwise, and the runner's do not); from #531 on, the S3's I2S
 # frames come at their exact cycle; #532 corrects Xtensa floating-point

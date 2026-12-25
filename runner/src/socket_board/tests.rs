@@ -262,3 +262,48 @@ fn a_frame_goes_into_the_log_no_earlier_than_what_it_holds() {
     board.lcd_frame(1, 1, &[1, 0]);
     assert_eq!(shared.borrow().log[0].cycle(), 70);
 }
+
+/// What the run loop has to see within the peer's `latency` asks for the stop, once per slice, and
+/// what is no event of the protocol does not.
+#[test]
+fn only_the_first_event_of_a_slice_asks_esp32sim_to_stop() {
+    let stop = esp_soc::StopRequest::default();
+    let shared = Shared::default();
+    shared.borrow_mut().watch = 1 << 4 | 1 << 26 | 1 << 27;
+    shared.borrow_mut().events = EventStop::new(stop.clone());
+    let events = shared.borrow().events.clone();
+    let mut board = SocketBoard::new(shared.clone(), None);
+    let console = UartRoute::new(0, 1 << 1, Some(3), Some(115_200));
+    let modem = UartRoute::new(1, 1 << 26, Some(27), Some(115_200));
+    let receive_only = UartRoute::new(2, 0, Some(27), Some(9600));
+
+    events.arm(true);
+    board.uart_tx(1, console, b'x');
+    board.gpio_output_at(2, &[(2, true)], 1 << 2, 1 << 2);
+    assert!(!stop.is_requested(), "nothing the peer watches");
+    board.gpio_output_at(3, &[(4, true)], 1 << 4, 1 << 4);
+    assert!(stop.take(), "a watched pin's level");
+    board.gpio_output_at(4, &[(4, false)], 1 << 4, 0);
+    board.uart_tx(5, modem, b'A');
+    assert!(!stop.is_requested(), "the first alone sets the block point");
+
+    events.arm(true);
+    board.uart_tx(6, modem, b'A');
+    assert!(stop.is_requested(), "a byte on a watched pin");
+    // the slice ended of itself in that round
+    events.arm(true);
+    assert!(!stop.is_requested(), "withdrawn");
+    // a byte whose route, on a pin watched for RX alone, is a `uart_cfg` the peer has not had
+    board.uart_tx(7, receive_only, b'A');
+    assert!(stop.take());
+    shared.borrow_mut().routes.sent(receive_only);
+    events.arm(true);
+    board.uart_tx(8, receive_only, b'A');
+    assert!(!stop.is_requested(), "a route it has had");
+
+    // with an event unacknowledged, or no `latency`
+    events.arm(false);
+    board.uart_tx(9, modem, b'T');
+    assert!(!stop.is_requested());
+    assert_eq!(shared.borrow().log.len(), 8, "all of it is recorded");
+}

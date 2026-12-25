@@ -24,6 +24,8 @@ const RI: u8 = 33;
 /// One emulated second, in bus cycles.
 const SECOND: u64 = esp32::periph::CPU_HZ;
 const MS_CYCLES: u64 = SECOND / 1000;
+/// A round of [`FakeGuest`]: 64 instructions at a bus cycle each, as at 240 MHz.
+const ROUND: u64 = 64;
 /// A data block's 512 bytes, its CRC16 and a byte to spare.
 const BLOCK_AND_CRC: usize = 512 + 3;
 const CARD: sd_card::Wiring = sd_card::Wiring {
@@ -112,6 +114,11 @@ struct FakeGuest {
     lost: [Vec<(u64, Lost)>; PORTS],
     /// Where each slice was asked to end.
     slices: Vec<u64>,
+    /// esp32sim's stop request, and where each slice it ended returned.
+    stop: StopRequest,
+    stops: Vec<u64>,
+    /// As on the S31: the GPIO changes of a slice, which the board hears of once it has run.
+    tells_later: Option<Vec<GpioOutput>>,
     /// The cycles of each power-on reset.
     power_resets: Vec<u64>,
     /// Where each slice with the supply off ended.
@@ -161,6 +168,9 @@ struct FakeGuest {
     i2c_read: Vec<(u64, Option<Vec<u8>>)>,
 }
 
+/// What `gpio_output_at` tells the board: the cycle, the changes, `GPIO_ENABLE` and `GPIO_OUT`.
+type GpioOutput = (u64, Vec<(u8, bool)>, u64, u64);
+
 /// Why `FakeGuest` lost a received byte.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Lost {
@@ -185,6 +195,9 @@ impl FakeGuest {
             fifo: Default::default(),
             lost: Default::default(),
             slices: Vec::new(),
+            stop: StopRequest::default(),
+            stops: Vec::new(),
+            tells_later: None,
             power_resets: Vec::new(),
             idles: Vec::new(),
             spi: Vec::new(),
@@ -334,19 +347,24 @@ impl Guest for FakeGuest {
         if let Some(room) = self.console_room {
             self.room_left = room;
         }
-        let end = cycle + self.overshoot;
+        // esp32sim returns at once for a request made before the run
+        if self.stop.take() {
+            self.stops.push(self.now);
+            return Stop::Requested;
+        }
+        let mut end = cycle + self.overshoot;
         while let Some(&(at, _)) = self.script.front() {
+            // a request ends the run with the round it was made in
+            if self.stop.is_requested() {
+                end = end.min((self.now / ROUND + 1) * ROUND);
+            }
             if at >= end {
                 break;
             }
             let (at, act) = self.script.pop_front().unwrap();
             self.now = at.max(self.now);
             match act {
-                Act::Tx(port, byte) => self.shared.borrow_mut().log.push(Recorded::UartTx {
-                    cycle: self.now,
-                    route: self.routes[port],
-                    byte,
-                }),
+                Act::Tx(port, byte) => self.board.uart_tx(self.now, self.routes[port], byte),
                 Act::Route(r) => self.routes[r.port] = r,
                 Act::Hint(hint) => self.hint = hint,
                 Act::Reset(cause) => {
@@ -362,7 +380,10 @@ impl Guest for FakeGuest {
                         .map(|pin| (pin, new & 1 << pin != 0))
                         .collect();
                     self.drive = (enable, out);
-                    self.board.gpio_output_at(self.now, &changes, enable, out);
+                    match &mut self.tells_later {
+                        Some(later) => later.push((self.now, changes, enable, out)),
+                        None => self.board.gpio_output_at(self.now, &changes, enable, out),
+                    }
                 }
                 Act::Pads(changes, enable, out) => {
                     self.drive = (enable, out);
@@ -424,8 +445,22 @@ impl Guest for FakeGuest {
                 }
             }
         }
+        if self.stop.is_requested() {
+            end = end.min((self.now / ROUND + 1) * ROUND);
+        }
         self.now = end;
+        for (at, changes, enable, out) in self.tells_later.iter_mut().flat_map(std::mem::take) {
+            self.board.gpio_output_at(at, &changes, enable, out);
+        }
+        // the slice's end comes first, and leaves the request pending
+        if self.now < cycle && self.stop.take() {
+            self.stops.push(self.now);
+            return Stop::Requested;
+        }
         Stop::Halted
+    }
+    fn stop_request(&self) -> Option<StopRequest> {
+        self.tells_later.is_none().then(|| self.stop.clone())
     }
     fn chip_reset(&mut self) -> u32 {
         let Some((_, Act::Reset(cause))) = self.script.pop_front() else {
@@ -1730,6 +1765,9 @@ fn a_signal_ends_the_slice_in_progress_with_stats() {
         fn cycles(&self) -> u64 {
             self.0.cycles()
         }
+        fn stop_request(&self) -> Option<StopRequest> {
+            self.0.stop_request()
+        }
         fn run_until(&mut self, cycle: u64) -> Stop {
             self.1.store(true, Ordering::Relaxed);
             self.0.run_until(cycle)
@@ -1822,6 +1860,87 @@ fn a_peer_that_goes_away_ends_the_run_with_nothing_more() {
     assert_eq!(r.stats.instructions, r.guest.now);
 }
 
+/// The peer's 100 µs `latency` cuts no slice (#424): the guest runs a millisecond at a time until an
+/// event ends its slice, at the end of the round, and the next slice ends at the block point.
+#[test]
+fn an_event_ends_its_slice_and_the_latency_shortens_no_other() {
+    let latency = 100_000;
+    let events: [(&str, Act); 3] = [
+        ("uart_tx", Act::Tx(1, b'A')),
+        ("gpio_out", Act::Drive(1 << PWRKEY, 1 << PWRKEY)),
+        ("hci_tx", Act::HciTx(HCI_RESET.to_vec())),
+    ];
+    for (name, act) in events {
+        let at = cycles(3_300_000) + 5;
+        // a byte the peer does not watch, before it, ends nothing
+        let guest = FakeGuest::new(vec![(cycles(2_500_000), Act::Tx(0, b'x')), (at, act)])
+            .with_routes(&[route(0, Some(1), Some(3), Some(115_200)), modem(115_200)])
+            .with_bt();
+        let peer = FakePeer::new(&[MODEM_TX, MODEM_RX, PWRKEY], idle(None, Some(latency)));
+        let r = run(0.006, guest, peer);
+        assert!(matches!(r.end, End::MaxSeconds), "{:?}", r.end);
+        let round = (at / ROUND + 1) * ROUND;
+        assert_eq!(r.guest.stops, [round], "{name}");
+        let b = cycles(ns(at) + latency);
+        assert_eq!(
+            r.guest.slices,
+            [1, 2, 3, 4]
+                .map(|ms| ms * MS_CYCLES)
+                .into_iter()
+                .chain([b, 4 * MS_CYCLES, 5 * MS_CYCLES, 6 * MS_CYCLES])
+                .collect::<Vec<_>>(),
+            "{name}"
+        );
+        assert_eq!(num(r.peer.of(name)[0], "t"), ns(at), "its own cycle");
+        let syncs: Vec<u64> = r.peer.of("sync").iter().map(|m| num(m, "t")).collect();
+        assert_eq!(syncs.last(), Some(&(ns(at) + latency)), "{name}");
+    }
+}
+
+/// On a chip whose GPIO changes reach the board only after `run`, as the S31's, `latency` still
+/// bounds the slices: the event could not have ended its own.
+#[test]
+fn where_the_board_hears_of_an_event_after_the_slice_the_latency_bounds_it() {
+    let latency = 100_000;
+    let at = cycles(3_350_000) + 5;
+    let mut guest = FakeGuest::new(vec![(at, Act::Drive(1 << PWRKEY, 1 << PWRKEY))]);
+    guest.tells_later = Some(Vec::new());
+    let r = run(
+        0.006,
+        guest,
+        FakePeer::new(&[PWRKEY], idle(None, Some(latency))),
+    );
+    assert!(matches!(r.end, End::MaxSeconds), "{:?}", r.end);
+    assert!(r.guest.stops.is_empty());
+    assert_eq!(r.guest.slices[..3], [1, 2, 3].map(|n| n * MS_CYCLES / 10));
+    assert_eq!(num(r.peer.of("gpio_out")[0], "t"), ns(at));
+    // the guest was not past the block point when the event reached the run loop
+    assert!(r.guest.slices.contains(&cycles(ns(at) + latency)));
+}
+
+/// `run` may go on past an event for the rest of a round: a `latency` no longer than that still
+/// bounds the slices, so that the guest is never past the block point.
+#[test]
+fn a_latency_shorter_than_a_round_still_bounds_the_slices() {
+    let at = 1_000 * ROUND + 1;
+    for (latency, bounds) in [(ns(STOP_WITHIN), true), (ns(STOP_WITHIN) + 5, false)] {
+        let guest = FakeGuest::new(tx(at, 1, b"A", 0)).with_routes(&[modem(115_200)]);
+        let r = run(
+            0.001,
+            guest,
+            FakePeer::new(&[MODEM_TX], idle(None, Some(latency))),
+        );
+        assert!(matches!(r.end, End::MaxSeconds), "{:?}", r.end);
+        let longest = std::iter::once(&0)
+            .chain(&r.guest.slices)
+            .zip(&r.guest.slices)
+            .map(|(from, to)| to.saturating_sub(*from))
+            .max();
+        assert_eq!(longest <= Some(cycles(latency)), bounds, "{longest:?}");
+        assert!(r.guest.slices.contains(&cycles(ns(at) + latency)));
+    }
+}
+
 #[test]
 fn latency_zero_costs_a_turn_per_event() {
     let char_cycles = cycles(char_ns(1, 115_200));
@@ -1868,6 +1987,9 @@ fn on_the_emulator_the_slices_stop_a_guest_asleep_in_waiti_at_the_block_point() 
     impl Guest for Watched {
         fn cycles(&self) -> u64 {
             Guest::cycles(&self.m)
+        }
+        fn stop_request(&self) -> Option<StopRequest> {
+            Guest::stop_request(&self.m)
         }
         fn run_until(&mut self, cycle: u64) -> Stop {
             let stop = Guest::run_until(&mut self.m, cycle);
@@ -2886,6 +3008,9 @@ impl WifiGuest {
 impl Guest for WifiGuest {
     fn cycles(&self) -> u64 {
         self.inner.cycles()
+    }
+    fn stop_request(&self) -> Option<StopRequest> {
+        self.inner.stop_request()
     }
     fn run_until(&mut self, cycle: u64) -> Stop {
         let stop = self.inner.run_until(cycle);

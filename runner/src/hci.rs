@@ -3,6 +3,7 @@
 //! [`Forwarder`] put there keeps each with the bus cycle it was sent at, for the run loop to send as
 //! `hci_tx`, and hands the guest's host the packets of the peer's `hci_rx` that have come due, one
 //! at each VHCI poll of the guest's controller task (protocol 5.22).
+use crate::event_stop::EventStop;
 use esp_soc::ble::HciController;
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -17,6 +18,8 @@ pub struct Hci {
     pub rx: VecDeque<Vec<u8>>,
     /// The bus cycle the VHCI hooks last moved the controller to.
     cycles: u64,
+    /// Ends the slice at a packet the guest's host sends, an event.
+    pub events: EventStop,
 }
 
 /// What the forwarder in the machine and the run loop share.
@@ -31,6 +34,7 @@ impl HciController for Forwarder {
         let mut hci = self.0.borrow_mut();
         let cycle = hci.cycles;
         hci.tx.push((cycle, packet.to_vec()));
+        hci.events.event();
     }
 
     fn poll_h4(&mut self) -> Option<Vec<u8>> {
