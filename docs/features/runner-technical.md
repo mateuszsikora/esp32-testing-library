@@ -1400,8 +1400,8 @@ What else decides how far a step goes, in the runner's configurations:
 esp32sim's link controller of `--ble full` keeps the chunk for an event it has queued; the runner never
 enables it. Measured with `tools/idle_skip`, the runner's user CPU per emulated second fell by 97.8 %
 (`idle_c3`), 93.9 % (`bt_c3`), 96.6 % (`wifi_c3`), 96.9 % (`idle_c6`), 92.6 % (`bt_c6`) and 93.5 %
-(`wifi_c6`) on an M2 Pro, and by 97.4, 94.2, 95.4, 95.8, 90.2 and 89.8 % on CI's x86-64 runner, with the guest's instructions, end time, slices and console unchanged (stage 0
-findings, as above).
+(`wifi_c6`) on an M2 Pro, and by 97.4, 94.2, 95.4, 95.8, 90.2 and 89.8 % on CI's x86-64 runner, with
+the guest's instructions, end time, slices and console unchanged (stage 0 findings, as above).
 
 ## --realtime
 

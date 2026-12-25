@@ -561,9 +561,8 @@ On an Apple M2 Pro laptop (AArch64, macOS) under other work (load average 14 fal
   repeat.
 
 `scripts/check-determinism.py` with the new runner found its two runs identical on each chip and each
-host, over the
-C3's or the C6's tests of `hello_world`, `gpio_echo`, `nmea_reader`, `console_repl`, `http_request` and
-`gatt_server`.
+host, over the C3's or the C6's tests of `hello_world`, `gpio_echo`, `nmea_reader`, `console_repl`,
+`http_request` and `gatt_server`.
 
 ## Reproducing
 

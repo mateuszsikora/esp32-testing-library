@@ -670,9 +670,10 @@ a pull; `IO_MUX_RESET`, `esp32/src/periph.rs:216-220`), then what the firmware w
 one, as the harness's `Lines` interface (`esp32tl/interfaces/lines.py`) does for a line its board
 profile pulls, drives the line to the pull's level instead: in the first turn at `t = 0`, and in
 place of each `release`. A level the peer drives also takes the pad from the chip's pulls, which
-apply only to a pad nothing external drives, so the board's resistor wins over them; the guest's own
-output still wins over it, as the pad's level is the guest's wherever it drives the pad
-(`pad_level`, `:355`).
+apply only to a pad nothing external drives, so the board's resistor wins over them. Where the
+guest drives the pad too, what it reads back depends on the chip: on the classic ESP32 its own output
+(`pad_level`, `:355`), on the S3, the C3 and the C6 the level the peer drives (`Gpio::resolve`,
+`esp-periph/src/gpio.rs:119-129`). `gpio_out` has the guest's output on all of them.
 
 What the peer drives survives a guest reset (5.5): `reboot()` keeps the chip's external levels
 (`esp32/src/soc.rs:194`), and the board reports them again through `BoardModel::input_levels`
