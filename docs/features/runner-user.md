@@ -767,8 +767,8 @@ esp32tl-runner: end: CAUSE at T s (W s wall, N resets, K turns, I instructions, 
 W counts from the connection, K is the number of turns the peer had, I the instructions the guest
 ran on all its cores, without the time they wait for an interrupt (also `stats.instructions` on the
 socket, [protocol 5.9](../protocol.md#59-stats-ext)), S the slices the run loop ran (see "Where the
-host time goes" in [the technical document](runner-technical.md#where-the-host-time-goes-on-the-classic-esp32)), U the
-user CPU seconds of the runner's process, all its threads (`getrusage`, two decimals), and B the
+host time goes" in [the technical
+document](runner-technical.md#where-the-host-time-goes-on-the-classic-esp32)), U the user CPU seconds of the runner's process, all its threads (`getrusage`, two decimals), and B the
 blocks of guest code esp32sim compiled to the host's machine code on all the chip's cores since the
 run started, through every reset and power cycle (regions of blocks on the RISC-V chips), 0 where
 it has no native code for the chip on this host ([native

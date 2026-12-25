@@ -188,15 +188,16 @@ are in [models-technical.md](models-technical.md).
    else `config.stash[BUDGET]`, which `pytest_configure` read from `esp32tl_instruction_budget` with
    `instruction_budget_option`. With a budget, the section ends with `InstructionBudget.line`. After
    the section and `esp32sim_link`, a count goes into `user_properties` as
-   `("guest_instructions", count)`, an integer. What the budget fails the test with goes into the item's stash under `BUDGET_FAILURE`: `InstructionBudget.exceeded(count)` when
-   the count is over the budget, or `InstructionBudget.unchecked()` when a run on esp32sim that was
-   powered on has no count and the test had passed until then. It is decided before the section is
-   rendered, so `run` holds for it too. The plugin's `pytest_runtest_teardown`, a wrapper, raises it
-   with `pytest.fail(..., pytrace=False)` after its `yield`, which raises first when any fixture's
-   teardown failed, one that uses `board` or one set up before it included;
-   `pytest_runtest_setup` clears it, with `CALL_SAW_RUN_END`, `DID_NOT_PASS` and `FAILED`, because a
-   plugin that runs the test again keeps the item and its stash. The call's report, failed or
-   passed, is out before the teardown's, whatever the body did
+   `("guest_instructions", count)`, an integer. What the budget fails the test with goes into the
+   item's stash under `BUDGET_FAILURE`: `InstructionBudget.exceeded(count)` when the count is over
+   the budget, or `InstructionBudget.unchecked()` when a run on esp32sim that was powered on has no
+   count and the test had passed until then. It is decided before the section is rendered, so `run`
+   holds for it too. The plugin's `pytest_runtest_teardown`, a wrapper, raises it with
+   `pytest.fail(..., pytrace=False)` after its `yield`, which raises first when any fixture's
+   teardown failed, one that uses `board` or one set up before it included; `pytest_runtest_setup`
+   clears it, with `CALL_SAW_RUN_END`, `DID_NOT_PASS` and `FAILED`, because a plugin that runs the
+   test again keeps the item and its stash. The call's report, failed or passed, is out before the
+   teardown's, whatever the body did
    ([decision](../decisions/harness.md#a-tests-emulation-cost-is-bounded-in-guest-instructions-not-in-time)).
 9. **`console` fixture** returns the cached `board.console`. `Console.expect` and `Console.expect_exact`
    take a pattern or a list of them, compile each into a regular expression on bytes
@@ -590,8 +591,8 @@ pytest-embedded starts a multiprocessing manager for every session:
   `test_a_board_never_powered_on_has_no_count_and_no_budget_to_fail`,
   `test_a_budget_that_is_no_whole_number_is_a_usage_error` (the ini option and the marker) and
   `test_a_test_run_again_is_held_to_its_budget_on_its_own` (the same item run twice, the first time
-  failing: two counts within the budget, and a second run without `stats`); `tests/test_serial_backend.py`'s
-  `test_an_instruction_budget_does_not_apply_on_serial`,
+  failing: two counts within the budget, and a second run without `stats`);
+  `tests/test_serial_backend.py`'s `test_an_instruction_budget_does_not_apply_on_serial`,
   and the link and teardown failures listed in
   [esp32sim-backend-technical.md](esp32sim-backend-technical.md#tests), among them
   `test_a_hung_run_is_ended_by_the_test_s_timeout`.

@@ -2017,10 +2017,10 @@ minimal peer in Python: a run to `--max-seconds` with `--console socket` (the co
 and not on stdout, `stats`, the `end` line), two runs of it to compare `stats.instructions`
 (`test_stats_count_the_guest_s_instructions_the_same_on_every_run`: more than a million, the
 same as the `end` line's `I instructions`, and the same in both runs), `SIGTERM` while the runner
-waits for the peer under `--peer-timeout 0`, which nothing else would end (exit 0 with `stats`, `end: signal`, at the turn's
-200 ms), a late input and a version mismatch (exit 3 with `stats`), a peer that does not answer
-within `--peer-timeout 0.2` (exit 4, nothing more), and no peer listening (exit 4). Without a
-peer, `test_the_runner_prints_the_console_port_it_is_given_on_stdout` runs `console_repl_usb` on
+waits for the peer under `--peer-timeout 0`, which nothing else would end (exit 0 with `stats`,
+`end: signal`, at the turn's 200 ms), a late input and a version mismatch (exit 3 with `stats`), a
+peer that does not answer within `--peer-timeout 0.2` (exit 4, nothing more), and no peer listening
+(exit 4). Without a peer, `test_the_runner_prints_the_console_port_it_is_given_on_stdout` runs `console_repl_usb` on
 the S3, C3 and C6 with `--console-port usb` and `uart0` and reads stdout.
 
 Not covered: the text of the usage messages but those of the SD card and of Wi-Fi
