@@ -268,8 +268,11 @@ are in [models-technical.md](models-technical.md).
    the pull for the release of a pulled line, a `release` for any other. The chip knows only its own
    pulls: a `release` puts the pad back to them (`release_input`, `esp32/src/periph.rs:426-431`), so the
    board's pull is a level the harness drives, and, as an external level, it wins over the chip's
-   pulls (`Gpio::resolve`, `esp-periph/src/gpio.rs:119-129`); the firmware's output still wins over
-   it, as `pad_level` prefers `driven`. The link calls `driven(t, changes, enabled)` on `gpio_out`:
+   pulls (`Gpio::resolve`, `esp-periph/src/gpio.rs:119-129`); what the firmware reads back
+   from a pad it drives itself depends on the chip: on the classic ESP32 its own output, as
+   `ClassicGpio::pad_level` prefers `driven`, an open-drain one that is HIGH included; on the S3, the
+   C3 and the C6 the level the harness drives, over any output (`Gpio::resolve`). `Lines` counts the
+   line as the firmware's on every chip. The link calls `driven(t, changes, enabled)` on `gpio_out`:
    `Lines` keeps each pin's last reported pad level and counts a line as the firmware's while its
    bit is in `enabled` or its pad is reported at 1, since a pad a peripheral drives through the GPIO
    matrix may have no bit in `GPIO_ENABLE` and an undriven pad is reported at 0 (protocol 5.4). A

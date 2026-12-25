@@ -1740,8 +1740,9 @@ better tool, but it schedules core 0 only, and the classic ESP32 has two cores.
 
 The slices also replace `BoardModel::next_deadline` as the way to stop for `B` while the guest
 idles in WFI waiting for an answer. `SocketBoard`'s own `next_deadline` is the far future: nothing on
-the board comes due by itself between two slices, and on the ESP32-C3 and the ESP32-C6 esp32sim skips
-idle time only under a board on UART pins that says so (mikroverk/esp32sim#526).
+the board comes due by itself between two slices, and on the ESP32-C3 and the ESP32-C6 a board that
+uses UART pins, as this one does, must name a deadline for esp32sim to skip idle time
+(mikroverk/esp32sim#526).
 
 ## 7. `latency` is bound to the source
 

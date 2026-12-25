@@ -762,7 +762,9 @@ before #423 moved the pin, and with these images:
 
 ```sh
 firmware/build.sh --chips hello_world@esp32c3 gatt_server@esp32c3 http_request@esp32c3 \
-  hello_world@esp32c6 gatt_server@esp32c6 http_request@esp32c6 gatt_server@esp32s3
+  hello_world@esp32c6 gatt_server@esp32c6 http_request@esp32c6 gatt_server@esp32s3 \
+  console_repl@esp32c3 gpio_echo@esp32c3 nmea_reader@esp32c3 \
+  console_repl@esp32c6 gpio_echo@esp32c6 nmea_reader@esp32c6
 firmware/build.sh bt_spp_initiator
 .venv/bin/python tools/idle_skip/measure.py /tmp/before /tmp/after --pairs 3 \
   idle_c3 bt_c3 wifi_c3 idle_c6 bt_c6 wifi_c6
