@@ -665,6 +665,7 @@ pub(crate) fn stop_name(stop: &Stop) -> &'static str {
         Stop::Exceptions(..) => "Exceptions",
         Stop::CostModel { .. } => "CostModel",
         Stop::CostModelLifecycle { .. } => "CostModelLifecycle",
+        Stop::Requested => "Requested",
     }
 }
 

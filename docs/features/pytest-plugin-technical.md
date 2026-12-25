@@ -268,7 +268,7 @@ are in [models-technical.md](models-technical.md).
    the pull for the release of a pulled line, a `release` for any other. The chip knows only its own
    pulls: a `release` puts the pad back to them (`release_input`, `esp32/src/periph.rs:426-431`), so the
    board's pull is a level the harness drives, and, as an external level, it wins over the chip's
-   pulls (`Gpio::resolve`, `esp-periph/src/gpio.rs:111-119`); the firmware's output still wins over
+   pulls (`Gpio::resolve`, `esp-periph/src/gpio.rs:119-129`); the firmware's output still wins over
    it, as `pad_level` prefers `driven`. The link calls `driven(t, changes, enabled)` on `gpio_out`:
    `Lines` keeps each pin's last reported pad level and counts a line as the firmware's while its
    bit is in `enabled` or its pad is reported at 1, since a pad a peripheral drives through the GPIO

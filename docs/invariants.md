@@ -3450,3 +3450,14 @@ What the firmware shows on the ESP32-S3's RGB panel (`board.display`, protocol 5
   `tests/test_pytest_plugin.py::test_a_budget_that_is_no_whole_number_is_a_usage_error`,
   `tests/test_pytest_plugin.py::test_a_test_run_again_is_held_to_its_budget_on_its_own`,
   `tests/test_serial_backend.py::test_an_instruction_budget_does_not_apply_on_serial`
+
+## Idle time on the ESP32-C3 and the ESP32-C6
+
+- **347.** Under the harness's board, with its SD card slot and an I2C device on it too, a sleeping C3 or
+  C6 may go past esp32sim's 64-cycle idle step to its next deadline, also with a received byte in a
+  UART's FIFO; the edge of a level, and the receive timeout of a byte, that the run loop hands the
+  chip between two slices interrupt it at the same cycles as in steps of 64. The board of a run
+  without a peer, `CardBoard`, lets it skip too.
+  `runner/src/chip/tests.rs::an_idle_c3_skips_under_the_harness_s_board_and_its_inputs_keep_their_cycles`,
+  `runner/src/chip/tests.rs::an_idle_c6_skips_under_the_harness_s_board_and_its_inputs_keep_their_cycles`,
+  `runner/src/chip/tests.rs::the_card_s_board_lets_them_skip_too`

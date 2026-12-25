@@ -1,17 +1,20 @@
-"""The six workloads of tools/idle_skip/measure.py, one test each: five on the classic ESP32, of
-which one, `crypto`, never idles, and one busy one on the ESP32-S3.
+"""The workloads of tools/idle_skip/measure.py, one test each: five on the classic ESP32, of
+which one, `crypto`, never idles, a busy one and `bt_s3` on the ESP32-S3, and three mostly idle
+ones on each of the ESP32-C3 and the ESP32-C6.
 
 Not part of the suite (pyproject's `testpaths` leaves `tools/` out): measure.py runs them with
 `ESP32TL_RUNNER` pointing at the runner under test. Each keeps the board running for a fixed
 stretch of emulated time and writes the guest's console, as the backend received it, to the
 file `ESP32TL_IDLE_CONSOLE` names, so that two runners can be checked to have run the same guest.
-Needs `make firmware` (hello_world, mqtt_session, bt_spp_initiator, http_request) and, for `crypto`
-and `s3`, tools/cryptobench built with mbedTLS in software for the classic ESP32 into
-`tools/cryptobench/build-esp32` and for the S3 into `tools/cryptobench/build-esp32s3`
-(docs/stage0-findings.md, "Reproducing").
+Needs `make firmware` (hello_world, mqtt_session, bt_spp_initiator, http_request, and of the
+`--chips` images gatt_server for the S3, the C3 and the C6, and hello_world and http_request for the
+C3 and the C6) and, for `crypto` and `s3`, tools/cryptobench built with mbedTLS in software for the
+classic ESP32 into `tools/cryptobench/build-esp32` and for the S3 into
+`tools/cryptobench/build-esp32s3` (docs/stage0-findings.md, "Reproducing").
 """
 
 import os
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -35,6 +38,7 @@ BT = 60
 WIFI = 60
 CRYPTO = 20
 S3 = 20
+DEVKIT = 60
 
 
 def keep_console(board: Esp32Sim) -> None:
@@ -98,3 +102,43 @@ def test_s3(board: Esp32Sim) -> None:
     board.power_on()
     board.wait(seconds(S3))
     keep_console(board)
+
+
+def on_devkit(chip: str, profile: str) -> tuple[Callable[..., None], ...]:
+    """The three workloads of a chip other than the classic one: `idle`, `bt` and `wifi`, as there,
+    but with ESP-IDF's BLE gatt_server in place of the Classic bt_spp_initiator, which these chips'
+    radios do not have. No image of the modem runs on them."""
+
+    def image(name: str) -> pytest.MarkDecorator:
+        return pytest.mark.app_path(f"../../firmware/{name}", build_dir=f"build-{chip}")
+
+    @image("hello_world")
+    @pytest.mark.board_profile(profile)
+    def idle(board: Esp32Sim) -> None:
+        board.power_on()
+        board.wait(seconds(DEVKIT))
+        keep_console(board)
+
+    @image("gatt_server")
+    @pytest.mark.board_profile(profile)
+    def bt(board: Esp32Sim, bt: Bluetooth) -> None:
+        # it advertises to nobody, the peer's 100 µs `latency` bounding every slice
+        board.power_on()
+        board.wait(seconds(DEVKIT))
+        keep_console(board)
+
+    @image("http_request")
+    @pytest.mark.board_profile(profile)
+    def http(board: Esp32Sim, wifi: Wifi) -> None:
+        network = wifi.access_point("myssid", password="mypassword")
+        network.http.serve("/", "hello from the test\n")
+        board.power_on()
+        board.wait(seconds(DEVKIT))
+        keep_console(board)
+
+    return idle, bt, http
+
+
+_, test_bt_s3, _ = on_devkit("esp32s3", "esp32-s3-devkitc")
+test_idle_c3, test_bt_c3, test_wifi_c3 = on_devkit("esp32c3", "esp32-c3-devkitm")
+test_idle_c6, test_bt_c6, test_wifi_c6 = on_devkit("esp32c6", "esp32-c6-devkitc")

@@ -494,6 +494,77 @@ On an Apple M2 Pro laptop (AArch64, macOS) under other work (load average 19 to 
   against 1.21 to 1.29 s), but a single pair before them, with other work beside it, gave −12.2 %.
 - **On the M2, `bt` is within the noise.** The runs overlap: 0.99 to 1.10 s against 0.98 to 1.02 s.
 
+## Idle skip on the ESP32-C3 and the ESP32-C6
+
+On 2026-12-25, `tools/idle_skip/measure.py` compared the runner before and after #423: before, at
+`9d8f36ad`, against esp32sim `7b6559d`; after, against `60e94fc`, which has mikroverk/esp32sim#526,
+with a `next_deadline` on the harness's board ([runner](features/runner-technical.md#idle-time-on-the-esp32-c3-and-the-esp32-c6)),
+and mikroverk/esp32sim#507, which looks the Bluetooth hooks up faster on every chip with `--bt`.
+The workloads are the first 60 emulated seconds of `hello_world` (`idle`), `gatt_server` with the
+Bluetooth controller on and no peer (`bt`) and `http_request` on the emulated Wi-Fi (`wifi`), each
+built for both chips; and, for #507 alone, as their idle time goes as before, `gatt_server` on the S3
+(`bt_s3`) and #402's `bt_spp_initiator` on the classic ESP32 (`bt`). There is no `modem` on the C3 and
+the C6: `mqtt_session` is built for the classic ESP32 alone. Each ran three times with each runner,
+`bt` and `bt_s3` nine times, in alternating pairs, and every run of a workload had the same guest
+instructions, end time, slices and console with either runner. The table gives the median of the
+runner's user CPU seconds over the emulated seconds.
+
+On CI's x86-64 runner, `ubuntu-24.04` (4 vCPUs, load average about 1), in a temporary
+push-triggered workflow, the C3 and the C6 on an Intel Xeon 6973P-C and the classic ESP32 and the S3
+on an Intel Xeon 6975P-C:
+
+| Workload | Emulated s | Guest instructions | Slices | CPU s per emulated s, `7b6559d` | `60e94fc` | Change |
+|---|---:|---:|---:|---:|---:|---:|
+| `idle_c3` | 60 | 20 746 999 | 60 005 | 0.1658 | 0.0043 | −97.4 % |
+| `bt_c3` | 60 | 16 472 230 | 603 010 | 0.1768 | 0.0103 | −94.2 % |
+| `wifi_c3` | 60 | 35 433 503 | 60 001 | 0.1835 | 0.0085 | −95.4 % |
+| `idle_c6` | 60 | 20 280 987 | 60 005 | 0.0952 | 0.0040 | −95.8 % |
+| `bt_c6` | 60 | 19 749 547 | 603 013 | 0.1083 | 0.0107 | −90.2 % |
+| `wifi_c6` | 60 | 54 586 480 | 60 001 | 0.1113 | 0.0113 | −89.8 % |
+| `bt` | 60 | 37 968 769 | 600 031 | 0.0167 | 0.0162 | −3.0 % |
+| `bt_s3` | 60 | 36 743 625 | 603 010 | 0.0227 | 0.0222 | −2.2 % |
+
+No block is compiled on the C3 and the C6 there: their native code is for AArch64 alone.
+
+On an Apple M2 Pro laptop (AArch64, macOS) under other work (load average 14 falling to 4, 12 cores):
+
+| Workload | Emulated s | Guest instructions | Slices | CPU s per emulated s, `7b6559d` | `60e94fc` | Change | Blocks compiled |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `idle_c3` | 60 | 20 748 163 | 60 005 | 0.1698 | 0.0037 | −97.8 % | 3 040 |
+| `bt_c3` | 60 | 16 472 577 | 603 010 | 0.1890 | 0.0115 | −93.9 % | 2 137 |
+| `wifi_c3` | 60 | 35 444 197 | 60 001 | 0.1747 | 0.0060 | −96.6 % | 3 372 |
+| `idle_c6` | 60 | 20 366 296 | 60 005 | 0.0913 | 0.0028 | −96.9 % | 2 967 |
+| `bt_c6` | 60 | 17 889 324 | 603 002 | 0.0997 | 0.0073 | −92.6 % | 1 995 |
+| `wifi_c6` | 60 | 53 395 374 | 60 001 | 0.1020 | 0.0067 | −93.5 % | 4 062 |
+| `bt` | 60 | 37 975 143 | 600 031 | 0.0133 | 0.0125 | −6.3 % | 17 755 |
+| `bt_s3` | 60 | 36 743 817 | 603 010 | 0.0185 | 0.0180 | −2.7 % | 17 049 |
+
+- **On the C3 and the C6 the gain is far outside the noise.** The closest runs are `bt_c6`'s, 5.89 to
+  6.01 s of user CPU before and 0.43 to 0.44 s after.
+- **It comes from the board's deadline.** A third build, at `60e94fc` with no `next_deadline` on
+  `SocketBoard`, ran the same guest and saved nothing: `idle_c3` took 0.1582 s of CPU per emulated
+  second against 0.1518 at `7b6559d` in the same three pairs (+4.2 %), `idle_c6` 0.0960 against
+  0.0887 (+8.3 %).
+- **#507 gains a little on the classic ESP32 and the S3.** Three pairs under a load average of 14 to 11
+  could not tell (`bt` +6.1 %, 1.05 to 1.41 s of user CPU before and 1.01 to 1.38 s after; `bt_s3`
+  −5.5 %), so the two ran nine more pairs once the load had fallen, which the table has. There `bt`
+  took 0.78 to 0.82 s before and 0.75 to 0.77 s after but for one run of 0.87 s, and `bt_s3` 1.10 to
+  1.15 s before and 1.07 to 1.09 s after. Nobody connects in these workloads; upstream measured more,
+  −8 to −10 %, under BLE writes. The other merges between the pins are in the difference too. On
+  x86-64 `bt` took 0.99 to 1.03 s before and 0.95 to 0.98 s after; `bt_s3`'s runs overlap there, 1.34
+  to 1.46 s against 1.30 to 1.41 s, so its gain is within the noise.
+- **The classic ESP32 pays little or nothing for the rest.** It skipped idle time already (#402), and
+  now asks the board for its deadline as well. On x86-64, seven pairs of `idle` (300 s) gave 0.0073 s of
+  CPU per emulated second with either runner (+0.5 %) and of `wifi` 0.0210 s (0.0 %); the deadline
+  alone, against the third build, cost +1.8 % and +1.6 %, with overlapping runs. Three pairs on the
+  other Xeon had given `idle` +7.0 % (0.0071 to 0.0076) and `wifi` +0.8 %, which the seven did not
+  repeat.
+
+`scripts/check-determinism.py` with the new runner found its two runs identical on each chip and each
+host, over the
+C3's or the C6's tests of `hello_world`, `gpio_echo`, `nmea_reader`, `console_repl`, `http_request` and
+`gatt_server`.
+
 ## Reproducing
 
 Build in the ESP-IDF v5.3.6 container from the table above. For an example, copy it out of
@@ -683,6 +754,29 @@ docker run --rm -v "$PWD":/project -w /project/tools/cryptobench \
 .venv/bin/python tools/idle_skip/measure.py /tmp/before /tmp/after --pairs 3 idle modem bt wifi crypto
 .venv/bin/python scripts/check-determinism.py
 ```
+
+### Idle skip on the ESP32-C3 and the ESP32-C6 (#423)
+
+As for the native loads and stores, with the "before" build from the runner at `9d8f36ad`, the commit
+before #423 moved the pin, and with these images:
+
+```sh
+firmware/build.sh --chips hello_world@esp32c3 gatt_server@esp32c3 http_request@esp32c3 \
+  hello_world@esp32c6 gatt_server@esp32c6 http_request@esp32c6 gatt_server@esp32s3
+firmware/build.sh bt_spp_initiator
+.venv/bin/python tools/idle_skip/measure.py /tmp/before /tmp/after --pairs 3 \
+  idle_c3 bt_c3 wifi_c3 idle_c6 bt_c6 wifi_c6
+.venv/bin/python tools/idle_skip/measure.py /tmp/before /tmp/after --pairs 9 bt bt_s3
+for chip in ESP32C3 ESP32C6; do
+  ESP32TL_RUNNER=/tmp/after .venv/bin/python scripts/check-determinism.py --out build/det-$chip \
+    tests/test_chips.py tests/test_ble.py \
+    -k "$chip and (hello_world or gpio or nmea or console or http or gatt_server)"
+done
+```
+
+On the M2 Pro the C6's images were built with a local ESP-IDF v5.5.5 instead of the container's
+version, so their instruction counts differ from those of CI's images. The control without the board's
+deadline takes `next_deadline` out of `runner/src/socket_board.rs`.
 
 ### CASIC probe (#333)
 

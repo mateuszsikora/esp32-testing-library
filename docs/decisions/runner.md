@@ -3,9 +3,77 @@
 Why the `esp32tl-runner` crate in `runner/`, its esp32sim pin and the link protocol it speaks
 with the harness ([`docs/protocol.md`](../protocol.md)) are the way they are.
 
+## esp32sim is pinned past the C3's and the C6's idle skip
+
+Status: decided (#423)
+
+`runner/Cargo.toml` takes every esp32sim crate from `60e94fc398c7435fa393fff00d0f5fc1f31202f5`,
+the merge of mikroverk/esp32sim#507 on 2026-12-25, upstream's newest merge when the pin moved.
+`7b6559d..60e94fc` has seven first-parent merges:
+
+- **Idle time on the C3 and the C6 (#526).** A sleeping core goes to the bus's next deadline in one
+  step instead of 64 cycles at a time ([idle time on the C3 and the
+  C6](../features/runner-technical.md#idle-time-on-the-esp32-c3-and-the-esp32-c6)), which is #229's
+  entry P7. Under the harness it needs the board to name a deadline: decision "The harness's board
+  names a deadline that never comes".
+- **`StopRequest` (#511).** A board's or a Bluetooth controller's callback can end `run`, which returns
+  the new `Stop::Requested`. The runner asks for none, so it never sees the stop; `stop_name` has the
+  name. Ending a slice with it is #424.
+- **SCL before the ACK (#529).** `I2cDevice::stretch_before_ack_ns`, 0 by default, and `I2cProxy` keeps
+  it, so `--i2c-device`'s devices keep the byte times they had.
+- **The S3's I2S output (#531).** A controller that only transmits says when its next frame is due, so
+  frames and their interrupts come at their exact cycle, where they came up to 256 cycles late. No
+  validation image and no example uses I2S.
+- **Xtensa floating point (#532).** `LSIP`, `SSIP`, `LSXP` and `SSXP` access memory at the address
+  before they add the offset, as the LX6 and the LX7 do, where esp32sim added it first; `RECIP0.S` and
+  `RSQRT0.S` give a seed and `MADDN.S` computes, where they did nothing; the S3 has `MV.QR`. A
+  classic ESP32 or S3 firmware that uses them, ESP-DSP's filters for one, got wrong numbers before.
+- **Open-drain outputs (#540).** One that is HIGH no longer drives its pad, which goes to its pull, as
+  PAD_DRIVER says. `SocketBoard` is told `GPIO_ENABLE` and `GPIO_OUT` as before, so no `gpio_out`
+  changes; what changes is the guest's own reading of a pin pulled down with nothing else on it. The
+  I2C controllers find their devices by the pins of the GPIO matrix, not by levels, and a released
+  line reads 1 with the driver's pull-up and without one, so I2C is what it was. The classic ESP32
+  resolves its pads in code of its own, which #540 did not touch (protocol 5.4).
+- **The Bluetooth hooks' lookup (#507).** Every program counter that passed a 64-bit filter was hashed,
+  nearly always for nothing; the hooks' sorted addresses now answer those. It is #229's entry P2, needs
+  nothing from the runner, and changes nothing the guest sees.
+
+The esp32sim lines the current documentation cites in files that changed were moved to where that
+code is at `60e94fc`. The entries below about earlier pins keep the line numbers of the revisions
+they describe.
+
+## The harness's board names a deadline that never comes
+
+Status: decided (#423)
+
+`SocketBoard::next_deadline` is `Some(VirtualCycle::MAX)`. esp32sim's C3 and C6 skip idle time only
+under a board that names a deadline if it has UART pins, as one that names none may answer at any cycle
+(mikroverk/esp32sim#526). Nothing in the harness's board comes due by itself: the run loop holds the
+peer's bytes and levels and ends a slice at each one's time, `uart_rx` returns nothing, and the SD
+card and the I2C devices act only when the guest asks them something. So the far future is the true
+answer, and the slices stay what stops the guest ("The run loop works in slices
+instead of BoardModel::next_deadline"). Without it the new pin alone made an idle C3 4 % and an
+idle C6 8 % dearer in host CPU on an M2 Pro, and saved nothing.
+
+**Rejected:** the end of the current slice, which says the same less simply: `max_cycles` bounds every
+idle step already, the board would have to be told each slice's end, and at that cycle a deadline
+that has passed makes the C3's bus poll the board at every tick
+(`tick_with_pins`, `esp32c3/src/bus.rs`).
+
+**Postponed:** the SD card's clock on the C3 (#425). Its bus tells the board the time only with I2C active, at
+a deadline of the board that is due, or at a read of GPIO_IN, so fault rules do not work there
+([the card's clock on the C3](../features/runner-technical.md#the-cards-clock-on-the-c3)). It was so
+before the deadline, and is a fault of its own.
+
+**Rejected:** asking esp32sim to take `None` as "never", because for a board that queues UART
+replies and has no deadline, `None` is how it says that it must be polled.
+
 ## esp32sim is pinned past the classic ESP32's fast_mem
 
-Status: decided (#415)
+Status: superseded (#423)
+
+Replaced by [the pin past the C3's and the C6's idle skip](#esp32sim-is-pinned-past-the-c3s-and-the-c6s-idle-skip).
+The following records the earlier pin.
 
 `runner/Cargo.toml` takes every esp32sim crate from `7b6559d7c727f5fff016cb89bc402ec668623d4d`,
 the merge of mikroverk/esp32sim#522 on 2026-12-24, upstream's newest merge when the pin moved.
@@ -1096,6 +1164,8 @@ The runner calls `Machine::run` in slices bounded by `max_cycles` and does the w
 bus between them: `uart_cfg`, the drop warnings, delivering paced bytes and `adc`. `run` cuts its
 last round at the ceiling (`esp-soc/src/machine.rs:691` at `8c65215`). `SocketBoard`'s callbacks
 only record events (protocol §11, item 10).
+Since #423 `SocketBoard` does name a `next_deadline`, one that never comes, which lets the C3 and the C6
+skip idle time and stops nothing ("The harness's board names a deadline that never comes").
 
 **Rejected:** `BoardModel::next_deadline`, as plan 4.2 had it, because `BoardModel` callbacks get
 no access to the bus, and its reason (an idle guest would "jump to the next timer" past `B`) does
@@ -1800,7 +1870,7 @@ carry a `baud` that means nothing; and pacing `console_rx` at a made-up line rat
 Status: decided (#248)
 
 esp32sim moves what the controller flushed into `Console::usb` inside `run`
-(`Machine::drain_console`, `esp-soc/src/machine.rs:442-492`), with no cycle, and it has no pins for
+(`Machine::drain_console`, `esp-soc/src/machine.rs:458-508`), with no cycle, and it has no pins for
 the socket board to record. The runner takes the backlog at every slice boundary
 (`Guest::take_usb_console`) and stamps it with the boundary's cycle: a byte's `t` is at most one
 slice, 1 ms while the board is on, after the guest wrote it. Measured on `console_repl_usb`: the
@@ -2083,10 +2153,10 @@ Status: decided (#355)
 
 Under `--bt`, when esp32sim cannot start the guest's Bluetooth controller, it notes one `[ble]` line
 and gives the guest's `esp_bt_controller_init` an error: its trampoline refused or not written into
-the guest's memory (`install`, `esp-soc/src/ble/vhci.rs:185-201`), its task not created (`:260`),
-or on the C6 its trampoline refused (`install`, `esp32c6/src/ble.rs:242`, `:244`) or its native
+the guest's memory (`install`, `esp-soc/src/ble/vhci.rs:187-203`), its task not created (`:271`),
+or on the C6 its trampoline refused (`install`, `esp32c6/src/ble.rs:244`, `:246`) or its native
 initialization, or from `b6d2b84` on its VHCI one for a Bluedroid host, failed (`init_next`,
-`:251-298`); lines at the pin, `85926b6`.
+`:253-300`); lines at `60e94fc`.
 The guest then runs on with no controller. A firmware that takes a missing controller as a runtime
 fault, retrying or reporting its peer lost, does what it would on a board whose peer is gone, and a
 test passes on that, or fails much later on a timeout that does not say why. A consumer's OTA
@@ -2111,7 +2181,7 @@ pin bump checks again. esp32sim leaves no structural sign the run loop can read 
 both, so telling the two apart would mean hooking `esp_bt_controller_init`'s return as well.
 
 `Ble::enable` carries the kept lines over to the `Ble` it builds
-(`next.lines = std::mem::take(&mut self.lines)`, `esp-soc/src/ble/vhci.rs:142`), so `keep()`
+(`next.lines = std::mem::take(&mut self.lines)`, `esp-soc/src/ble/vhci.rs:144`), so `keep()`
 need not come after it; the runner calls it after anyway.
 
 The failure is not always esp32sim's alone: `xTaskCreatePinnedToCore` or the C6's `calloc` can

@@ -19,7 +19,8 @@
 //! write or an erase, for that long on the bus's clock. A rule that observes changes nothing: it
 //! only reports the operations it meets. The board tells the card the bus cycle at
 //! every tick (`advance`), so a transaction sees the time it happens at, and a firmware that polls
-//! sees time pass between its transactions.
+//! sees time pass between its transactions; not on the ESP32-C3, whose bus seldom tells the board
+//! (`SocketBoard::advance_to`).
 use crate::protocol::cycles;
 use esp_periph::sdmmc::SdStore;
 use esp_periph::sdmmc::card::BLOCK;
