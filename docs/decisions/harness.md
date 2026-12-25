@@ -2215,11 +2215,13 @@ to read, so the answer is due long before the host would poll again. The host re
 poll, behind the packets before it: at most one packet a poll, and none at the poll after one
 (protocol 5.22).
 
-The latency also bounds every slice the runner runs while no event is unacknowledged (protocol 6.1),
-because the board's callbacks cannot stop esp32sim's `run`. With the controller on the link it is
-the smallest latency of the interfaces, so it sets how often an awake run stops. Measured on the
-classic ESP32 with an awake image publishing over the modem and driving an SPP peer, 330 emulated
-seconds, the three runs side by side on an M2 Pro: 10 µs cut the run into 33.1 million slices and
+Until #424 the latency also bounded every slice the runner ran while no event was unacknowledged,
+because the board's callbacks could not stop esp32sim's `run`. From #424 on the host's packet ends its
+slice, and the latency bounds the slices only with `--wifi` or `--wifi-sta`
+([decision](runner.md#the-guests-first-event-ends-its-slice-not-the-latency-ahead-of-it)). With the
+controller on the link it is the smallest latency of the interfaces, so where it bounds them it sets
+how often an awake run stops. Measured before #424 on the classic ESP32 with an awake image
+publishing over the modem and driving an SPP peer, 330 emulated seconds, the three runs side by side on an M2 Pro: 10 µs cut the run into 33.1 million slices and
 took 84.6 s of the runner's CPU for 300 emulated seconds; 100 µs took 3.4 million slices and 70.7 s
 (−16 %); 1 ms took 0.5 million and 69.2 s (−18 %). The firmware published the same 641 records in
 each. By rule 1 of the protocol the turn's
@@ -2227,7 +2229,8 @@ block point is at most the first unacknowledged event plus the latency, and ever
 is at or after that event, so an answer is never due before the turn it goes out in; one that would
 be is a `BluetoothError`, which fails the link.
 
-**Rejected:** 10 µs, the first value, because of the slices above; 1 ms, because it gains another
+**Rejected:** 10 µs, the first value, because of the slices above, which a run with Wi-Fi would still
+have, and because a controller is not that fast to answer; 1 ms, because it gains another
 2 % for an answer ten times slower than a controller's; a latency of 0, because every packet would
 then take a turn of its own; and stamping
 an answer due before the turn at the turn's time, as the spike did, because it would hide a runner
@@ -3906,9 +3909,10 @@ already write, because its 100 ms steps cost a turn of the link each, 20 000 for
 the production image takes, and return up to 100 ms after the wake. A runner change that makes
 every `reset` a block point, because a hold's latency gets the same turn without a new rule in the
 protocol, and only while the test asks for it: other waits keep their turns, and a determinism
-check's turn counts stay the same. A latency of 0 or of a microsecond, because while no event is
-unacknowledged the runner's slices are at most `latency` long (protocol §6.1), so a smaller one
-multiplies the slices of the whole sleep. Returning any boot, a restart or a watchdog's included,
+check's turn counts stay the same. A latency of 0 or of a microsecond, because the runner's slices
+are at most that long while no event is unacknowledged, for a `latency` its stop at the first event
+may outlast (protocol §6.1; for every `latency` until #424), so one that small multiplies the slices
+of every stretch the chip is awake. Returning any boot, a restart or a watchdog's included,
 because a test that waits for a wake and gets a crash should fail at the call that assumed the
 sleep, not at a later expect that cannot say why. Skipping the sleep's emulated time without
 running it, because the chip's RTC timer is what wakes it and what the firmware reads after the

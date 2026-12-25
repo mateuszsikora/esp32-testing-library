@@ -1805,3 +1805,188 @@ open_drain_test!(
     0x6009_1074 + 4 * 5,
     0x6009_0004 + 4 * 5
 );
+
+/// On the emulator: a watched GPIO the guest sets in the middle of what would be a slice of a
+/// millisecond ends `run` within `STOP_WITHIN` of its cycle, on the chips that tell the board of every
+/// GPIO change as it happens (the classic ESP32, the S3, the C3 and the C6), and the guest runs on as
+/// in a run nothing stopped: the same records at the same cycles, the same instructions. The program counts down, writes GPIO_OUT_W1TS at `$gpio` + `$out`
+/// from the registers the test sets, and waits.
+macro_rules! event_stop_test {
+    ($name:ident, $machine:ty, $entry:expr, $program:expr, ($gpio:expr, $enable:expr, $out:expr), $slowest:expr, $core:ident => $regs:expr) => {
+        #[test]
+        fn $name() {
+            use crate::event_stop::{EventStop, STOP_WITHIN};
+            use crate::socket_board::{Shared, SocketBoard};
+            let ms = <$machine as Target>::PROFILE.cpu_hz / 1000;
+            let run = |armed: bool| {
+                let mut m = <$machine as Target>::new(4 << 20);
+                assert!(m.quantum * $slowest <= STOP_WITHIN);
+                let shared = Shared::default();
+                shared.borrow_mut().watch = 1 << 5;
+                let events = EventStop::new(Guest::stop_request(&m).expect("a request"));
+                shared.borrow_mut().events = events.clone();
+                let board = Box::new(SocketBoard::new(shared.clone(), None));
+                Target::install_board(&mut m, Some(board));
+                m.bus.write32($gpio + $enable, 1 << 5).unwrap();
+                shared.borrow_mut().log.clear();
+                m.bus.load_bytes($entry, &$program).unwrap();
+                m.cores[0].pc = $entry;
+                {
+                    let $core = &mut m.cores[0];
+                    let set: &mut dyn FnMut(u8, u32) = &mut $regs;
+                    for (register, value) in [(2, $gpio + $out), (3, 1 << 5), (4, 3_000)] {
+                        set(register, value);
+                    }
+                }
+                let mut stops = Vec::new();
+                events.arm(armed);
+                loop {
+                    match Guest::run_until(&mut m, ms) {
+                        Stop::Requested => stops.push(Guest::cycles(&m)),
+                        Stop::Halted => break,
+                        stop => panic!("{stop:?}"),
+                    }
+                }
+                let log = std::mem::take(&mut shared.borrow_mut().log);
+                (stops, (log, Guest::instructions(&m), Guest::cycles(&m)))
+            };
+            let (stops, guest) = run(true);
+            let (none, unstopped) = run(false);
+            assert!(none.is_empty(), "{none:?}");
+            assert_eq!(guest, unstopped);
+            let [event] = &guest.0[..] else {
+                panic!("{:?}", guest.0)
+            };
+            let at = event.cycle();
+            assert!(at > 3_000 && at < ms / 2, "mid slice, at {at} of {ms}");
+            assert_eq!(stops.len(), 1);
+            assert!(
+                (at..=at + STOP_WITHIN).contains(&stops[0]),
+                "{at}: {stops:?}"
+            );
+        }
+    };
+}
+/// `1: addi a4, a4, -1; bnez a4, 1b; s32i a3, a2, 0; memw; 2: waiti 0; j 2b`
+const XTENSA_SET: [u8; 18] = [
+    0x42, 0xc4, 0xff, 0x56, 0x94, 0xff, 0x32, 0x62, 0x00, 0xc0, 0x20, 0x00, 0x00, 0x70, 0x00, 0x46,
+    0xfe, 0xff,
+];
+/// `1: addi x4, x4, -1; bnez x4, 1b; sw x3, 0(x2); 2: wfi; j 2b`
+const RISCV_SET: [u8; 20] = [
+    0x13, 0x02, 0xf2, 0xff, 0xe3, 0x1e, 0x02, 0xfe, 0x23, 0x20, 0x31, 0x00, 0x73, 0x00, 0x50, 0x10,
+    0x6f, 0xf0, 0xdf, 0xff,
+];
+event_stop_test!(
+    a_watched_gpio_ends_the_run_on_the_esp32,
+    ::esp32::Machine,
+    0x4008_0000,
+    XTENSA_SET,
+    (0x3ff4_4000u32, 0x24, 0x08),
+    6, // bus cycles a CPU cycle, from the XTAL
+    core => |r, v| core.set_ar(r, v)
+);
+event_stop_test!(
+    a_watched_gpio_ends_the_run_on_the_s3,
+    ::esp32s3::Machine,
+    0x4038_0000,
+    XTENSA_SET,
+    (0x6000_4000u32, 0x24, 0x08),
+    1,
+    core => |r, v| core.set_ar(r, v)
+);
+event_stop_test!(
+    a_watched_gpio_ends_the_run_on_the_c3,
+    ::esp32c3::Machine,
+    0x4038_0000,
+    RISCV_SET,
+    (0x6000_4000u32, 0x24, 0x08),
+    1,
+    core => |r, v| core.x[r as usize] = v
+);
+event_stop_test!(
+    a_watched_gpio_ends_the_run_on_the_c6,
+    ::esp32c6::Machine,
+    0x4080_0000,
+    RISCV_SET,
+    (0x6009_1000u32, 0x24, 0x08),
+    1,
+    core => |r, v| core.x[r as usize] = v
+);
+
+/// esp32sim's P4 tells the board no output enabled at the level the pad already had: the board hears
+/// of it once `run` has returned, at the end of the slice, so no callback can end `run` there and
+/// `latency` bounds the slices (`Session::stopped_by_events`).
+#[test]
+fn the_p4_tells_the_board_of_an_output_enabled_at_its_level_after_the_run() {
+    use crate::socket_board::{Recorded, Shared, SocketBoard};
+    type P4 = esp32p4::P4<::esp32p4::RevGe3>;
+    let mut m = <P4 as Target>::new(4 << 20);
+    assert!(Guest::stop_request(&m).is_none());
+    let shared = Shared::default();
+    shared.borrow_mut().watch = 1 << 5;
+    let board = Box::new(SocketBoard::new(shared.clone(), None));
+    Target::install_board(&mut m, Some(board));
+    let entry = ::esp32p4::bus::L2MEM_LOW;
+    m.bus.load_bytes(entry, &RISCV_SET).unwrap();
+    let core = &mut m.cores[0];
+    core.pc = entry;
+    (core.x[2], core.x[3], core.x[4]) = (0x500e_0000 + 0x24, 1 << 5, 3_000); // GPIO_ENABLE_W1TS
+    let ms = <P4 as Target>::PROFILE.cpu_hz / 1000;
+    assert!(matches!(Guest::run_until(&mut m, ms), Stop::Halted));
+    let shared = shared.borrow();
+    let [
+        Recorded::Gpio {
+            cycle,
+            changes,
+            enabled,
+            ..
+        },
+    ] = &shared.log[..]
+    else {
+        panic!("{:?}", shared.log)
+    };
+    assert!(changes.is_empty(), "{changes:?}");
+    assert_eq!((*cycle, *enabled), (ms, 1 << 5));
+}
+
+/// The S31's bus tells the board no GPIO change with its cycle (#229, G7), so nothing can end
+/// `run` at one: the board hears of it, at its cycle, when the slice is over. When esp32sim does
+/// call it, `Guest::stop_request` can return the request there too.
+#[test]
+fn the_s31_tells_the_board_of_a_gpio_change_after_the_run() {
+    use crate::event_stop::EventStop;
+    use crate::socket_board::{Shared, SocketBoard};
+    let mut m = <esp32s31::S31 as Target>::new(4 << 20);
+    assert!(Guest::stop_request(&m).is_none());
+    let shared = Shared::default();
+    shared.borrow_mut().watch = 1 << 8;
+    let stop = m.m.stop_request();
+    let events = EventStop::new(stop.clone());
+    shared.borrow_mut().events = events.clone();
+    let board = Box::new(SocketBoard::new(shared.clone(), None));
+    Target::install_board(&mut m, Some(board));
+    let (gpio, io_mux) = (0x2058_3000, 0x2058_2000);
+    m.m.bus.write32(io_mux + 4 * 8, 0x1200).unwrap(); // GPIO 8: the GPIO function
+    m.m.bus.write32(gpio + 0x38, 1 << 8).unwrap(); // GPIO_ENABLE_W1TS
+    let entry = ::esp32s31::bus::SRAM_BASE;
+    m.m.bus.load_bytes(entry, &RISCV_SET).unwrap();
+    let core = &mut m.m.cores[0];
+    core.pc = entry;
+    (core.x[2], core.x[3], core.x[4]) = (gpio + 0x08, 1 << 8, 3_000); // GPIO_OUT_W1TS
+    events.arm(true);
+    let ms = esp32s31::PROFILE.cpu_hz / 1000;
+    assert!(matches!(Guest::run_until(&mut m, ms), Stop::Halted));
+    assert_eq!(Guest::cycles(&m), ms);
+    // the board did ask for the stop, but only once `run` was over
+    assert!(stop.is_requested());
+    let set = |r: &crate::socket_board::Recorded| matches!(r, crate::socket_board::Recorded::Gpio { changes, .. } if changes[..] == [(8, true)]);
+    let shared = shared.borrow();
+    let at = shared
+        .log
+        .iter()
+        .find(|r| set(r))
+        .expect("the level")
+        .cycle();
+    assert!(at > 3_000 && at < ms / 2, "at {at} of {ms}");
+}

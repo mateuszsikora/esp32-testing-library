@@ -7,9 +7,12 @@
 //! chip. A slice ends at the earliest of `B`, the next paced byte, the next queued input, the
 //! next whole emulated millisecond and the end of the run.
 //!
-//! One more bound keeps an event from carrying the guest past its own block point: while no event
-//! is unacknowledged, a slice is at most `latency` long, because an event in it would set
-//! `B = t + latency`, and the board callback that records it cannot stop `run`.
+//! None of these keeps an event in a slice from carrying the guest past the event's own block
+//! point, `B = t + latency`. So while no event is unacknowledged, the first one ends the slice: the
+//! callback that records it asks for the stop ([`EventStop`]), and `run` returns
+//! `Stop::Requested` at the end of the round, 384 bus cycles later at most ([`STOP_WITHIN`]).
+//! Where that would be too late or does not come (`Session::stopped_by_events`), a slice is at
+//! most `latency` long instead.
 //!
 //! With `--wifi` the station's Ethernet frames go to the peer too, taken from esp32sim's relay at
 //! each slice boundary (`eth_tx`), and the peer's frames go to the station's link when they come
@@ -56,16 +59,17 @@
 //! against a scripted guest and a fake peer.
 use crate::cli;
 use crate::display;
+use crate::event_stop::{EventStop, STOP_WITHIN};
 use crate::hci;
 use crate::i2c;
 use crate::protocol::{
     self, Incoming, Stats, Warn, WarnKind, WifiStats, char_ns, cycles, ns, ns_up,
 };
 use crate::sd_card;
-use crate::socket_board::{Recorded, Shared};
+use crate::socket_board::{Recorded, Shared, touches};
 use crate::transport::{Link, LinkError};
-use esp_soc::Stop;
 use esp_soc::uart::UartRoute;
+use esp_soc::{Stop, StopRequest};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::convert::Infallible;
@@ -96,6 +100,10 @@ pub trait Guest {
     fn cycles(&self) -> u64;
     /// Runs until the bus reaches `cycle` or something stops the guest first.
     fn run_until(&mut self, cycle: u64) -> Stop;
+    /// The request that ends `run_until` early, at the end of the round a callback makes it in:
+    /// `Machine::stop_request`. `None` on a chip that has an event the board hears of only after
+    /// `run`, so that a callback cannot end it there.
+    fn stop_request(&self) -> Option<StopRequest>;
     /// After `Stop::SwReset`: the chip reset, returning the cause the ROM will report. A chip
     /// whose reset in esp32sim forgets its reset-reason hint register (`reset_hint`), which the
     /// chip keeps, puts it back.
@@ -402,7 +410,7 @@ pub enum End {
     /// `stop` from the peer.
     Stop,
     Signal,
-    /// Any `Stop` other than `Halted` and `SwReset`.
+    /// Any `Stop` other than `Halted`, `Requested` and `SwReset`.
     Emulator(Stop),
     /// A protocol error by the peer, with what it was and the offending line.
     Protocol(String),
@@ -594,6 +602,10 @@ pub struct Session<'a, G: Guest, L: Link> {
     guest: &'a mut G,
     link: &'a mut L,
     shared: Shared,
+    /// Ends a slice at its first event, through the board's callbacks and the forwarder's.
+    events: EventStop,
+    /// Whether it does on this chip (`Guest::stop_request`).
+    events_stop: bool,
     opts: Options<'a>,
     watch: u64,
     /// The `seq` of the last event sent.
@@ -612,8 +624,6 @@ pub struct Session<'a, G: Guest, L: Link> {
     /// same bytes in `uart_tx` and `console` do not end each other's message at every byte; the
     /// two end together.
     console: Option<Coalesced>,
-    /// Per port, the route of the last `uart_cfg`.
-    sent_routes: [UartRoute; PORTS],
     /// Future-dated inputs by `t`, then by arrival (protocol §8).
     inputs: BTreeMap<(u64, u64), Input>,
     arrivals: u64,
@@ -651,10 +661,19 @@ pub struct Session<'a, G: Guest, L: Link> {
 
 impl<'a, G: Guest, L: Link> Session<'a, G, L> {
     pub fn new(guest: &'a mut G, link: &'a mut L, shared: Shared, opts: Options<'a>) -> Self {
+        let request = guest.stop_request();
+        let events_stop = request.is_some();
+        let events = EventStop::new(request.unwrap_or_default());
+        shared.borrow_mut().events = events.clone();
+        if let Some(hci) = &opts.hci {
+            hci.borrow_mut().events = events.clone();
+        }
         Self {
             guest,
             link,
             shared,
+            events,
+            events_stop,
             watch: 0,
             seq: 0,
             sync_t: 0,
@@ -665,8 +684,6 @@ impl<'a, G: Guest, L: Link> Session<'a, G, L> {
             pending: VecDeque::new(),
             open: None,
             console: None,
-            // before the first `uart_cfg`, every port counts as having no pins and no baud
-            sent_routes: std::array::from_fn(|port| UartRoute::new(port, 0, None, None)),
             inputs: BTreeMap::new(),
             arrivals: 0,
             lines: BTreeMap::new(),
@@ -755,6 +772,10 @@ impl<'a, G: Guest, L: Link> Session<'a, G, L> {
             if let Some(images) = &mut self.opts.bt_images {
                 images.follow(&mut *self.guest);
             }
+            // with an event unacknowledged the block point is known, and bounds the slice; without
+            // a `latency` no event sets one
+            self.events
+                .arm(self.first_unacked.is_none() && self.latency.is_some());
             let stop = self.guest.run_until(end);
             // the guest has had the error, and would go on without a controller
             if let Some(line) = self.bt_lines() {
@@ -765,7 +786,8 @@ impl<'a, G: Guest, L: Link> Session<'a, G, L> {
                 return Err(End::BtController);
             }
             match stop {
-                Stop::Halted => {}
+                // at the slice's end, or at the event that ended it
+                Stop::Halted | Stop::Requested => {}
                 Stop::SwReset => {
                     // what the guest did before the reset goes out before it, a sleep that began
                     // in this slice and that the reset wakes from among it
@@ -953,6 +975,7 @@ impl<'a, G: Guest, L: Link> Session<'a, G, L> {
         if self.first_unacked.is_none()
             && !asleep
             && let Some(latency) = self.latency
+            && !self.stopped_by_events(latency)
         {
             end = end.min(cycles(t.saturating_add(latency)));
         }
@@ -968,6 +991,16 @@ impl<'a, G: Guest, L: Link> Session<'a, G, L> {
         }
         // a latency of 0 costs a turn per event, and a slice of one cycle each
         end.max(now + 1)
+    }
+
+    /// Whether every event ends the slice it happens in before `latency` has passed, so that the
+    /// slices need not be that short. Not with a `latency` that `run` may outlast on its way to
+    /// the end of the round; nor on a chip with a GPIO change that reaches the board after `run`; nor with
+    /// `--wifi` or `--wifi-sta`, as esp32sim calls nobody at a station's frame or a join: the run
+    /// loop finds them at a slice's end and stamps them there, within `latency` (protocol 5.15).
+    /// A route change found there needs no such bound: its promise is a millisecond (5.3).
+    fn stopped_by_events(&self, latency: u64) -> bool {
+        cycles(latency) > STOP_WITHIN && self.events_stop && self.opts.wifi.is_none()
     }
 
     /// `B = min(quiet_until, t_first_unacked + latency)` (rule 1); `None` without either term.
@@ -1245,10 +1278,6 @@ impl<'a, G: Guest, L: Link> Session<'a, G, L> {
         pin < 64 && self.watch & 1 << pin != 0
     }
 
-    fn touches_watch(&self, route: &UartRoute) -> bool {
-        route.tx_pins & self.watch != 0 || route.rx_pin.is_some_and(|p| self.watched(p))
-    }
-
     /// Ends the I2C transfers under way, as a reset or the supply going off does, at the bus's
     /// current cycle, into the board's log: they go out before the reset.
     fn end_i2c(&mut self) {
@@ -1462,14 +1491,16 @@ impl<'a, G: Guest, L: Link> Session<'a, G, L> {
     /// `uart_cfg` when a port's route differs from the last one sent and either touches `watch`.
     fn route_seen(&mut self, route: UartRoute, t: u64) -> Result<(), End> {
         let port = route.port;
-        let last = self.sent_routes[port];
-        if route == last || !(self.touches_watch(&route) || self.touches_watch(&last)) {
-            return Ok(());
+        {
+            let routes = &mut self.shared.borrow_mut().routes;
+            if !routes.is_news(&route, self.watch) {
+                return Ok(());
+            }
+            routes.sent(route);
         }
-        if self.touches_watch(&route) {
+        if touches(&route, self.watch) {
             self.stats.uart[port].watched = true;
         }
-        self.sent_routes[port] = route;
         self.event(t, |seq| protocol::uart_cfg(seq, t, &route))
     }
 

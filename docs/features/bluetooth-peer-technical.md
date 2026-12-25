@@ -589,9 +589,10 @@ interface that puts the firmware's controller on the board's link is
     controller takes to answer a command, and the host sleeps 10 ms between two VHCI polls when it
     has nothing to read, so the answer is due long before the host would poll again. The host reads
     it at a later poll, behind the packets before it: at most one packet a poll, and none at the
-    poll after one (protocol 5.22). The latency is
-    also the longest slice the runner runs while nothing is unacknowledged (protocol 6.1), so it
-    sets how often a run with the controller stops: at 10 µs, 100 000 times per emulated second; at
+    poll after one (protocol 5.22). Without Wi-Fi the
+    latency does not bound the runner's slices: the host's packet ends its slice (protocol 6.1, #424).
+    With `--wifi` or `--wifi-sta` a slice is still at most the latency long while nothing is
+    unacknowledged, 10 000 per emulated second, and 100 000 at 10 µs. At
     0 every packet would take a turn of its own. The spike measured 259 kbit/s of SPP at 10 µs; `bt_spp_initiator`
     reports about 299 kbit/s at the pins `c99fb28` and `3bdb958` (`tests/test_bt_spp_initiator.py`),
     the same at 10 µs and at 100 µs (298.95 kbit/s at `357b0e5`).

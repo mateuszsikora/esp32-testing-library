@@ -45,10 +45,10 @@ NAME = "bluetooth"
 # order a controller takes to answer a command, and far below the 10 ms the host sleeps between two
 # polls of the VHCI when it has nothing to read, so that every answer is due long before the host
 # would poll again. The host reads it at a later poll, behind the packets before it: at most one
-# packet a poll, and none at the poll after one (protocol 5.22). It is also the longest slice the
-# runner may run while nothing is unacknowledged (protocol 6.1): at 10 µs a run with the controller
-# in it was cut into 100 000 slices per emulated second, 18 % of the runner's time on an awake
-# image. At 0 every packet would take a turn of its own.
+# packet a poll, and none at the poll after one (protocol 5.22). With Wi-Fi on it is also the
+# longest slice the runner runs while nothing is unacknowledged (protocol 6.1), so a shorter one
+# would cost that run; without Wi-Fi the host's packet ends its slice instead. At 0 every packet
+# would take a turn of its own.
 LATENCY_NS = 100_000
 
 # What a tap's header says was at the far end of the firmware's host: esp32tl's controller, on the

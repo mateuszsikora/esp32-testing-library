@@ -954,6 +954,11 @@ tracks each gap.
   clocked, a firmware's I2S stream, MCPWM or RTC watchdog while it runs. What runs get which, and
   what the slices cost:
   [the technical document](runner-technical.md#where-the-host-time-goes-on-the-classic-esp32).
+- **A run with `--bt`.** The peer's 100 µs `latency` no longer cuts the run into slices that short, so an
+  idle image with `--bt` and without `--wifi` or `--wifi-sta` takes less host CPU: on CI's x86-64
+  runner 30 % less on the classic ESP32, 18 % on the S3 and 35 % on the C3 and the C6; on an M2 Pro 36,
+  26, 35 and 44 %, the S3's the least certain. With `--wifi` or `--wifi-sta` as well the slices stay at 100 µs, and nothing
+  is saved: [the technical document](runner-technical.md#the-first-event-ends-its-slice).
 - **Idle time on the ESP32-C3 and the ESP32-C6.** From the pin `60e94fc` (mikroverk/esp32sim#526) the
   two chips' time moves the same way while the core waits, instead of 64 CPU cycles at a time, with
   `--wifi` and `--bt` too: on an M2 Pro and on CI's x86-64 runner an idle image takes 96 to 98 % less

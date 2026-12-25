@@ -10,6 +10,7 @@ The crate is `runner/`, package `esp32tl-runner`:
 | `runner/src/socket_board.rs` | `SocketBoard`, the `BoardModel` on the chip's pins with `--board`: it records what the guest does, with its bus cycle, for the run loop, holds the GPIO levels the peer drives for the chip to take, hands SPI transactions to the SD card slot, gives it [the board's clock](#the-boards-clock), and records what the peer's fault rules did |
 | `runner/src/sd_card.rs` | `SdCard`, an SD card in SPI mode, with the peer's fault rules; `Slot`, the slot of `--sd-spi` and the card in it, which the peer's `sd_card` empties and fills; and `CardBoard`, the board that holds the slot alone without `--board` |
 | `runner/src/session.rs` | `Session`, the run loop with a peer: slices, turns, coalescing, pacing, warnings, the Wi-Fi station's Ethernet frames and access point with `--wifi`, the SD card going in and out with `--sd-spi`, `stats` |
+| `runner/src/event_stop.rs` | `EventStop`, the request the board's and the forwarder's callbacks make to end the slice at the guest's first event, and `STOP_WITHIN`, how far past the event `run` may go |
 | `runner/src/hci.rs` | `Forwarder`, the `HciController` of `--bt` in esp32sim's VHCI session: it keeps the guest's H4 packets with their bus cycle for the run loop and hands the guest the peer's; `Images`, the `--bt` ELFs, whose hooks follow the app the bootloader started; `sha256`, of each ELF file |
 | `runner/src/protocol.rs` | the wire format: time conversion, base64, parsing the peer's messages and writing the runner's |
 | `runner/src/transport.rs` | `SocketLink`, the Unix or TCP socket: buffered NDJSON writes, line reads, the signal flag and the time limits |
@@ -891,14 +892,16 @@ specifies it:
    delivers the paced bytes now due (`deliver`, which counts and warns about drops against the
    routes it read, [below](#received-bytes)), offers the station's link the Ethernet frames it has not taken yet
    (`deliver_eth`), and lets the link write what has waited (`Link::idle`). Then `slice_end`
-   picks the earliest of the block point, `latency` after now while no event is unacknowledged,
-   the next whole emulated millisecond, the next queued input, the next paced byte and the end of
-   the run, and `run_until` runs to it. `Stop::SwReset` first takes the board's log and the
+   picks the earliest of the block point, the next whole emulated millisecond, the next queued
+   input, the next paced byte and the end of the run, and `run_until` runs to it, or to the end of
+   the round of the guest's first event ([below](#the-first-event-ends-its-slice)), where it returns
+   `Stop::Requested`. `Stop::SwReset` first takes the board's log and the
    station's frames (`collect`) and adds up the station link's drops (`count_wifi_drops`), then
    queues a `reset` with the cause from
    `chip_reset`, the routes after it and, while `watch` is not empty, a `gpio_out` of the watched
    pins as `gpio_drive` reads them, with a change for every pin whose `GPIO_ENABLE & GPIO_OUT` bit
-   differs from `levels_reported` (`reset_gpio`); any other stop but `Halted` ends the run.
+   differs from `levels_reported` (`reset_gpio`); any other stop but `Halted` and `Requested` ends
+   the run.
 
    `apply_inputs` also takes the peer's `power` and `chip_reset`
    ([protocol 5.17 and 5.18](../protocol.md#517-power-ext-105)). `power` off (`power_off`)
@@ -950,6 +953,45 @@ specifies it:
 Times on the socket are nanoseconds, from `protocol::ns` (cycles to ns, rounded down) and
 `protocol::cycles` (ns to cycles, rounded up), in 128-bit arithmetic.
 
+### The first event ends its slice
+
+An event sets the block point to its `t + latency`, and the slice it happens in must not carry the
+guest past it ([protocol 6.1](../protocol.md#61-how-the-runner-meets-the-block-point)).
+`Session::new` takes the machine's `StopRequest` through `Guest::stop_request`, puts it into an
+`EventStop` and gives clones of it to the board's `Recorder` and to the `Hci` of `--bt`. Before each
+`run_until` the loop calls `EventStop::arm`, on if the peer has a `latency` and no event is
+unacknowledged; that also withdraws a request the last slice ended without returning for. The
+callbacks call `EventStop::event` where they record an event: `SocketBoard::uart_tx` for a byte on a
+watched TX pin or on a route the peer has not been sent (`SentRoutes::is_news`, which `route_seen`
+asks too), `gpio_output_at` for a watched pin's change, and `Forwarder::send_h4` for a packet. The first
+of them asks esp32sim to stop, and disarms: later ones of the slice change no block point. `run`
+looks at the request between two rounds only, so no round is cut, and returns `Stop::Requested`
+within `STOP_WITHIN`, 384 bus cycles, of the event.
+
+What the board records that is no event asks for no stop: a byte on the console alone, the SD card's
+`sd_op`, an I2C transfer, a frame of the RGB panel. `CardBoard` has no `EventStop`, as it runs without
+a peer.
+
+`Session::stopped_by_events` says whether that holds for a run; where it does not, `slice_end` also
+ends a slice at `latency` after now while no event is unacknowledged:
+
+- the `latency` is `STOP_WITHIN` or less;
+- `Guest::stop_request` is `None`, on a chip with an event the board hears of only after `run`: the
+  ESP32-S31, whose GPIO changes `report_gpio` finds there, and the ESP32-P4, where `run_until` finds an
+  output enabled at the level its pad already had. Neither has Bluetooth or Wi-Fi in the runner, and
+  the harness's line models declare a `latency` of 1 ms, so the bound cuts no slice there;
+- `--wifi` or `--wifi-sta`: a station's frames and its joins are found at a slice's end, with no
+  callback, and `eth_tx` is promised within `latency`.
+
+A route change without a byte is found at a slice's end on every chip, and needs no more than the
+millisecond ([protocol 5.3](../protocol.md#53-uart_cfg-ext)).
+
+On the classic ESP32 a slice's end cuts the round of its two cores, so where the slices end moves how
+the cores interleave: a run counts a few hundred more or fewer guest instructions of tens of millions
+than with other slices, with the same console. It is the same on every run with the same peer. On the
+other chips the counts do not depend on the slices in what was measured (stage 0 findings, "Slices
+that end at an event").
+
 ### Wi-Fi
 
 With `--wifi`, the chip's station joins esp32sim's `VirtualAp`, and the network behind it is the
@@ -977,8 +1019,9 @@ time, so every frame taken becomes an `Item::Eth` stamped with the cycle it was 
 board's log of the same slice. `process_pending` turns each into an `eth_tx` event, counted in
 `stats.wifi.eth_tx`, and the event sets the block point as any other. The slice rules of the
 protocol (6.1) bound the stamp: at most one emulated millisecond after the station sent the frame,
-and at most `latency` while no event is unacknowledged. A slice ends for no Wi-Fi reason of its
-own.
+and at most `latency` while no event is unacknowledged, the bound `slice_end` keeps with `--wifi` and
+`--wifi-sta` for this ([above](#the-first-event-ends-its-slice)). A slice ends for no Wi-Fi reason of
+its own.
 
 **Frames for the station.** An `eth_rx` goes into the input queue as `Input::Eth`; when it comes
 due, `apply_inputs` appends it to `Session::eth`, the runner's own queue, and calls `deliver_eth`,
@@ -1352,15 +1395,16 @@ What that means for each configuration of the runner on the classic chip:
 | the supply off | not `run` at all | `idle_until` sets the bus's cycle |
 
 The skip never goes past a slice's end, so how long the slices are bounds what it saves. An awake
-slice ends at the next millisecond of emulated time, and, while nothing is unacknowledged, at the
-peer's `latency` (`slice_end`): 100 µs with the `bt` fixture. Each slice costs the runner its
+slice ends at the next millisecond of emulated time at the latest (`slice_end`); up to #424 it also
+ended at the peer's `latency` while nothing was unacknowledged, 100 µs with the `bt` fixture. Each slice costs the runner its
 boundary (`boundary`, `feed_console`) and one `run_until`. The end line counts the slices
 (`session::SLICES`): one per boundary that starts a `run_until`, an `idle_until` with the supply off
 or a `sleep_until` in deep sleep, so not the boundary that ends the run. Measured with
 `tools/idle_skip` (stage 0 findings, "Idle skip on the classic ESP32"): the skip cut the runner's
 user CPU per emulated second by about 68 % on an idle image and on a modem session, 52 % with `bt`
 and 43 % with `wifi`, with the guest's instructions and console unchanged. With `bt` the 100 µs
-bound is about a third of what is left. The slice bounds stay, and why: decision "The run loop keeps
+bound was about a third of what was left, which ending a slice at an event instead has saved (stage 0
+findings, "Slices that end at an event"). The millisecond stays, and why: decision "The run loop keeps
 its slice bounds under esp32sim's idle skip".
 
 ### Idle time on the ESP32-C3 and the ESP32-C6
@@ -1581,8 +1625,8 @@ offset after the access, `RECIP0.S` and `RSQRT0.S` give a seed, `MADDN.S` comput
 `MV.QR`; past mikroverk/esp32sim#531, with which the frames the S3's I2S transmits, and their
 interrupts, come at their exact cycle and not up to 256 cycles late; past mikroverk/esp32sim#529, with
 which an I2C device can hold SCL before the ACK too ([I2C devices](#i2c-devices)); past
-mikroverk/esp32sim#511, whose `StopRequest` lets a board end `run` (`Stop::Requested`; the runner asks
-for none yet); past mikroverk/esp32sim#526, which lets the C3's and the C6's idle rounds skip to the
+mikroverk/esp32sim#511, whose `StopRequest` lets a board end `run` (`Stop::Requested`,
+[the first event ends its slice](#the-first-event-ends-its-slice)); past mikroverk/esp32sim#526, which lets the C3's and the C6's idle rounds skip to the
 bus's next deadline ([idle time on the C3 and the C6](#idle-time-on-the-esp32-c3-and-the-esp32-c6));
 past mikroverk/esp32sim#521, with which the classic ESP32's compiled loads and stores reach most of its
 memory without a helper ([native code](#native-code)); past mikroverk/esp32sim#516, with which an
@@ -1820,6 +1864,13 @@ and in `tests/test_runner_link.py` against the real binary. The rest:
   `_c6` (HIGH, the guest reads the pull or the level the peer drives, and the board is told output
   enabled and latch 1 as before; LOW, it reads 0) and
   `the_classic_chip_still_reads_an_open_drain_high_as_driven`.
+  The guest's first event: `a_watched_gpio_ends_the_run_on_the_<chip>`, on the classic ESP32, the S3, the C3 and the C6, runs
+  a program that sets a watched pin in the middle of a millisecond and checks that `run` returns
+  `Stop::Requested` once, within `STOP_WITHIN` of the change, and that the run that goes on from there
+  has the same change at the same cycle, and the same instructions, as one that was not stopped;
+  `the_s31_tells_the_board_of_a_gpio_change_after_the_run` and
+  `the_p4_tells_the_board_of_an_output_enabled_at_its_level_after_the_run` that these two give no
+  request, and what the board hears of late.
 - The uptime counter: in `runner/src/chip/tests.rs`,
   `the_classic_lact_reads_as_counting_from_its_load_once_enabled_and_a_reset_stops_it` and
   `the_s3_systimer_reads_zero_at_its_reset_and_where_it_is_loaded`, with the C3's and the C6's,
@@ -1874,7 +1925,8 @@ and in `tests/test_runner_link.py` against the real binary. The rest:
   `a_packet_the_host_sends_keeps_the_cycle_the_hook_moved_the_controller_to`,
   `the_host_reads_what_came_due_one_packet_a_poll_in_order`, and
   `a_chip_reset_loses_what_the_host_has_not_read_and_keeps_the_forwarder`, which puts the session
-  in a real `esp32::Machine` and calls `reboot()`.
+  in a real `esp32::Machine` and calls `reboot()`; and
+  `a_packet_from_the_host_asks_esp32sim_to_stop_the_slice`.
 - `runner/src/tests.rs`: `stop_names_are_the_variant_names` builds every `Stop` variant and
   checks that `stop_name` is the start of its `Debug` text, followed by nothing, a space or `(`,
   so that `CostModelLifecycle` reported as `CostModel` fails.
@@ -1945,7 +1997,8 @@ and in `tests/test_runner_link.py` against the real binary. The rest:
   5.20 does not allow with its message, and writes `sd_op` for an error, a delay and an observe.
 - `runner/src/socket_board/tests.rs`: what `SocketBoard` records: every UART byte, and only the
   GPIO changes of watched pins, enable-only changes included; and the peer's levels and releases
-  it hands the chip, in order, with `input_levels` after them; and, with a card in the slot, the
+  it hands the chip, in order, with `input_levels` after them; which records ask for the slice's end
+  (`only_the_first_event_of_a_slice_asks_esp32sim_to_stop`); and, with a card in the slot, the
   bus cycle from `advance_to` on a rule's report, which goes into the log.
   `runner/src/chip/tests.rs::card_clock` runs the card's clock on esp32sim's own buses, on the
   classic ESP32, the S3, the C3 and the C6, with a guest that sleeps and one that runs, neither with
@@ -1970,8 +2023,12 @@ and in `tests/test_runner_link.py` against the real binary. The rest:
 - `runner/src/session/tests.rs`: the run loop against `FakeGuest`, a scripted guest that can
   return a few cycles past a slice's end as `run` does below 240 MHz, and `FakePeer`, which checks
   that `seq` grows by one and `t` never decreases. It covers turn 0 before the first instruction,
-  the handshake errors, pacing and the busy line, the block point and its `latency` bound mid
-  slice and with the guest idle, a late answer, events held after the block point, a block point
+  the handshake errors, pacing and the busy line, the block point mid slice and with the guest
+  idle, an event that ends its slice
+  (`an_event_ends_its_slice_and_the_latency_shortens_no_other`: one short slice, and an answer at
+  `t + latency` in time) and the `latency` bound where none does
+  (`where_the_board_hears_of_an_event_after_the_slice_the_latency_bounds_it`,
+  `a_latency_shorter_than_a_round_still_bounds_the_slices`), a late answer, events held after the block point, a block point
   already behind the guest, coalescing and its ends, the console, resets and the reset routes,
   each kind of `warn`, the protocol errors of a turn, each end of a run and its `stats`,
   `latency` 0, `gpio_out` for watched pins as an event, `gpio_in` and `release` queued and applied

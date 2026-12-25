@@ -16,7 +16,7 @@ use crate::hci;
 use crate::session::Guest;
 use esp_soc::board::BoardModel;
 use esp_soc::uart::UartRoute;
-use esp_soc::{Machine, SocBus, Stop};
+use esp_soc::{Machine, SocBus, Stop, StopRequest};
 use std::borrow::Cow;
 
 pub const PROFILE: Profile = Profile {
@@ -160,6 +160,10 @@ impl<R: esp32p4::Revision> Guest for P4<R> {
         let now = self.bus.cycles;
         self.bus.board.gpio_output_at(now, &[], enable, out);
         stop
+    }
+    fn stop_request(&self) -> Option<StopRequest> {
+        // the board hears of an output enabled at the level it had from `run_until`, after `run`
+        None
     }
     fn chip_reset(&mut self) -> u32 {
         self.reboot()
