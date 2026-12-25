@@ -230,7 +230,7 @@ impl Device {
     }
 }
 
-/// Every device of the run, and the bus cycle the board last told them (`advance_to`).
+/// Every device of the run, and the board's clock as it last told them (`SocketBoard::tick`).
 #[derive(Debug, Default)]
 pub struct Devices {
     pub devices: Vec<Device>,

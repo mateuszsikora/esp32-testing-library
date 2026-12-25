@@ -170,6 +170,6 @@ is redistributed. A runner taken from that artifact by hand has lost its executa
 ([checking an artifact by hand](../cicd.md#checking-a-release-artifact-by-hand));
 `esp32tl runtime prepare` sets the mode itself. `scripts/check-release.py` checks the exact asset set and manifest identities.
 
-The current esp32sim revision is `7b6559d7c727f5fff016cb89bc402ec668623d4d`. When changing it,
+The current esp32sim revision is `60e94fc398c7435fa393fff00d0f5fc1f31202f5`. When changing it,
 update `esp32tl/runtime.py`, `runner/Cargo.toml` and `runner/Cargo.lock` together.
 `test_runtime_revision_matches_runner_pins` checks their agreement.

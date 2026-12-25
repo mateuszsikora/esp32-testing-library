@@ -794,7 +794,8 @@ given to `--board`, and nothing after it.
 | 128 + N | with `--board`: a second `SIGTERM` or `SIGINT` (signal number N) | whatever came before it |
 
 The variants other than `Halted` are `MaxInsns`, `Breakpoint`, `Unimplemented`, `SwReset`,
-`Simcall`, `Ebreak`, `Watch`, `Exceptions`, `CostModel` and `CostModelLifecycle`. `SwReset` is
+`Simcall`, `Ebreak`, `Watch`, `Exceptions`, `CostModel`, `CostModelLifecycle` and `Requested`, which
+nothing in the runner asks esp32sim for. `SwReset` is
 handled as a chip reset and never ends a run. With `--board`, the peer also gets a final `stats`
 message for every end but a vanished peer and a second signal
 ([protocol, section 9](../protocol.md#9-ending-a-run)). Every message, with its cause, is in
@@ -871,7 +872,9 @@ tracks each gap.
   on the S3, C3 and C6 from the pin `2601f2a` on (mikroverk/esp32sim#462): ESP-IDF's `sdspi`
   example, unmodified, mounts the card, writes and reads its files on all three
   (`tests/test_sdspi.py`). Before it, those reads never reached memory and the card's
-  initialisation timed out (`sdmmc_card_init failed (0x107)`).
+  initialisation timed out (`sdmmc_card_init failed (0x107)`). The peer's fault rules (`sd_fault`)
+  work on all four chips, at the same precision: an operation's time is the cycle of the bus's last
+  tick, and a delay ends at its cycle.
 - **I2C devices.** `--i2c-device` works on the classic ESP32 and the S3, whose two I2C
   controllers each find the device when the guest routes them to its pins, and on the C3 and the
   C6, with one controller. esp32sim's P4 and S31 set no pins on their I2C controllers, so a device
@@ -948,10 +951,17 @@ tracks each gap.
   instead of 512 CPU cycles at a time: an idle image takes about 68 % less host CPU per emulated
   second, a run with `--bt` about 52 % less, the guest running the same instructions. `--realtime`
   keeps the 512-cycle steps, and so does `--wifi` or `--wifi-sta` while the guest's Wi-Fi MAC is
-  clocked, a firmware's I2S stream, MCPWM or RTC watchdog while it runs. The other chips step
-  through idle time as before: 512 CPU cycles at a time on the S3, 64 on the C3, C6, P4 and S31.
-  What runs get which, and what the slices cost:
+  clocked, a firmware's I2S stream, MCPWM or RTC watchdog while it runs. What runs get which, and
+  what the slices cost:
   [the technical document](runner-technical.md#where-the-host-time-goes-on-the-classic-esp32).
+- **Idle time on the ESP32-C3 and the ESP32-C6.** From the pin `60e94fc` (mikroverk/esp32sim#526) the
+  two chips' time moves the same way while the core waits, instead of 64 CPU cycles at a time, with
+  `--wifi` and `--bt` too: on an M2 Pro and on CI's x86-64 runner an idle image takes 96 to 98 % less
+  host CPU per emulated second, the guest running the same instructions. `--realtime` keeps the
+  64-cycle steps, and so do a firmware's I2S input, an LEDC overflow interrupt, the C3's RTC watchdog
+  and the C6's MCPWM while they run ([the technical document](runner-technical.md#idle-time-on-the-esp32-c3-and-the-esp32-c6)).
+  The other chips step through idle time as before: 512 CPU cycles at a time on the S3, 64 on the P4
+  and the S31.
 
 ## See also
 

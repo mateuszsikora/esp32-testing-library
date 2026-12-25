@@ -14,7 +14,7 @@ pub const CLOCK: &str = "emulated-fifo-write";
 pub const WALL: &str = "wall";
 /// The esp32sim revision of the `[dependencies]` in Cargo.toml, for the recording header's
 /// `tools`. A test checks that the two agree.
-pub const ESP32SIM: &str = "7b6559d7c727f5fff016cb89bc402ec668623d4d";
+pub const ESP32SIM: &str = "60e94fc398c7435fa393fff00d0f5fc1f31202f5";
 /// The longest line either side may send (protocol §2).
 pub const MAX_LINE: usize = 1 << 20;
 /// An Ethernet frame without FCS, as esp32sim's relay takes and gives it (5.15): a header, and at

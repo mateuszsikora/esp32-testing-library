@@ -23,6 +23,7 @@ fn stop_names_are_the_variant_names() {
             kind: emu_core::LifecycleKind::ChipReset,
             reason: String::new(),
         },
+        Stop::Requested,
     ] {
         let debug = format!("{stop:?}");
         let name = stop_name(&stop);
@@ -433,7 +434,7 @@ macro_rules! vhci_trampoline {
 /// On the C6, esp32sim's own trampoline: Bluedroid's VHCI symbols (mikroverk/esp32sim#492), the
 /// controller init at 0x100 of the flash, which the first 64 KiB page maps at the start of the
 /// flash window, and the guest's call of `esp_bt_controller_init`, whose hook installs it (`install`,
-/// `esp32c6/src/ble.rs:240-250`). The C6 keeps the guest's bytes under it in a `Ble::original_flash`
+/// `esp32c6/src/ble.rs:242-252`). The C6 keeps the guest's bytes under it in a `Ble::original_flash`
 /// of its crate's own. Returns where it is.
 pub(crate) fn c6_trampoline(m: &mut ::esp32c6::Machine) -> usize {
     use ::esp32c6::bus::{FLASH_LOW, MMU_VALID, SRAM_LOW};

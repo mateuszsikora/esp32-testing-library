@@ -1404,3 +1404,404 @@ waiting_test!(
     ::esp32s31::bus::SRAM_BASE,
     RISCV_WAIT
 );
+
+/// An observer of rounds, which holds esp32sim's idle steps at `Soc::IDLE_CHUNK`: the same run
+/// without the skip.
+struct EveryRound;
+impl<S: Soc> esp_soc::Observer<S> for EveryRound {
+    fn name(&self) -> &'static str {
+        "every round"
+    }
+    fn wants(&self) -> esp_soc::Wants {
+        esp_soc::Wants::ROUND
+    }
+}
+
+/// Under the harness's board, its card slot and an I2C device on it too, a sleeping C3 or C6 goes
+/// to its next deadline in one step (mikroverk/esp32sim#526), and what the run loop hands the chip
+/// between two slices comes at the cycle it comes at in steps of 64: a level of GPIO 5, and the
+/// receive timeout of a byte on UART1. The guest is one `wfi` in a loop, whose handler stores the
+/// cycle of each interrupt. `$uart` are the writes that set UART1 to 9600 baud with its timeout, of
+/// 10 bits, in RXFIFO_TOUT.
+macro_rules! idle_skip_test {
+    ($name:ident, $machine:ty, $ram:expr, $data:expr, $map:ident, $src:ident, $uart1:expr, $gpio:expr, $uart:expr) => {
+        #[test]
+        fn $name() {
+            const LINE: u32 = 3;
+            const LOG: u32 = $data + 0x1000;
+            const TOUT: u32 = 1 << 8;
+            const CHUNK: u64 = <<$machine as Target>::Soc as Soc>::IDLE_CHUNK;
+            let ms = <$machine as Target>::PROFILE.cpu_hz / 1000;
+            let edge = 5 * ms + 17;
+            let byte = 12 * ms + 1;
+            let run = |skips: bool| -> Vec<u64> {
+                let mut m = <$machine as Target>::new(4 << 20);
+                let shared = crate::socket_board::Shared::default();
+                let device = i2c::Device::new(
+                    &i2c::Spec {
+                        sda: 8,
+                        scl: 9,
+                        address: 0x50,
+                        pointer: 1,
+                        contents: None,
+                    },
+                    &[],
+                );
+                let devices = i2c::Devices {
+                    devices: vec![device.unwrap()],
+                    now: 0,
+                };
+                let board = SocketBoard::new(shared.clone(), Some(empty_slot()))
+                    .with_i2c(Rc::new(RefCell::new(devices)), 1);
+                Target::install_board(&mut m, Some(Box::new(board)));
+                let mut load = |at: u32, words: &[u32]| {
+                    let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+                    m.bus.load_bytes(at, &bytes).unwrap();
+                };
+                load($ram, &[0x1050_0073, 0xffdf_f06f]); // wfi; j .-4
+                // csrr t0, mpccr; sw t0, 0(a3); addi a3, a3, 4; sw a2, 0(a1); lw t0, 0(a6);
+                // sw a4, 0(a5); mret
+                let handler = [
+                    0x7e20_22f3,
+                    0x0056_a023,
+                    0x0046_8693,
+                    0x00c5_a023,
+                    0x0008_2283,
+                    0x00e7_a023,
+                    0x3020_0073,
+                ];
+                load($ram + 0x100, &handler);
+                let core = &mut m.cores[0];
+                (core.pc, core.mtvec, core.mstatus) = ($ram, $ram + 0x100, core.mstatus | 8);
+                // GPIO_STATUS_W1TC, UART1's FIFO and its INT_CLR
+                (core.x[11], core.x[12]) = ($gpio + 0x4c, 1 << 5);
+                (core.x[15], core.x[14], core.x[16]) = ($uart1 + 0x10, TOUT, $uart1);
+                core.x[13] = LOG;
+                m.bus.periph.$map.map[$src::GPIO] = LINE;
+                m.bus.periph.$map.map[$src::UART1] = LINE;
+                let lines = &mut m.bus.periph.intc.lines;
+                (lines.enable, lines.pri[LINE as usize]) = (1 << LINE, 1);
+                // GPIO_PIN5: any edge, its interrupt on
+                m.bus
+                    .write32($gpio + 0x74 + 4 * 5, 3 << 7 | 1 << 13)
+                    .unwrap();
+                for (at, value) in $uart {
+                    m.bus.write32(at, value).unwrap();
+                }
+                m.bus.write32($uart1 + 0x0c, TOUT).unwrap(); // INT_ENA
+                if !skips {
+                    m.add_observer(Box::new(EveryRound));
+                }
+                assert_eq!(m.idle_chunk() > CHUNK, skips, "{} cycles", m.idle_chunk());
+                assert!(matches!(Guest::run_until(&mut m, edge), Stop::Halted));
+                shared.borrow_mut().drive(edge, 5, false);
+                Guest::take_gpio_inputs(&mut m);
+                assert!(matches!(Guest::run_until(&mut m, byte), Stop::Halted));
+                Guest::uart_receive(&mut m, 1, b'x');
+                assert_eq!(m.idle_chunk() > CHUNK, skips, "with a byte in the FIFO");
+                assert!(matches!(Guest::run_until(&mut m, 30 * ms), Stop::Halted));
+                assert_eq!(Guest::cycles(&m), 30 * ms);
+                (LOG..m.cores[0].x[13])
+                    .step_by(4)
+                    .map(|at| m.bus.read32(at).unwrap().into())
+                    .collect()
+            };
+            let woke = run(true);
+            assert_eq!(woke, run(false), "the skip moved something the guest sees");
+            assert_eq!(woke.len(), 2, "{woke:?}");
+            assert!((edge..edge + 64).contains(&woke[0]), "{woke:?}");
+            let timeout = byte + 10 * 1000 * ms / 9600;
+            assert!((timeout - 64..timeout + 64).contains(&woke[1]), "{woke:?}");
+        }
+    };
+}
+mod idle_skip {
+    use super::*;
+    use crate::socket_board::SocketBoard;
+    use crate::{i2c, sd_card};
+    use ::esp32c3::periph::src as c3;
+    use ::esp32c6::periph::src as c6;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    fn empty_slot() -> sd_card::Shared {
+        Rc::new(RefCell::new(sd_card::Slot::new(sd_card::Wiring {
+            sclk: 6,
+            mosi: 7,
+            miso: 2,
+            cs: 10,
+        })))
+    }
+
+    idle_skip_test!(
+        an_idle_c3_skips_under_the_harness_s_board_and_its_inputs_keep_their_cycles,
+        ::esp32c3::Machine,
+        0x4038_0000,
+        0x3fc9_0000,
+        intc,
+        c3,
+        0x6001_0000,
+        0x6000_4000,
+        [
+            (0x6001_0078, 3 << 20 | 1 << 12),
+            (0x6001_0014, 2083 | 5 << 20),
+            (0x6001_0024, 1 << 21 | 120),
+        ]
+    );
+    idle_skip_test!(
+        an_idle_c6_skips_under_the_harness_s_board_and_its_inputs_keep_their_cycles,
+        ::esp32c6::Machine,
+        0x4080_0000,
+        0x4081_0000,
+        intmtx,
+        c6,
+        0x6000_1000,
+        0x6009_1000,
+        [
+            (0x6009_6010, 3 << 20 | 1 << 12),
+            (0x6000_1014, 2083 | 5 << 20),
+            (0x6000_1024, 120),
+            (0x6000_1064, 10 << 2 | 1),
+        ]
+    );
+
+    /// The board of a run without a peer has no UART pins, so it needs no deadline to let them skip.
+    #[test]
+    fn the_card_s_board_lets_them_skip_too() {
+        fn skips<T: Target>() {
+            let mut m = T::new(4 << 20);
+            let board = sd_card::CardBoard(empty_slot());
+            m.install_board(Some(Box::new(board)));
+            assert!(m.machine_ref().idle_chunk() > <T::Soc as Soc>::IDLE_CHUNK);
+        }
+        skips::<::esp32c3::Machine>();
+        skips::<::esp32c6::Machine>();
+    }
+}
+
+/// The harness's board on each chip with a card slot, on esp32sim's own bus: the card's clock is the
+/// cycle of the bus's last tick, whether the guest sleeps or runs, so a rule's report is stamped with
+/// the cycle its operation starts at and a delay ends at its time. The guest has no I2C and reads no
+/// GPIO, which is all that makes the C3's bus call `BoardModel::advance_to`.
+macro_rules! card_clock_test {
+    ($name:ident, $machine:ty, $entry:expr, $asleep:expr, $busy:expr) => {
+        #[test]
+        fn $name() {
+            let ms = <$machine as Target>::PROFILE.cpu_hz / 1000;
+            for program in [&$asleep[..], &$busy[..]] {
+                let mut m = <$machine as Target>::new(4 << 20);
+                let shared = Shared::default();
+                let slot = slot_with_a_card();
+                let board = SocketBoard::new(shared.clone(), Some(slot.clone()));
+                Target::install_board(&mut m, Some(Box::new(board)));
+                m.bus.load_bytes($entry, program).unwrap();
+                m.cores[0].pc = $entry;
+                command(&mut *m.bus.board, 0, 0);
+                command(&mut *m.bus.board, 8, 0x1aa);
+                for _ in 0..2 {
+                    command(&mut *m.bus.board, 55, 0);
+                    command(&mut *m.bus.board, 41, 1 << 30);
+                }
+                let delay = 2_000_000;
+                slot.borrow_mut().install(sd_card::Fault {
+                    id: 1,
+                    op: sd_card::Op::Read,
+                    action: sd_card::Action::Delay(delay),
+                    blocks: None,
+                    count: None,
+                });
+                assert!(matches!(Guest::run_until(&mut m, 3 * ms), Stop::Halted));
+                let started = Guest::cycles(&m);
+                assert!(started >= 3 * ms);
+                command(&mut *m.bus.board, 17, 3);
+                let stamped: Vec<_> = shared.borrow().log.iter().map(Recorded::cycle).collect();
+                assert_eq!(stamped, [started]);
+                let ends = started + crate::protocol::cycles(delay);
+                assert!(matches!(
+                    Guest::run_until(&mut m, ends - ms / 10),
+                    Stop::Halted
+                ));
+                assert_eq!(clock_out(&mut *m.bus.board, &[0xff; 4]), [0xff; 4]);
+                assert!(matches!(Guest::run_until(&mut m, ends), Stop::Halted));
+                assert_eq!(
+                    clock_out(&mut *m.bus.board, &[0xff; 4]),
+                    [0xff, 0xfe, 0, 0],
+                    "the start token and the block"
+                );
+            }
+        }
+    };
+}
+mod card_clock {
+    use super::*;
+    use crate::sd_card;
+    use crate::socket_board::{Recorded, Shared, SocketBoard};
+    use esp_soc::board::{BoardModel, SpiPins};
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    const WIRING: sd_card::Wiring = sd_card::Wiring {
+        sclk: 5,
+        mosi: 4,
+        miso: 6,
+        cs: 1,
+    };
+    /// `j .`
+    const XTENSA_BUSY: [u8; 3] = [0x06, 0xff, 0xff];
+    const RISCV_BUSY: [u8; 4] = [0x6f, 0x00, 0x00, 0x00];
+
+    fn slot_with_a_card() -> sd_card::Shared {
+        let mut slot = sd_card::Slot::new(WIRING);
+        let store = esp_periph::sdmmc::MemStore(vec![0; sd_card::UNIT as usize]);
+        slot.insert("card", Box::new(store)).unwrap();
+        Rc::new(RefCell::new(slot))
+    }
+
+    fn clock_out(board: &mut dyn BoardModel, tx: &[u8]) -> Vec<u8> {
+        let pins = SpiPins {
+            sclk: 1 << WIRING.sclk,
+            mosi: 1 << WIRING.mosi,
+            miso: Some(WIRING.miso),
+            cs: 1 << WIRING.cs,
+        };
+        board.spi_transfer_pins(2, pins, tx, tx.len())
+    }
+
+    /// A command, and the eight bytes after it, which are any answer but a data block.
+    fn command(board: &mut dyn BoardModel, index: u8, arg: u32) {
+        let mut tx = vec![0x40 | index];
+        tx.extend(arg.to_be_bytes());
+        tx.push(sd_card::crc7(&tx) << 1 | 1);
+        tx.resize(6 + 8, 0xff);
+        clock_out(board, &tx);
+    }
+
+    card_clock_test!(
+        the_card_s_clock_is_the_bus_s_on_the_esp32,
+        ::esp32::Machine,
+        0x4008_0000,
+        XTENSA_WAIT,
+        XTENSA_BUSY
+    );
+    card_clock_test!(
+        the_card_s_clock_is_the_bus_s_on_the_s3,
+        ::esp32s3::Machine,
+        0x4038_0000,
+        XTENSA_WAIT,
+        XTENSA_BUSY
+    );
+    card_clock_test!(
+        the_card_s_clock_is_the_bus_s_on_the_c3,
+        ::esp32c3::Machine,
+        0x4038_0000,
+        RISCV_WAIT,
+        RISCV_BUSY
+    );
+    card_clock_test!(
+        the_card_s_clock_is_the_bus_s_on_the_c6,
+        ::esp32c6::Machine,
+        0x4080_0000,
+        RISCV_WAIT,
+        RISCV_BUSY
+    );
+}
+
+/// An open-drain output that is HIGH drives nothing (mikroverk/esp32sim#540): the guest reads its
+/// pad's pull, or the level the peer drives. The harness's board is still told what the GPIO
+/// registers say, output enabled and latch 1, so `gpio_out` is what it was. `$pad` is GPIO 5's IO_MUX
+/// register, `$pin` its GPIO_PIN5.
+macro_rules! open_drain_test {
+    ($name:ident, $machine:ty, $gpio:expr, $pin:expr, $pad:expr) => {
+        #[test]
+        fn $name() {
+            use crate::socket_board::{Recorded, Shared, SocketBoard};
+            const PIN: u64 = 1 << 5;
+            const PULL_DOWN: u32 = 1 << 7;
+            const PULL_UP: u32 = 1 << 8;
+            let mut m = <$machine as Target>::new(4 << 20);
+            let shared = Shared::default();
+            shared.borrow_mut().watch = PIN;
+            Target::install_board(
+                &mut m,
+                Some(Box::new(SocketBoard::new(shared.clone(), None))),
+            );
+            let pad = m.bus.read32($pad).unwrap() & !(PULL_UP | PULL_DOWN);
+            m.bus.write32($pad, pad | PULL_DOWN).unwrap();
+            m.bus.write32($pin, 1 << 2).unwrap(); // PAD_DRIVER: open drain
+            m.bus.write32($gpio + 0x08, 1 << 5).unwrap(); // OUT_W1TS
+            m.bus.write32($gpio + 0x24, 1 << 5).unwrap(); // ENABLE_W1TS
+            let reads = |m: &mut $machine| m.bus.read32($gpio + 0x3c).unwrap() & 1 << 5 != 0;
+            assert!(!reads(&mut m), "released to its pull-down");
+            m.bus.write32($pad, pad | PULL_UP).unwrap();
+            assert!(reads(&mut m), "released to its pull-up");
+            shared.borrow_mut().drive(0, 5, false);
+            Guest::take_gpio_inputs(&mut m);
+            assert!(!reads(&mut m), "pulled low by the peer");
+            shared.borrow_mut().release(5);
+            Guest::take_gpio_inputs(&mut m);
+            assert!(reads(&mut m), "released by the peer");
+            m.bus.write32($gpio + 0x0c, 1 << 5).unwrap(); // OUT_W1TC
+            assert!(!reads(&mut m), "driven low against the pull-up");
+            let told: Vec<_> = (shared.borrow().log.iter())
+                .filter_map(|r| match r {
+                    Recorded::Gpio {
+                        changes,
+                        enabled,
+                        output,
+                        ..
+                    } => Some((changes.clone(), *enabled, *output)),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(told.last(), Some(&(vec![(5, false)], PIN, 0)), "{told:?}");
+            assert!(told.contains(&(vec![(5, true)], PIN, PIN)), "{told:?}");
+        }
+    };
+}
+/// The classic chip resolves its pads itself (`ClassicGpio::driven`), without PAD_DRIVER, and
+/// mikroverk/esp32sim#540 did not change that: an open-drain output that is HIGH reads HIGH
+/// whatever its pull or the peer says. When this fails, esp32sim has gained it: the chip joins the
+/// three below, and docs/protocol.md 5.4 changes.
+#[test]
+fn the_classic_chip_still_reads_an_open_drain_high_as_driven() {
+    use crate::socket_board::{Shared, SocketBoard};
+    let mut m = <::esp32::Machine as Target>::new(4 << 20);
+    let shared = Shared::default();
+    Target::install_board(
+        &mut m,
+        Some(Box::new(SocketBoard::new(shared.clone(), None))),
+    );
+    let (gpio, pad) = (0x3ff4_4000, 0x3ff4_906c); // IO_MUX_GPIO5
+    let reads = |m: &mut ::esp32::Machine| m.bus.read32(gpio + 0x3c).unwrap() & 1 << 5 != 0;
+    // MCU_SEL GPIO, FUN_IE, FUN_WPD
+    m.bus.write32(pad, 2 << 12 | 1 << 9 | 1 << 7).unwrap();
+    assert!(!reads(&mut m), "an input, pulled down");
+    m.bus.write32(gpio + 0x88 + 4 * 5, 1 << 2).unwrap(); // GPIO_PIN5: PAD_DRIVER
+    m.bus.write32(gpio + 0x08, 1 << 5).unwrap(); // OUT_W1TS
+    m.bus.write32(gpio + 0x24, 1 << 5).unwrap(); // ENABLE_W1TS
+    assert!(reads(&mut m), "its pull-down");
+    shared.borrow_mut().drive(0, 5, false);
+    Guest::take_gpio_inputs(&mut m);
+    assert!(reads(&mut m), "a peer that drives it low");
+}
+open_drain_test!(
+    an_open_drain_high_reads_its_pad_on_the_s3,
+    ::esp32s3::Machine,
+    0x6000_4000,
+    0x6000_4074 + 4 * 5,
+    0x6000_9004 + 4 * 5
+);
+open_drain_test!(
+    an_open_drain_high_reads_its_pad_on_the_c3,
+    ::esp32c3::Machine,
+    0x6000_4000,
+    0x6000_4074 + 4 * 5,
+    0x6000_9004 + 4 * 5
+);
+open_drain_test!(
+    an_open_drain_high_reads_its_pad_on_the_c6,
+    ::esp32c6::Machine,
+    0x6009_1000,
+    0x6009_1074 + 4 * 5,
+    0x6009_0004 + 4 * 5
+);

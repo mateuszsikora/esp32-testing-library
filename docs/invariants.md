@@ -205,6 +205,16 @@ that references to its number keep their meaning.
     the C3 and C6),
     `tests/test_pytest_plugin.py::test_every_chip_has_its_esp32sim_gaps_decided`,
     `tests/test_pytest_plugin.py::test_an_sd_card_on_a_chip_without_spi_pins_skips_the_test`
+- **348.** The card's fault rules keep the board's time on the classic ESP32, the S3, the C3 and the C6
+    alike, also in a firmware with no I2C that reads no GPIO, asleep or running: an operation is
+    stamped with the bus's cycle at its start, and a delayed block comes once the delay is over. On
+    the S3, the C3 and the C6, with `sdspi`, `delay` holds every read for its time, `observe` reports
+    the reads and writes the example made, and a `fail` on the boot sector fails the mount.
+    `runner/src/chip/tests.rs::the_card_s_clock_is_the_bus_s_on_the_c3` (and on the esp32, s3 and c6),
+    `tests/test_sdspi.py::TestOnESP32C3::test_read_delays_hold_each_read_on_the_board_s_clock`,
+    `tests/test_sdspi.py::TestOnESP32C3::test_rules_that_observe_report_what_the_example_reads_and_writes`,
+    `tests/test_sdspi.py::TestOnESP32C3::test_a_failed_read_of_the_boot_sector_fails_the_mount` (and on
+    the S3 and C6)
 - **147.** Once the run has started, with the supply on or off, `sd_card.remove()` and
     `sd_card.insert(image)` change the card at
     `board.now`: the runner applies the changes in the order the test made them, at the first
@@ -3450,3 +3460,14 @@ What the firmware shows on the ESP32-S3's RGB panel (`board.display`, protocol 5
   `tests/test_pytest_plugin.py::test_a_budget_that_is_no_whole_number_is_a_usage_error`,
   `tests/test_pytest_plugin.py::test_a_test_run_again_is_held_to_its_budget_on_its_own`,
   `tests/test_serial_backend.py::test_an_instruction_budget_does_not_apply_on_serial`
+
+## Idle time on the ESP32-C3 and the ESP32-C6
+
+- **347.** Under the harness's board, with its SD card slot and an I2C device on it too, a sleeping C3 or
+  C6 may go past esp32sim's 64-cycle idle step to its next deadline, also with a received byte in a
+  UART's FIFO; the edge of a level, and the receive timeout of a byte, that the run loop hands the
+  chip between two slices interrupt it at the same cycles as in steps of 64. The board of a run
+  without a peer, `CardBoard`, lets it skip too.
+  `runner/src/chip/tests.rs::an_idle_c3_skips_under_the_harness_s_board_and_its_inputs_keep_their_cycles`,
+  `runner/src/chip/tests.rs::an_idle_c6_skips_under_the_harness_s_board_and_its_inputs_keep_their_cycles`,
+  `runner/src/chip/tests.rs::the_card_s_board_lets_them_skip_too`

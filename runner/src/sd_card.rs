@@ -17,9 +17,9 @@
 //! apply to: a read answers an error token, a write the data response "write error" and leaves the
 //! image as it was, and a delay holds a read's data block back, or keeps the card busy after a
 //! write or an erase, for that long on the bus's clock. A rule that observes changes nothing: it
-//! only reports the operations it meets. The board tells the card the bus cycle at
-//! every tick (`advance`), so a transaction sees the time it happens at, and a firmware that polls
-//! sees time pass between its transactions.
+//! only reports the operations it meets. The board gives the card its clock (`advance`), which is the
+//! bus's at every transaction, so a transaction sees the time it happens at, and a firmware that
+//! polls sees time pass between its transactions.
 use crate::protocol::cycles;
 use esp_periph::sdmmc::SdStore;
 use esp_periph::sdmmc::card::BLOCK;

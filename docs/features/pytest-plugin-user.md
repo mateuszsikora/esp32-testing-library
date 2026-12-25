@@ -1514,6 +1514,11 @@ def test_the_firmware_follows_ri_and_drives_pwrkey(board):
   the chip makes of an undriven pad: in esp32sim the chip's own pull, if the firmware set one, else
   1. GPIO 34 to 39 have no pulls on the chip, and a pad on the RTC mux takes none from IO_MUX, so
   those read 1.
+- An open-drain output the firmware sets HIGH drives nothing on a board. On the ESP32-S3, the C3 and
+  the C6 the firmware reads such a pin as the chip's pull or the level the test drives. In esp32sim the
+  classic ESP32 reads it as 1 even while the test drives it to 0, so firmware that bit-bangs an
+  open-drain bus there does not see the other side pull the line low. `lines` counts the pin as the
+  firmware's, at 1, on every chip.
 - The board's pulls hold from power-on in every test on the profile, whether it uses `lines` or
   not, so RI reads 0 with no modem at the far end. A pull is weaker than the firmware's own
   output: firmware that drives a pulled line wins over the pull. The harness puts a pull on the
