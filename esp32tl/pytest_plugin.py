@@ -33,8 +33,9 @@ on the board's clock after it when the test failed.
 
 Every test that uses `board` on esp32sim reports the instructions its firmware ran as the
 `guest_instructions` user property. `esp32tl_instruction_budget`, or the closest
-`instruction_budget` marker, bounds them: a test that ran more fails at its teardown, after its
-body, so that a failure of its own is reported first (`InstructionBudget`).
+`instruction_budget` marker, bounds them: a test that ran more fails at the end of its teardown,
+after its body and every fixture, so that a failure of its own is reported first
+(`InstructionBudget`).
 
 Every test that uses `board` gets pytest-timeout's `timeout` marker of `DEFAULT_TIMEOUT` seconds of
 wall time, unless the session or the test sets a timeout of its own: the runner waits for the test
@@ -209,6 +210,13 @@ class InstructionBudget:
             f" test; @pytest.mark.{BUDGET_MARKER}(None) takes it off"
         )
 
+    def unchecked(self) -> str:
+        """The failure of a test whose run should have a count and ended without one."""
+        return (
+            f"the run ended without the runner's stats, so the test's instruction budget of"
+            f" {self.instructions:_} ({self.source}) cannot be checked"
+        )
+
     def line(self, ran: int | None) -> str:
         """The line of the report section that says how the test stood against the budget."""
         if ran is None:
@@ -271,6 +279,8 @@ WATCHING = pytest.StashKey[bool]()
 BUDGET = pytest.StashKey[int | None]()
 # The guest instructions of each run of the test, for its budget.
 RUN_INSTRUCTIONS = pytest.StashKey[list[int]]()
+# What the budget fails the test with, once its whole teardown has passed; `None` for nothing.
+BUDGET_FAILURE = pytest.StashKey[str | None]()
 
 
 def project_defaults(config: pytest.Config) -> ProjectDefaults:
@@ -739,6 +749,17 @@ def serial_chip(profile: BoardProfile) -> None:
 @pytest.hookimpl(tryfirst=True)
 def pytest_runtest_setup(item: pytest.Item) -> None:
     number_authorities_from_zero()
+    # a plugin that runs the test again keeps the item, and its last run's failure
+    item.stash[BUDGET_FAILURE] = None
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_teardown(item: pytest.Item) -> Iterator[None]:
+    """Fails a test for its instruction budget after every fixture's teardown, `board`'s and the
+    test's own, and only when none of them failed: `yield` raises what one did."""
+    yield
+    if (failure := item.stash.get(BUDGET_FAILURE, None)) is not None:
+        pytest.fail(failure, pytrace=False)
 
 
 @pytest.hookimpl(tryfirst=True)
@@ -844,16 +865,29 @@ def board(
             # every test with --esp32tl-show-run. A section for people, which pytest shows with a
             # failure or -rA, and a user property for code, as a JSON string, because JUnit XML
             # writes a property's str().
-            run = (
-                failing
-                or request.node.stash.get(FAILED, False)
-                or bool(request.config.getoption(SHOW_RUN_OPTION))
-            )
             ran = backend.guest_instructions
             runs = request.node.stash.setdefault(RUN_INSTRUCTIONS, [])
             if ran is not None:
                 runs.append(ran)
             budget = instruction_budget(request.node)
+            over = budget.exceeded(sum(runs))
+            if (
+                ran is None
+                and budget.instructions is not None
+                and isinstance(backend, Esp32Sim)
+                and backend.started
+                and not request.node.stash.get(DID_NOT_PASS, False)
+            ):
+                # The runner exited 0 and its stats never came: the test would pass unchecked.
+                over = budget.unchecked()
+            # Raised by pytest_runtest_teardown, once the other fixtures are torn down too.
+            request.node.stash[BUDGET_FAILURE] = over
+            run = (
+                failing
+                or over is not None
+                or request.node.stash.get(FAILED, False)
+                or bool(request.config.getoption(SHOW_RUN_OPTION))
+            )
             report = backend.report(run=run)
             if budget.instructions is not None:
                 report += "\n" + budget.line(sum(runs) if runs else None)
@@ -866,11 +900,6 @@ def board(
             )
             if ran is not None:
                 request.node.user_properties.append((GUEST_INSTRUCTIONS, ran))
-    # Last, once the teardown has found nothing else wrong: the test's own failure, in its call,
-    # is reported before this one.
-    over = budget.exceeded(sum(runs))
-    if over is not None:
-        pytest.fail(over, pytrace=False)
 
 
 def skip_at_the_test(reason: str) -> NoReturn:

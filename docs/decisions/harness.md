@@ -6561,11 +6561,12 @@ one checkout. The `board` fixture reports it per test as the `guest_instructions
 beside `stats.instructions` in `esp32sim_link`, and as a line of the `esp32sim link` section. A
 budget bounds it: `esp32tl_instruction_budget` for the project, the closest `instruction_budget`
 marker for a test, its class or its module, `instruction_budget(None)` for no budget, and no
-budget by default. A test over its budget fails at the `board` fixture's teardown, after its body,
+budget by default. A test over its budget fails at the end of its teardown, after its body,
 with a message that names the count, the budget, where the budget came from and how to raise it.
 
-Instructions are the unit because, for one image and one test, they are the same on every run and
-on every host: the determinism job already compares the `esp32sim_link` property of two runs, which
+Instructions are the unit because, for one image and one test whose inputs come at the same emulated
+times, they are the same on every run and on every host (a `real` source or a network bridge puts
+the run on the wall clock, and its count varies with it): the determinism job already compares the `esp32sim_link` property of two runs, which
 now holds the count, and `tests/test_runner_link.py` compares two runs of `hello_world` directly. A
 budget in them fails a test that grew dearer, and nothing else. The count is not the host's cost
 exactly: an idle chip that the runner steps through costs little host time per instruction and a
@@ -6577,7 +6578,19 @@ fixture's teardown is not given the exception of the call, the call's report is 
 a test that failed and also ran over its budget is reported as `FAILED` with its own error and then
 as `ERROR` with the budget's. Another failure of the teardown, as a runner that exited with an
 error, is reported instead of the budget, which is not checked then: the run went wrong, and the
-count of a run that went wrong says little.
+count of a run that went wrong says little. The `board` fixture therefore only decides: the
+plugin's wrapper around `pytest_runtest_teardown` raises the failure, once every fixture is torn
+down, also those that use `board` and those set up before it, and only when none of them raised.
+
+A run on esp32sim that ends without its `stats` though the runner exited 0, which happens when the
+runner cannot write them, fails a test with a budget that has passed until then. The budget is a
+gate the project asked for, and a green test that was never checked would hide that it is open.
+Without a budget the report's `no stats` line is enough.
+
+The time a core waits for an interrupt is not counted. esp32sim's `Machine::insns` adds the cycles
+it skips in `wfi` on the RISC-V chips and not those in `waiti` on the Xtensa ones, so on a C3 it is
+mostly emulated time, rejected below; the runner sums the RISC-V cores' `retired_count` instead, for
+`stats` and for the `end` line.
 
 A test has one board and so one runner, whose count already holds every reset, power cycle and deep
 sleep of the run, since the cores and their counters live as long as the process. The budget is over

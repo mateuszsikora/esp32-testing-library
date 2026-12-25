@@ -219,8 +219,9 @@ pub trait Guest {
         0
     }
     /// The instructions the guest has run on every core since the run started, across resets and
-    /// power cycles, which keep the cores and their counters: for `stats.instructions` (protocol
-    /// 5.9). The default is a scripted guest's, which runs none.
+    /// power cycles, which keep the cores and their counters, without the time a core waits for an
+    /// interrupt: for `stats.instructions` (protocol 5.9). The default is a scripted guest's,
+    /// which runs none.
     fn instructions(&self) -> u64 {
         0
     }
@@ -2205,6 +2206,8 @@ impl<'a, G: Guest, L: Link> Session<'a, G, L> {
     /// that fails here changes nothing: the first cause decides the exit code.
     fn finish(&mut self, end: End) -> End {
         self.link.closing();
+        // before the returns below: the caller prints the count of a run without `stats` too
+        self.stats.instructions = self.guest.instructions();
         let t = match &end {
             End::PeerGone(_) => return end,
             End::MaxSeconds
@@ -2226,7 +2229,6 @@ impl<'a, G: Guest, L: Link> Session<'a, G, L> {
             End::Stop | End::Protocol(_) => self.sync_t,
         };
         self.count_wifi_drops();
-        self.stats.instructions = self.guest.instructions();
         self.stats.rt_resyncs = self.opts.realtime.then(|| self.guest.resyncs());
         self.stats.inputs_not_applied = self.inputs.len() as u64;
         self.stats.rx_bytes_not_paced = self.lines.values().map(|l| l.bytes.len() as u64).sum();

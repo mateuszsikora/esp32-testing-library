@@ -3418,23 +3418,35 @@ What the firmware shows on the ESP32-S3's RGB panel (`board.display`, protocol 5
 ## A test's cost in guest instructions
 
 - **345.** The runner's `stats` carry `instructions`, the guest's instructions on every core over the
-  whole run, the same counter the `end` line prints; for one image and one schedule of the peer it
-  is the same on every run. The harness refuses a `stats` without it, reports it per test as the
+  whole run, the same count the `end` line prints, which the time a core waits for an interrupt
+  adds nothing to on any chip; for one image and one schedule of the peer it is the same on every
+  run. The harness refuses a `stats` without it, reports it per test as the
   `guest_instructions` user property, in `esp32sim_link`'s `stats` and in the `esp32sim link`
   section, and has none on serial or for a board never powered on.
   `runner/src/session/tests.rs::stats_carry_the_instructions_the_guest_ran_until_the_end`,
+  `runner/src/session/tests.rs::a_peer_that_goes_away_ends_the_run_with_nothing_more`,
+  `runner/src/chip/tests.rs::waiting_on_the_esp32_runs_no_instructions`,
+  `runner/src/chip/tests.rs::waiting_on_the_s3_runs_no_instructions`,
+  `runner/src/chip/tests.rs::waiting_on_the_c3_runs_no_instructions`,
+  `runner/src/chip/tests.rs::waiting_on_the_c6_runs_no_instructions`,
+  `runner/src/chip/tests.rs::waiting_on_the_p4_runs_no_instructions`,
+  `runner/src/chip/tests.rs::waiting_on_the_s31_runs_no_instructions`,
   `tests/test_runner_link.py::test_stats_count_the_guest_s_instructions_the_same_on_every_run`,
   `tests/test_link_protocol.py::test_what_is_not_a_message_of_version_1_is_refused`,
   `tests/test_pytest_plugin.py::test_the_guest_instructions_are_a_user_property_and_in_the_report`,
   `tests/test_pytest_plugin.py::test_a_board_never_powered_on_has_no_count_and_no_budget_to_fail`
 - **346.** A test whose runs together ran more guest instructions than its budget, the closest
-  `instruction_budget` marker's, else `esp32tl_instruction_budget`'s, fails at the `board`
-  fixture's teardown with a message naming the count, the budget, where it came from and how to
+  `instruction_budget` marker's, else `esp32tl_instruction_budget`'s, fails at the end of its
+  teardown, its report showing the run, with a message naming the count, the budget, where it came from and how to
   raise it; `instruction_budget(None)` takes the budget off, no budget is the default, and serial
-  has none to check. The test's own failure, in its call, is reported first, and stays. A budget
+  has none to check. The test's own failure, in its call, is reported first, and stays; an error
+  of another fixture's teardown is reported instead. A run on esp32sim that ends without its
+  `stats` fails a test with a budget that has passed until then. A budget
   that is not a whole number above 0 is a usage error.
   `tests/test_pytest_plugin.py::test_an_instruction_budget_fails_a_test_that_runs_more_at_its_teardown`,
   `tests/test_pytest_plugin.py::test_a_test_that_fails_and_runs_over_its_budget_reports_its_own_failure_first`,
+  `tests/test_pytest_plugin.py::test_another_fixture_s_teardown_error_is_reported_instead_of_the_budget`,
+  `tests/test_pytest_plugin.py::test_a_run_that_loses_its_stats_does_not_pass_its_budget_unchecked`,
   `tests/test_pytest_plugin.py::test_a_budget_that_is_no_whole_number_is_a_usage_error`,
   `tests/test_pytest_plugin.py::test_the_budget_sums_the_test_s_runs`,
   `tests/test_serial_backend.py::test_an_instruction_budget_does_not_apply_on_serial`

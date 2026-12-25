@@ -1817,6 +1817,9 @@ fn a_peer_that_goes_away_ends_the_run_with_nothing_more() {
     assert!(matches!(r.end, End::PeerGone(_)), "{:?}", r.end);
     assert_eq!(r.end.exit_code(), 4);
     assert_eq!(r.peer.types(), ["hello", "sync", "sync"]);
+    // no `stats` went out, and the count is there for the end line
+    assert!(r.guest.now >= cycles(MS), "{}", r.guest.now);
+    assert_eq!(r.stats.instructions, r.guest.now);
 }
 
 #[test]

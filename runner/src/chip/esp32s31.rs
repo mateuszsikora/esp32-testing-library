@@ -344,7 +344,9 @@ impl Guest for S31 {
         self.m.rt.resyncs
     }
     fn instructions(&self) -> u64 {
-        Target::machine_ref(self).insns()
+        // not `Machine::insns`, whose RISC-V counter also has the cycles skipped in WFI
+        let cores = &Target::machine_ref(self).cores;
+        cores.iter().map(|core| core.retired_count).sum()
     }
     fn flash(&self) -> Cow<'_, [u8]> {
         // esp32sim's S31 programs and erases in its cache's NOR array and copies it into

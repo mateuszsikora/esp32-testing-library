@@ -1339,3 +1339,68 @@ macro_rules! deep_sleep_tests {
 deep_sleep_tests!(deep_sleep_on_the_s3, ::esp32s3::Machine);
 deep_sleep_tests!(deep_sleep_on_the_c3, ::esp32c3::Machine);
 deep_sleep_tests!(deep_sleep_on_the_c6, ::esp32c6::Machine);
+
+/// A core that waits for an interrupt adds nothing to `Guest::instructions`, whatever esp32sim
+/// does with the cycles it skips: its RISC-V cores add them to `insn_count`, its Xtensa cores do
+/// not. The program is one wait and a jump back to it, and nothing raises an interrupt.
+macro_rules! waiting_test {
+    ($name:ident, $machine:ty, $m:ident => $machine_ref:expr, $entry:expr, $program:expr) => {
+        #[test]
+        fn $name() {
+            let mut $m = <$machine as Target>::new(4 << 20);
+            $machine_ref.bus.load_bytes($entry, &$program).unwrap();
+            $machine_ref.cores[0].pc = $entry;
+            let ms = <$machine as Target>::PROFILE.cpu_hz / 1000;
+            assert!(matches!(Guest::run_until(&mut $m, ms), Stop::Halted));
+            assert!($machine_ref.cores[0].waiting);
+            assert!(Guest::cycles(&$m) >= ms);
+            assert_eq!(Guest::instructions(&$m), 1);
+        }
+    };
+}
+/// `waiti 0`, `j .-3`
+const XTENSA_WAIT: [u8; 6] = [0x00, 0x70, 0x00, 0x46, 0xfe, 0xff];
+/// `wfi`, `j .-4`
+const RISCV_WAIT: [u8; 8] = [0x73, 0x00, 0x50, 0x10, 0x6f, 0xf0, 0xdf, 0xff];
+waiting_test!(
+    waiting_on_the_esp32_runs_no_instructions,
+    ::esp32::Machine,
+    m => m,
+    0x4008_0000,
+    XTENSA_WAIT
+);
+waiting_test!(
+    waiting_on_the_s3_runs_no_instructions,
+    ::esp32s3::Machine,
+    m => m,
+    0x4038_0000,
+    XTENSA_WAIT
+);
+waiting_test!(
+    waiting_on_the_c3_runs_no_instructions,
+    ::esp32c3::Machine,
+    m => m,
+    0x4038_0000,
+    RISCV_WAIT
+);
+waiting_test!(
+    waiting_on_the_c6_runs_no_instructions,
+    ::esp32c6::Machine,
+    m => m,
+    0x4080_0000,
+    RISCV_WAIT
+);
+waiting_test!(
+    waiting_on_the_p4_runs_no_instructions,
+    esp32p4::P4<::esp32p4::RevGe3>,
+    m => m,
+    ::esp32p4::bus::L2MEM_LOW,
+    RISCV_WAIT
+);
+waiting_test!(
+    waiting_on_the_s31_runs_no_instructions,
+    esp32s31::S31,
+    m => m.m,
+    ::esp32s31::bus::SRAM_BASE,
+    RISCV_WAIT
+);

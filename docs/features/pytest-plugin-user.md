@@ -2357,10 +2357,16 @@ clock; the wall-time timeout says only that something is stuck.
 
 On esp32sim every test that uses `board` reports how many instructions its firmware ran, on every
 core of the chip, from power-on to the end of the run: its resets, power cycles and deep sleeps
-included, since the run keeps going through them. That count is what the test cost the emulator,
-and unlike wall time or CPU time it is the same on every run and every host for one image and one
-test, so it can be bounded in CI without allowing for a busy machine
+included, since the run keeps going through them. The time a core waits for an interrupt, as an idle
+FreeRTOS task does, adds nothing. That count is what the test cost the emulator, and unlike wall
+time or CPU time it is the same on every run and every host for one image and one test, so it can be
+bounded in CI without allowing for a busy machine
 ([decision](../decisions/harness.md#a-tests-emulation-cost-is-bounded-in-guest-instructions-not-in-time)).
+
+That holds while the test's inputs come at the same emulated times on every run. A test with a
+[`real` source](real-source-user.md) or a [network bridge](network-user.md) runs on the wall clock
+and does not repeat: its count is reported and its budget checked, and both can come out differently
+from one run to the next, so give such a test a budget with room, or `None`.
 
 It is in four places:
 
@@ -2402,8 +2408,9 @@ def test_update_over_the_air(board): ...
 def test_a_day_on_the_road(board): ...
 ```
 
-Without either, no test has a budget. A test that runs more than its budget fails at its teardown,
-after its body, as an error:
+Without either, no test has a budget. A test that runs more than its budget fails at the end of its
+teardown, after its body and every fixture, as an error, and its report shows the run as any failed
+test's does:
 
 ```
 the test ran 25_131_004_982 guest instructions, over its instruction budget of 5_000_000_000 (esp32tl_instruction_budget = 5_000_000_000): make it cheaper, or raise the budget with @pytest.mark.instruction_budget(N) on the test, or esp32tl_instruction_budget for every test; @pytest.mark.instruction_budget(None) takes it off
@@ -2413,7 +2420,7 @@ The source in brackets is `instruction_budget(N)` when the marker set it. The te
 comes first: a test whose body failed and that also ran over its budget is reported as `FAILED`, with
 its own error, and then as `ERROR` at teardown, with this one; in JUnit XML its `<failure>` comes
 before the `<error>`. A teardown that fails for another reason, as a runner that exited with an
-error, reports that instead, and the budget is not checked. The count is over the test's runs; a
+error or a fixture of the test's own that raised, reports that instead of the budget. The count is over the test's runs; a
 test has one board, and so one run, whose count already holds every boot.
 
 With a budget, the `esp32sim link` section ends with how the test stood against it, also when it
@@ -2422,6 +2429,11 @@ passed: `instruction budget: 4_567_772 guest instructions, within the budget of 
 serial or for a board never powered on, the budget does not apply, and the section says so:
 `instruction budget: 5_000_000_000 (esp32tl_instruction_budget = 5_000_000_000), not checked: the
 run has no count of guest instructions`.
+
+A run on esp32sim that should have a count and ended without one, as when the runner could not
+write its stats before it exited, does not pass unchecked. A test that passed until then fails with
+`the run ended without the runner's stats, so the test's instruction budget of 5_000_000_000
+(esp32tl_instruction_budget = 5_000_000_000) cannot be checked`.
 
 A budget that is not a whole number above 0 stops the run before any test, with exit code 4:
 `ERROR: esp32tl_instruction_budget must be a whole number of guest instructions above 0, such as

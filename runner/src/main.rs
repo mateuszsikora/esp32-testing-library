@@ -336,7 +336,7 @@ fn run_with_board<T: Target>(
         wall.elapsed().as_secs_f64(),
         stats.resets,
         stats.turns,
-        m.machine_ref().insns(),
+        stats.instructions,
         session::SLICES.load(std::sync::atomic::Ordering::Relaxed),
         user_cpu(),
         compiled(m.machine_ref())

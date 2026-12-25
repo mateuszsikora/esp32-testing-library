@@ -588,11 +588,13 @@ port that carried a watched route during the run, with the bytes each way and th
 
 `instructions` counts the instructions the guest ran on every core, from the first to the end of the
 run: across its resets and power cycles, which keep esp32sim's cores and their counters, and, after
-a `stop`, including those the guest ran past the turn's `t`, which the run dropped. It is the count
-the runner's end line on stderr gives as `I instructions` (`esp_soc::Machine::insns`), and 0 for a
-guest that never ran an instruction. For one image and one schedule of inputs it is the same on
-every run and every host, unlike wall or CPU time, which is why the harness bounds a test's cost by
-it ([decision](decisions/harness.md#a-tests-emulation-cost-is-bounded-in-guest-instructions-not-in-time)).
+a `stop`, including those the guest ran past the turn's `t`, which the run dropped. The time a core
+waits for an interrupt (`waiti`, `wfi`) adds nothing on any chip: the count is the sum of the cores'
+`insn_count` on the Xtensa chips and of their `retired_count` on the RISC-V ones, whose `insn_count`
+also has the cycles esp32sim skips while the core waits. It is the count the runner's end line on
+stderr gives as `I instructions`, and 0 for a guest that never ran an instruction. For one image and
+one schedule of inputs it is the same on every run and every host, unlike wall or CPU time, which is
+why the harness bounds a test's cost by it ([decision](decisions/harness.md#a-tests-emulation-cost-is-bounded-in-guest-instructions-not-in-time)).
 The harness requires it.
 
 `wifi` is there with `--wifi` or `--wifi-sta`, as in the second example, and counts the station's link over

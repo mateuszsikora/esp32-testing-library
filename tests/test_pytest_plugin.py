@@ -2047,7 +2047,8 @@ def test_release(board, console):
 # SIGTERM until then, as the real runner does; `gone` exits 4 in turn 0 without reading it, as the
 # real runner does when the harness is gone; `bt_failed` prints esp32sim's `[ble]` line for a
 # controller task it could not create after the console line, and ends the run for it with exit
-# code 6, as the real runner does under --bt. $FAKE_WATCH is the pins the harness's hello must
+# code 6, as the real runner does under --bt; `mute` ends the run without its stats and exits 0, as
+# the real runner does when they cannot be written. $FAKE_WATCH is the pins the harness's hello must
 # watch, comma-separated: the default profile's console RX and GNSS route's.
 # $FAKE_PSRAM is the --psram-mb the runner must be given: the default profile's 0.
 # $FAKE_INSTRUCTIONS is the guest instructions its stats carry: 0 by default.
@@ -2093,7 +2094,8 @@ def send(*messages):
 
 
 def end(how, code, detail=None):
-    send(p.Stats(now, how, 0, 1, (), 72, 0, 0, 0, instructions, detail=detail))
+    if mode != "mute":
+        send(p.Stats(now, how, 0, 1, (), 72, 0, 0, 0, instructions, detail=detail))
     if mode == "linger":
         os.set_inheritable(conn.fileno(), True)
         child = subprocess.Popen(["sleep", "300"], close_fds=False)
@@ -2311,6 +2313,8 @@ import pytest
                 " for every test; @pytest.mark.instruction_budget(None) takes it off"
             ]
         )
+        # a failed test's report shows the run, also when only the budget failed it
+        result.stdout.fnmatch_lines(["the run on the board's clock, * entries:"])
     if line is None:
         result.stdout.no_fnmatch_line("*instruction budget:*")
     else:
@@ -2358,6 +2362,76 @@ def test_hello(board, console):
     ]
     assert [tag for tag, _ in outcomes] == ["failure", "error"], outcomes
     assert "over its instruction budget of 1_000" in outcomes[1][1]
+
+
+@pytest.mark.parametrize("fixture", ["def broken(board):", "def broken():"])
+def test_another_fixture_s_teardown_error_is_reported_instead_of_the_budget(
+    link_runner: pytest.Pytester, monkeypatch: pytest.MonkeyPatch, fixture: str
+) -> None:
+    """One torn down before `board`, which it uses, and one torn down after it."""
+    monkeypatch.setenv("FAKE_INSTRUCTIONS", "1234567")
+    budget_ini(link_runner, "1000")
+    link_runner.makepyfile(
+        test_fake=f"""
+import pytest
+
+@pytest.fixture
+{fixture}
+    yield
+    raise RuntimeError("the fixture's own error")
+
+def test_hello(broken, board, console):
+    board.power_on()
+    console.expect("Hello world!")
+"""
+    )
+    result = link_runner.runpytest_subprocess("-p", "no:cacheprovider")
+    result.assert_outcomes(passed=1, errors=1)
+    result.stdout.fnmatch_lines(["E*RuntimeError: the fixture's own error"])
+    result.stdout.no_fnmatch_line("*the test ran 1_234_567 guest instructions, over*")
+    # the section still says how the test stood
+    result.stdout.fnmatch_lines(
+        ["instruction budget: 1_234_567 guest instructions, over the budget of 1_000 (*"]
+    )
+
+
+@pytest.mark.parametrize(
+    ("ini", "end", "outcomes"),
+    [
+        ("5_000_000", "", {"passed": 1, "errors": 1}),
+        # without a budget there is nothing to check
+        (None, "", {"passed": 1}),
+        # the test's own failure says enough
+        ("5_000_000", "assert False, 'its own failure'", {"failed": 1}),
+    ],
+)
+def test_a_run_that_loses_its_stats_does_not_pass_its_budget_unchecked(
+    link_runner: pytest.Pytester,
+    monkeypatch: pytest.MonkeyPatch,
+    ini: str | None,
+    end: str,
+    outcomes: dict[str, int],
+) -> None:
+    monkeypatch.setenv("FAKE_LINK", "mute")
+    budget_ini(link_runner, ini)
+    link_runner.makepyfile(
+        test_fake=f"""
+def test_hello(board, console):
+    board.power_on()
+    console.expect("Hello world!")
+    {end}
+"""
+    )
+    result = link_runner.runpytest_subprocess("-p", "no:cacheprovider", "-rA")
+    result.assert_outcomes(**outcomes)
+    message = (
+        "the run ended without the runner's stats, so the test's instruction budget of 5_000_000"
+        " (esp32tl_instruction_budget = 5_000_000) cannot be checked"
+    )
+    if "errors" in outcomes:
+        result.stdout.fnmatch_lines([message])
+    else:
+        result.stdout.no_fnmatch_line(message)
 
 
 def test_a_board_never_powered_on_has_no_count_and_no_budget_to_fail(
