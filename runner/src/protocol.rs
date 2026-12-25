@@ -876,6 +876,8 @@ pub struct WifiStats {
 pub struct Stats {
     pub resets: u64,
     pub turns: u64,
+    /// The guest's instructions on every core over the whole run (`Guest::instructions`).
+    pub instructions: u64,
     pub uart: [PortStats; 3],
     pub unrouted_rx_bytes: u64,
     /// `gpio_in` levels on a pin the guest drove as an output, one per `input_on_output` warning.
@@ -909,14 +911,15 @@ pub fn stats(t: u64, end: &str, extra: &[(&str, &str)], s: &Stats) -> String {
         .collect();
     let _ = write!(
         out,
-        r#","resets":{},"turns":{},"uart":[{}],"unrouted_rx_bytes":{},"inputs_on_output":{},"inputs_not_applied":{},"rx_bytes_not_paced":{}"#,
+        r#","resets":{},"turns":{},"uart":[{}],"unrouted_rx_bytes":{},"inputs_on_output":{},"inputs_not_applied":{},"rx_bytes_not_paced":{},"instructions":{}"#,
         s.resets,
         s.turns,
         uart.join(","),
         s.unrouted_rx_bytes,
         s.inputs_on_output,
         s.inputs_not_applied,
-        s.rx_bytes_not_paced
+        s.rx_bytes_not_paced,
+        s.instructions
     );
     if let Some(w) = &s.wifi {
         let _ = write!(

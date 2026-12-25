@@ -343,6 +343,9 @@ impl Guest for S31 {
     fn resyncs(&self) -> u64 {
         self.m.rt.resyncs
     }
+    fn instructions(&self) -> u64 {
+        Target::machine_ref(self).insns()
+    }
     fn flash(&self) -> Cow<'_, [u8]> {
         // esp32sim's S31 programs and erases in its cache's NOR array and copies it into
         // `bus.flash` only at a chip reset; `read_flash` reads the array the guest has now

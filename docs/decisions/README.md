@@ -395,6 +395,7 @@ guide](../guides/documentation.md#decisions-docsdecisionsdomainmd) says how to a
 | [A frame's time is esp32sim's, and the harness does not correct it](harness.md#a-frames-time-is-esp32sims-and-the-harness-does-not-correct-it) | `harness.md` | decided (#390) |
 | [The network's HTTP server answers the device's WebSocket client at a path](harness.md#the-networks-http-server-answers-the-devices-websocket-client-at-a-path) | `harness.md` | decided (#381) |
 | [A test opts in to having its waits fail at a reset the firmware caused](harness.md#a-test-opts-in-to-having-its-waits-fail-at-a-reset-the-firmware-caused) | `harness.md` | decided (#392) |
+| [A test's emulation cost is bounded in guest instructions, not in time](harness.md#a-tests-emulation-cost-is-bounded-in-guest-instructions-not-in-time) | `harness.md` | decided (#420) |
 
 ## The runner crate and esp32sim
 

@@ -260,6 +260,9 @@ impl<R: esp32p4::Revision> Guest for P4<R> {
     fn resyncs(&self) -> u64 {
         self.rt.resyncs
     }
+    fn instructions(&self) -> u64 {
+        Target::machine_ref(self).insns()
+    }
     fn flash(&self) -> Cow<'_, [u8]> {
         Cow::Borrowed(&self.bus.flash)
     }

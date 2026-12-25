@@ -529,6 +529,14 @@ class Board(ABC):
         return None
 
     @property
+    def guest_instructions(self) -> int | None:
+        """The instructions the firmware ran on every core of the chip, over the whole run, its
+        resets and power cycles included, once the run has ended (`close()`): what the test cost
+        the emulator, the same on every host for one image and one test. `None` before then, for
+        a run that ended without the runner's stats, and on a backend that counts none."""
+        return None
+
+    @property
     @abstractmethod
     def now(self) -> Duration: ...
 

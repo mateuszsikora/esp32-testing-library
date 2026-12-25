@@ -134,6 +134,35 @@ def test_a_run_to_max_seconds_with_the_console_on_the_socket(socket_path: Path) 
         assert int(end["compiled"]) > 0, "esp32sim compiled no native code for the classic chip"
 
 
+def instructions_to_max_seconds(path: Path) -> tuple[int, int]:
+    """`stats.instructions` of a run of hello_world to --max-seconds, and the count the end line
+    on stderr gives."""
+    peer = Peer(path, "--console", "socket")
+    peer.hello()
+    peer.read_until("sync")
+    peer.write(type="wait", ack=0, quiet_until=None, latency=None)
+    stats = peer.rest()[-1]
+    code, _, err = peer.wait()
+    assert code == 0, err
+    assert stats["type"] == "stats" and stats["end"] == "max_seconds"
+    end = end_line_pattern().search(err.splitlines()[-1])
+    assert end is not None, err.splitlines()[-1]
+    return stats["instructions"], int(end["insns"])
+
+
+def test_stats_count_the_guest_s_instructions_the_same_on_every_run(socket_path: Path) -> None:
+    first, printed = instructions_to_max_seconds(socket_path)
+    # the end line's count is the same counter, read after the stats went out
+    assert first == printed
+    # half a second of a boot that prints and then idles: millions (4_666_932 at the pin of
+    # 2026-12-24), not a handful
+    assert first > 1_000_000, first
+    socket_path.unlink()
+    # one image, one schedule of the peer: the same instructions, which is what makes the count a
+    # budget a test can hold on any host
+    assert instructions_to_max_seconds(socket_path) == (first, printed)
+
+
 def test_sigterm_while_the_runner_waits_for_the_peer_ends_the_run_with_stats(
     socket_path: Path,
 ) -> None:

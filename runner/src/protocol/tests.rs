@@ -469,6 +469,7 @@ fn writes_the_runner_messages() {
     let mut s = Stats {
         turns: 13,
         inputs_on_output: 2,
+        instructions: 31_000_000_000,
         ..Stats::default()
     };
     s.uart[1] = PortStats {
@@ -483,7 +484,7 @@ fn writes_the_runner_messages() {
             &[("stop", "Exceptions"), ("detail", "Exceptions(3)")],
             &s
         ),
-        r#"{"type":"stats","t":12,"end":"emulator","stop":"Exceptions","detail":"Exceptions(3)","resets":0,"turns":13,"uart":[{"port":1,"tx_bytes":0,"rx_bytes":864,"rxfifo_ovf":0,"frm_err":0}],"unrouted_rx_bytes":0,"inputs_on_output":2,"inputs_not_applied":0,"rx_bytes_not_paced":0}"#
+        r#"{"type":"stats","t":12,"end":"emulator","stop":"Exceptions","detail":"Exceptions(3)","resets":0,"turns":13,"uart":[{"port":1,"tx_bytes":0,"rx_bytes":864,"rxfifo_ovf":0,"frm_err":0}],"unrouted_rx_bytes":0,"inputs_on_output":2,"inputs_not_applied":0,"rx_bytes_not_paced":0,"instructions":31000000000}"#
     );
     assert_eq!(
         eth_tx(4, 5, &[1, 2, 3]),
@@ -497,12 +498,15 @@ fn writes_the_runner_messages() {
         rx_dropped: 5,
     });
     assert!(stats(12, "stop", &[], &s).ends_with(
-        r#""rx_bytes_not_paced":0,"wifi":{"eth_tx":1,"eth_tx_dropped":2,"eth_rx":3,"eth_rx_dropped":4,"rx_dropped":5}}"#
+        r#""rx_bytes_not_paced":0,"instructions":31000000000,"wifi":{"eth_tx":1,"eth_tx_dropped":2,"eth_rx":3,"eth_rx_dropped":4,"rx_dropped":5}}"#
     ));
     // with --console-port usb only, after the others
     s.wifi = None;
     s.console_rx_lost = Some(6);
-    assert!(stats(12, "stop", &[], &s).ends_with(r#""rx_bytes_not_paced":0,"console_rx_lost":6}"#));
+    assert!(
+        stats(12, "stop", &[], &s)
+            .ends_with(r#""rx_bytes_not_paced":0,"instructions":31000000000,"console_rx_lost":6}"#)
+    );
     // a 1519-byte frame is over the limit; 1518 is not
     let long = format!(
         r#"{{"type":"eth_rx","t":0,"data":"{}"}}"#,

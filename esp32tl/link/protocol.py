@@ -368,6 +368,9 @@ class Stats:
     inputs_on_output: int
     inputs_not_applied: int
     rx_bytes_not_paced: int
+    # The guest's instructions on every core over the whole run, across its resets and power
+    # cycles: what the run cost, the same on every host for one image and one test.
+    instructions: int
     stop: str | None = None
     detail: str | None = None
     wifi: WifiStats | None = None
@@ -1013,6 +1016,7 @@ def _stats(f: Fields) -> Stats:
         inputs_on_output=f.integer("inputs_on_output"),
         inputs_not_applied=f.integer("inputs_not_applied"),
         rx_bytes_not_paced=f.integer("rx_bytes_not_paced"),
+        instructions=f.integer("instructions"),
         stop=f.opt_string("stop"),
         detail=f.opt_string("detail"),
         wifi=_wifi_stats(f.obj.get("wifi")),

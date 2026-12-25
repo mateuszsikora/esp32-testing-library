@@ -34,8 +34,10 @@ are in [models-technical.md](models-technical.md).
    it; `esp32tl_app_path` and `esp32tl_board_profile_path` are joined to it and resolved, empty or
    blank values are `None`, `esp32tl_build_dir` stays as given, and a value wrapped in matching
    `"` or `'` (which an ini file keeps, unlike TOML) and both profile options set are each a
-   `pytest.UsageError`. It registers the `app_path`, `app_recording` and
-   `board_profile` markers, which `--strict-markers` would otherwise refuse. It prepends the
+   `pytest.UsageError`. It reads `esp32tl_instruction_budget` into `config.stash[BUDGET]`
+   (`instruction_budget_option`). It registers the `app_path`, `app_recording`,
+   `board_profile` and `instruction_budget` markers, which `--strict-markers` would otherwise
+   refuse. It prepends the
    exact XML attribute warning filter to `config.getini("filterwarnings")`, so consumer ini,
    command-line and marker filters retain priority
    ([rationale and limitations](../decisions/harness.md#filter-the-xml-attribute-warning-as-an-overridable-default)).
@@ -180,6 +182,19 @@ are in [models-technical.md](models-technical.md).
    its report gives console byte count, tap path and any error; failures include the tap, power-on
    and wait steps and console lines. Its JSON property gives `build`, `clock`, `console_bytes`,
    `error` and `tap` ([serial schema](serial-backend-technical.md#schema)).
+   Before the section, it takes `backend.guest_instructions`, the runner's `stats.instructions`
+   on esp32sim and `None` on serial, before power-on or without stats, appends a count to the
+   item's `RUN_INSTRUCTIONS` stash list, and reads the test's `InstructionBudget` with
+   `instruction_budget(item)`: the closest `instruction_budget` marker's, else
+   `config.stash[BUDGET]`, which `pytest_configure` read from `esp32tl_instruction_budget` with
+   `instruction_budget_option`. With a budget, the section ends with `InstructionBudget.line`,
+   over the sum of the list. After the section and `esp32sim_link`, a count goes into
+   `user_properties` as `("guest_instructions", count)`, an integer. Last, after the `try`, so
+   only when nothing in the teardown raised, `InstructionBudget.exceeded(sum)` fails the teardown
+   with `pytest.fail(..., pytrace=False)` when the sum is over the budget. A fixture's teardown is
+   not given the exception of the test's call, so the call's report, failed or passed, is out
+   before this one, whatever the body did
+   ([decision](../decisions/harness.md#a-tests-emulation-cost-is-bounded-in-guest-instructions-not-in-time)).
 9. **`console` fixture** returns the cached `board.console`. `Console.expect` and `Console.expect_exact`
    take a pattern or a list of them, compile each into a regular expression on bytes
    (`compiled`: text in UTF-8 and bytes with `re.DOTALL`, as pexpect compiles them for a bytes
@@ -407,6 +422,8 @@ second entry in `SERVICES` without a change to `board` fails that assertion.
 | `board_profile` marker | `esp32tl_board_profile` or `esp32tl_board_profile_path`, else `esp32-devkitc` (`DEFAULT_PROFILE`) | `pytest_generate_tests`, `board` |
 | `esp32tl_app_path`, `esp32tl_build_dir`, `esp32tl_board_profile`, `esp32tl_board_profile_path` ini options | `""`: unset | `pytest_configure` (`project_defaults`), then `pytest_generate_tests` |
 | `esp32tl_card_cache_mib` ini option | 4096 (`CARD_CACHE_MIB`), the tool's choice | `pytest_configure`, which checks it, and `card_cache` |
+| `esp32tl_instruction_budget` ini option (`INSTRUCTION_BUDGET`) | `""`: no budget | `pytest_configure` (`instruction_budget_option`), which checks it and keeps it in the config's stash under `BUDGET`; then `board`'s teardown |
+| `instruction_budget` marker (`BUDGET_MARKER`) | `esp32tl_instruction_budget` | `pytest_collection_modifyitems`, which checks it on every selected test that uses `board`; then `board`'s teardown (`instruction_budget`) |
 | `esp32tl_watch_resets` ini option (`WATCH_RESETS`) | `false` | `pytest_configure` (`watch_resets`), which checks it and keeps it in the config's stash under `WATCHING`; then `board`, which calls `backend.watch_resets()` after making the backend, before the test's body |
 | pytest-timeout's `--timeout`, `PYTEST_TIMEOUT`, `timeout` ini option, `timeout` marker | unset: `DEFAULT_TIMEOUT`, 600 s, for a test that uses `board` | `pytest_collection_modifyitems`, then pytest-timeout |
 | pytest-embedded's `embedded_services`, `app_path`, `build_dir` | set per test by the parametrisation | pytest-embedded's fixtures |
@@ -433,6 +450,9 @@ The backend's own environment variables are in
 | ``ERROR: --{option} is set: esp32tl chooses it for every test that uses `board` (the backend through --esp32tl-backend, the app through the app_path marker or esp32tl_app_path, the build through that marker's build_dir keyword, esp32tl_build_dir or the app's build/ directory)`` | `--embedded-services`, `--app-path` or `--build-dir` set, and a selected test uses `board` | Usage error, exit code 4, no traceback |
 | `ERROR: --count is set: esp32tl runs one board in a test` | `--count` other than 1, and a selected test uses `board` | Usage error, exit code 4 |
 | `ERROR: {item.nodeid}: the {marker} marker reached the test after esp32tl read it, from a pytest.param or a hook: put it on the test, its class or its module` | A selected test that uses `board` carries a board marker from a `pytest.param` or a hook | Usage error, exit code 4 |
+| `ERROR: esp32tl_instruction_budget must be a whole number of guest instructions above 0, such as 5_000_000_000, not {raw!r}` | The ini option is not empty and `int()` does not read a number above 0 from it | Usage error at configure, exit code 4 |
+| `ERROR: {item.nodeid}: instruction_budget takes a whole number of guest instructions above 0, or None for no budget, not {value!r}`, or `... instruction_budget takes one argument, the whole number of guest instructions or None, not {args!r} {kwargs!r}` | A selected test that uses `board` has an `instruction_budget` marker with a `bool`, a `float`, a number below 1, a keyword, or not one argument | Usage error, exit code 4 |
+| `the test ran {n:_} guest instructions, over its instruction budget of {budget:_} ({source}): make it cheaper, or raise the budget with @pytest.mark.instruction_budget(N) on the test, or esp32tl_instruction_budget for every test; @pytest.mark.instruction_budget(None) takes it off` | The sum of the test's runs' `guest_instructions` is above its budget, and nothing else in the teardown failed | Error at teardown, after the call's report |
 | `count is above 1: esp32tl runs one board in a test` | The test parametrises `count` above 1 itself, so `dut` is a tuple | Error at setup |
 | `esp32sim: {error}` | `Esp32Sim(...)` raised a `BackendError` | Error at setup; messages in [esp32sim-backend-technical.md](esp32sim-backend-technical.md#failure-modes) |
 | `esp32sim: the board profile {name} has no uart.gnss; its interfaces are {interfaces}` | The `gnss` fixture on a profile without the route | Error at setup; `board.gnss` raises the `BackendError` in the test body, which fails without the prefix |
@@ -550,6 +570,17 @@ pytest-embedded starts a multiprocessing manager for every session:
   `--esp32tl-show-run`, for a test that passed and one that failed),
   `test_a_tap_that_cannot_be_written_fails_the_test_at_teardown`
   ([run-report-technical.md](run-report-technical.md#tests)),
+  `test_the_guest_instructions_are_a_user_property_and_in_the_report` (`$FAKE_INSTRUCTIONS` in the
+  runner's stats, the `guest_instructions` property, `stats.instructions` in `esp32sim_link` and
+  the section's line), `test_an_instruction_budget_fails_a_test_that_runs_more_at_its_teardown`
+  (within the ini budget and at it, a marker that raises it, takes it off, sets one or lowers it,
+  and over the ini budget: passed, or passed with an error at teardown and its message),
+  `test_a_test_that_fails_and_runs_over_its_budget_reports_its_own_failure_first` (`FAILED` then
+  `ERROR` in `-v`, both messages, and `<failure>` before `<error>` in JUnit XML),
+  `test_a_board_never_powered_on_has_no_count_and_no_budget_to_fail`,
+  `test_a_budget_that_is_no_whole_number_is_a_usage_error` (the ini option and the marker) and
+  `test_the_budget_sums_the_test_s_runs`; `tests/test_serial_backend.py`'s
+  `test_an_instruction_budget_does_not_apply_on_serial`,
   and the link and teardown failures listed in
   [esp32sim-backend-technical.md](esp32sim-backend-technical.md#tests), among them
   `test_a_hung_run_is_ended_by_the_test_s_timeout`.

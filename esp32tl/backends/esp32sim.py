@@ -1925,6 +1925,13 @@ class Esp32Sim(Board):
             lines += self.log.lines()
         return "\n".join(lines)
 
+    @property
+    def guest_instructions(self) -> int | None:
+        """`stats.instructions` of the runner's run (protocol 5.9); `None` until it has sent its
+        stats, and for a board never powered on."""
+        stats = self.link.stats
+        return None if stats is None else stats.instructions
+
     def properties(self) -> dict[str, object]:
         """The link's `properties()`, `build` (`build_properties`), and the routes: for each, the
         kind of source at the far end and what it was made from (a replay's recording, as the

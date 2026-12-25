@@ -909,7 +909,12 @@ specifies it:
    ([decision](../decisions/runner.md#a-deep-sleep-runs-in-long-steps-of-the-rtc-to-just-short-of-its-alarm)).
 3. `finish` calls `Link::closing`, sends what is left where the end calls for it (after a last
    `collect` for `max_seconds`, a signal and an emulator stop), adds up the station link's drops,
-   and sends `stats`, then `Link::close`.
+   puts `Guest::instructions` in `Stats::instructions`, and sends `stats`, then `Link::close`.
+   Each chip's `Guest::instructions` is `esp_soc::Machine::insns` of its machine
+   (`Target::machine_ref`), the sum of every core's `insn_count`, which esp32sim sets to 0 only
+   when it makes the core, so it counts the whole run through resets and power cycles; it is the
+   same counter the `end` line reads after the run. The trait's default, 0, is a scripted guest's
+   ([protocol 5.9](../protocol.md#59-stats-ext)).
 
 Times on the socket are nanoseconds, from `protocol::ns` (cycles to ns, rounded down) and
 `protocol::cycles` (ns to cycles, rounded up), in 128-bit arithmetic.
@@ -1658,6 +1663,8 @@ by `realtime_needs_a_board` in `runner/src/cli/tests.rs`; the `wait_until` tests
 `runner/src/transport/tests.rs`, with a real socket pair; and, in `runner/src/session/tests.rs`,
 against a `FakePeer` whose `wait_until` returns at once and records the instant asked for:
 `realtime_says_wall_in_hello_and_rt_resyncs_in_stats`,
+`stats_carry_the_instructions_the_guest_ran_until_the_end` (a `FakeGuest` that runs one
+instruction a cycle: `stats.instructions` is its cycle count at the end),
 `without_realtime_the_clock_is_emulated_and_nothing_waits_for_wall_time`,
 `pacing_starts_at_the_first_boundary_past_2_16_cycles_after_the_turn_there`,
 `a_turn_held_before_pacing_starts_does_not_count_against_the_wall_clock`,
@@ -1796,7 +1803,7 @@ and in `tests/test_runner_link.py` against the real binary. The rest:
   `wifi_ap` with `on` of `1` or missing, `power` without `on` or `t` or with `on` a string,
   `chip_reset` without `t` or with a negative one, `sd_card` without `t` or with an `image` that
   is not a string; 1518 bytes taken and 1519 refused), the exact text of the runner's messages,
-  `eth_tx`, `sd_card_ack` and `stats` with `wifi` among them, `hci_rx` with an empty `data`,
+  `eth_tx`, `sd_card_ack` and `stats` with `instructions` and `wifi` among them, `hci_rx` with an empty `data`,
   bad base64 or no `t`, and `hci_packets_both_ways_and_the_limits_of_the_vhci` (the text of
   `hci_tx`, 1 and 496 bytes taken, 0 and 497 refused with their message),
   and `the_esp32sim_revision_is_the_one_cargo_builds`, which checks that the revision `hello`
@@ -2000,7 +2007,9 @@ and in `tests/test_runner_link.py` against the real binary. The rest:
 
 `tests/test_runner_link.py` runs the real binary on `hello_world` with `--board socket:`, against a
 minimal peer in Python: a run to `--max-seconds` with `--console socket` (the console on the socket
-and not on stdout, `stats`, the `end` line), `SIGTERM` while the runner waits for the peer under
+and not on stdout, `stats`, the `end` line), two runs of it to compare `stats.instructions`
+(`test_stats_count_the_guest_s_instructions_the_same_on_every_run`: more than a million, the
+same as the `end` line's `I instructions`, and the same in both runs), `SIGTERM` while the runner waits for the peer under
 `--peer-timeout 0`, which nothing else would end (exit 0 with `stats`, `end: signal`, at the turn's
 200 ms), a late input and a version mismatch (exit 3 with `stats`), a peer that does not answer
 within `--peer-timeout 0.2` (exit 4, nothing more), and no peer listening (exit 4). Without a

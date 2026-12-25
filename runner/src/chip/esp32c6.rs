@@ -260,6 +260,9 @@ impl Guest for esp32c6::Machine {
     fn resyncs(&self) -> u64 {
         self.rt.resyncs
     }
+    fn instructions(&self) -> u64 {
+        Target::machine_ref(self).insns()
+    }
     fn flash(&self) -> Cow<'_, [u8]> {
         super::flash_without_trampoline(&self.bus.flash, SocBus::flash_patch(&self.bus))
     }

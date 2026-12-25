@@ -218,6 +218,12 @@ pub trait Guest {
     fn resyncs(&self) -> u64 {
         0
     }
+    /// The instructions the guest has run on every core since the run started, across resets and
+    /// power cycles, which keep the cores and their counters: for `stats.instructions` (protocol
+    /// 5.9). The default is a scripted guest's, which runs none.
+    fn instructions(&self) -> u64 {
+        0
+    }
     // The flash, asked only with `--flash-out`: the default is a chip without any.
 
     /// The whole flash, as the guest has left it.
@@ -2220,6 +2226,7 @@ impl<'a, G: Guest, L: Link> Session<'a, G, L> {
             End::Stop | End::Protocol(_) => self.sync_t,
         };
         self.count_wifi_drops();
+        self.stats.instructions = self.guest.instructions();
         self.stats.rt_resyncs = self.opts.realtime.then(|| self.guest.resyncs());
         self.stats.inputs_not_applied = self.inputs.len() as u64;
         self.stats.rx_bytes_not_paced = self.lines.values().map(|l| l.bytes.len() as u64).sum();

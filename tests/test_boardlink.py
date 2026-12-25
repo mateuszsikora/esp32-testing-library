@@ -192,7 +192,7 @@ def test_a_mismatched_handshake_is_answered_then_only_the_end_of_the_run_is_kept
     assert errors == []
     link.connected = True  # as run() does
     assert "runner: protocol version 99\n" in link.report()
-    stats = Stats(0, "protocol_error", 0, 0, (), 0, 0, 0, 0, detail="version")
+    stats = Stats(0, "protocol_error", 0, 0, (), 0, 0, 0, 0, 0, detail="version")
     assert link.receive(stats) == []
     assert link.stats == stats
     assert link.error == "the runner speaks link protocol version 99, the harness 2"
@@ -259,7 +259,7 @@ def test_a_runner_that_breaks_the_protocol_is_stopped_at_its_next_turn(
 
 def test_a_message_after_stats_is_an_error() -> None:
     link = started()
-    link.receive(Stats(10, "max_seconds", 0, 1, (), 0, 0, 0, 0))
+    link.receive(Stats(10, "max_seconds", 0, 1, (), 0, 0, 0, 0, 0))
     link.receive(Sync(10))
     assert link.error == "the runner sent sync after its stats"
 
@@ -468,7 +468,18 @@ def test_warnings_and_stats_go_into_the_report() -> None:
     )
     link.receive(warning)
     link.receive(
-        Stats(12_000_000_000, "signal", 0, 13, (UartStats(1, 0, 864, 0, 0),), 72, 0, 2, 40)
+        Stats(
+            12_000_000_000,
+            "signal",
+            0,
+            13,
+            (UartStats(1, 0, 864, 0, 0),),
+            72,
+            0,
+            2,
+            40,
+            25_000_000_000,
+        )
     )
     assert link.warnings == [warning]
     report = link.report()
@@ -476,7 +487,9 @@ def test_warnings_and_stats_go_into_the_report() -> None:
     assert "stats: the run ended at 12.000000000 s (signal); 13 turns, 0 resets" in report
     assert "UART1: 0 bytes sent, 864 received, 0 rxfifo_ovf, 0 frm_err" in report
     assert "inputs_not_applied 2, rx_bytes_not_paced 40" in report
+    assert "  guest instructions 25_000_000_000" in report
     properties = link.properties()
+    assert properties["stats"]["instructions"] == 25_000_000_000
     assert properties["warnings"][0]["bytes"] == 72
     assert properties["stats"]["inputs_not_applied"] == 2
     assert properties["watch"] == [4, 5]
@@ -587,7 +600,7 @@ def test_run_writes_only_in_the_harness_s_turns_and_reads_to_end_of_file() -> No
     runner.send(Sync(10 + MS))
     assert runner.read() == UartRx(10 + MS, 5, 9600, b"OK\r\n")
     assert runner.read() == Wait(1, None, MS)
-    runner.send(Stats(10 + MS, "signal", 0, 2, (), 0, 0, 0, 0))
+    runner.send(Stats(10 + MS, "signal", 0, 2, (), 0, 0, 0, 0, 0))
     runner.close()
     assert runner.link.stats is not None
     assert runner.link.error is None
@@ -600,7 +613,7 @@ def test_run_reads_past_a_malformed_line_and_stops_the_run() -> None:
     runner.sock.sendall(b'{"type":"sync"}\n' + b"x" * (MAX_LINE + 10) + b"\n")
     runner.send(Sync(0))
     assert runner.read() == Stop()
-    runner.send(Stats(0, "stop", 0, 1, (), 0, 0, 0, 0))
+    runner.send(Stats(0, "stop", 0, 1, (), 0, 0, 0, 0, 0))
     runner.close()
     assert runner.link.error == "the runner sent a malformed message: sync: no t"
     assert runner.link.stats is not None
@@ -643,7 +656,7 @@ def test_run_keeps_reading_when_the_runner_has_closed_its_reading_end() -> None:
     runner.read()
     # As on SIGTERM in the harness's turn: the runner sends stats and closes.
     runner.sock.shutdown(socket.SHUT_RD)
-    runner.send(Sync(0), Stats(0, "signal", 0, 1, (), 0, 0, 0, 0))
+    runner.send(Sync(0), Stats(0, "signal", 0, 1, (), 0, 0, 0, 0, 0))
     runner.sock.shutdown(socket.SHUT_WR)
     runner.thread.join(5)
     assert not runner.thread.is_alive()
@@ -1132,7 +1145,7 @@ def test_one_network_behind_the_access_point() -> None:
 
 def test_the_report_counts_the_stations_frames() -> None:
     link = started(Air())
-    feed(link, Stats(MS, "stop", 0, 1, (), 0, 0, 0, 0, wifi=WifiStats(3, 0, 2, 1, 4)))
+    feed(link, Stats(MS, "stop", 0, 1, (), 0, 0, 0, 0, 0, wifi=WifiStats(3, 0, 2, 1, 4)))
     assert (
         "  Wi-Fi: 3 Ethernet frames sent (0 dropped by the relay), 2 received (1 with the access"
         " point off the air); 4 frames from the air with no receive descriptor"

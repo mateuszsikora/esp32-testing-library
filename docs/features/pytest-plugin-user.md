@@ -2348,6 +2348,88 @@ is given. With `-p no:timeout` there is no timeout.
 The limits a test states, `within=` and `timeout=`, are part of what it tests, on the board's
 clock; the wall-time timeout says only that something is stuck.
 
+## The test's cost in guest instructions
+
+On esp32sim every test that uses `board` reports how many instructions its firmware ran, on every
+core of the chip, from power-on to the end of the run: its resets, power cycles and deep sleeps
+included, since the run keeps going through them. That count is what the test cost the emulator,
+and unlike wall time or CPU time it is the same on every run and every host for one image and one
+test, so it can be bounded in CI without allowing for a busy machine
+([decision](../decisions/harness.md#a-tests-emulation-cost-is-bounded-in-guest-instructions-not-in-time)).
+
+It is in four places:
+
+- the `guest_instructions` user property, an integer, which `--junitxml` writes as
+  `<property name="guest_instructions" value="4567772"/>` for `tests/test_hello_world.py`;
+- `stats.instructions` in the `esp32sim_link` user property, beside the run's other counts
+  ([the link's report](esp32sim-backend-user.md#the-links-report));
+- the `esp32sim link` report section, as `  guest instructions 4_567_772` under the `stats:` line;
+- `board.guest_instructions` once the run has ended, for a fixture of the project's own that runs
+  after the board's teardown; `None` before then and on serial.
+
+A test with a board it never powers on ran no instructions and has no count. A test on the serial
+backend has none either: a real chip counts nothing for the harness.
+
+### An instruction budget
+
+A budget fails a test that runs more instructions than it allows. `esp32tl_instruction_budget` sets
+one for every test that uses `board`, a whole number, with `_` between digits if you like, as in a
+Python literal:
+
+```toml
+# pyproject.toml
+[tool.pytest.ini_options]
+esp32tl_instruction_budget = "5_000_000_000"
+```
+
+The closest `instruction_budget` marker replaces it for one test, its class or its module: a whole
+number, or `None` for no budget at all.
+
+```python
+import pytest
+
+
+@pytest.mark.instruction_budget(30_000_000_000)  # the OTA download takes most of it
+def test_update_over_the_air(board): ...
+
+
+@pytest.mark.instruction_budget(None)  # a soak test: as long as it takes
+def test_a_day_on_the_road(board): ...
+```
+
+Without either, no test has a budget. A test that runs more than its budget fails at its teardown,
+after its body, as an error:
+
+```
+the test ran 25_131_004_982 guest instructions, over its instruction budget of 5_000_000_000 (esp32tl_instruction_budget = 5_000_000_000): make it cheaper, or raise the budget with @pytest.mark.instruction_budget(N) on the test, or esp32tl_instruction_budget for every test; @pytest.mark.instruction_budget(None) takes it off
+```
+
+The source in brackets is `instruction_budget(N)` when the marker set it. The test's own failure
+comes first: a test whose body failed and that also ran over its budget is reported as `FAILED`, with
+its own error, and then as `ERROR` at teardown, with this one; in JUnit XML its `<failure>` comes
+before the `<error>`. A teardown that fails for another reason, as a runner that exited with an
+error, reports that instead, and the budget is not checked. The count is over the test's runs; a
+test has one board, and so one run, whose count already holds every boot.
+
+With a budget, the `esp32sim link` section ends with how the test stood against it, also when it
+passed: `instruction budget: 4_567_772 guest instructions, within the budget of 5_000_000_000
+(esp32tl_instruction_budget = 5_000_000_000)`, or `over the budget`. Where there is no count, on
+serial or for a board never powered on, the budget does not apply, and the section says so:
+`instruction budget: 5_000_000_000 (esp32tl_instruction_budget = 5_000_000_000), not checked: the
+run has no count of guest instructions`.
+
+A budget that is not a whole number above 0 stops the run before any test, with exit code 4:
+`ERROR: esp32tl_instruction_budget must be a whole number of guest instructions above 0, such as
+5_000_000_000, not 'lots'`, or for a marker, `ERROR: {test id}: instruction_budget takes a whole
+number of guest instructions above 0, or None for no budget, not 0`; a marker given anything but
+one argument, `instruction_budget takes one argument, the whole number of guest instructions or
+None, not ...`.
+
+To pick a budget, run the suite once and read the `guest_instructions` of each test from the JUnit
+XML; give the project a budget a little above the dearest ordinary test, and a marker to each test
+that is meant to cost more. A test that goes over it later has grown dearer, and the reviewer sees
+it in the pull request rather than weeks later in the suite's duration.
+
 ## Tapping the console
 
 `console.tap(path)` before `board.power_on()` records the console on either backend. It returns
@@ -2449,6 +2531,9 @@ A test that parametrises pytest-embedded's `count` itself above 1, as in
   `RunEnded` has said so already, and gets no second error.
 - The test runs out of its wall-time timeout: `Failed: Timeout (>600.0s) from pytest-timeout.`
   ([the test's timeout](#the-tests-timeout)).
+- The test ran more guest instructions than its budget allows: an error at teardown, after the
+  test's own outcome, `the test ran N guest instructions, over its instruction budget of B (...)`
+  ([an instruction budget](#an-instruction-budget)).
 
 Every test that uses `board` also reports what the run told: a section `esp32sim link`, which
 pytest prints with a failure or with `-rA`, and the `esp32sim_link` user property, a JSON string
@@ -2480,8 +2565,13 @@ stable ([decision](../decisions/harness.md#filter-the-xml-attribute-warning-as-a
 - **`board`**: esp32tl parametrises every test that asks for a fixture of that name, matched by
   name. A project's own `board` fixture, in a session where esp32tl is installed, gets the
   backend's id (`test_mine[esp32sim]`) and the plugin's parameters as well.
-- **The `app_path` and `board_profile` markers**: esp32tl registers them and reads them on every
-  test that uses `board`. A project's own marker of one of these names means esp32tl's there.
+- **The `app_path`, `board_profile` and `instruction_budget` markers**: esp32tl registers them
+  and reads them on every test that uses `board`. A project's own marker of one of these names
+  means esp32tl's there.
+- **The `guest_instructions` user property**: esp32tl's, on every test whose run on esp32sim
+  ended with the runner's stats ([the test's cost](#the-tests-cost-in-guest-instructions)).
+- **The `esp32tl_instruction_budget` ini option**: esp32tl's, for
+  [an instruction budget](#an-instruction-budget).
 - **The `esp32tl_card_cache_mib` ini option**: esp32tl's, for [`card_cache`](#keeping-a-prepared-card).
 - **The `esp32tl_app_path`, `esp32tl_build_dir`, `esp32tl_board_profile` and
   `esp32tl_board_profile_path` ini options**: esp32tl's, for [project defaults](#project-defaults).
