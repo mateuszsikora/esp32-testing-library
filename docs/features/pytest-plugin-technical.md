@@ -183,21 +183,20 @@ are in [models-technical.md](models-technical.md).
    and wait steps and console lines. Its JSON property gives `build`, `clock`, `console_bytes`,
    `error` and `tap` ([serial schema](serial-backend-technical.md#schema)).
    Before the section, it takes `backend.guest_instructions`, the runner's `stats.instructions`
-   on esp32sim and `None` on serial, before power-on or without stats, appends a count to the
-   item's `RUN_INSTRUCTIONS` stash list, and reads the test's `InstructionBudget` with
-   `instruction_budget(item)`: the closest `instruction_budget` marker's, else
-   `config.stash[BUDGET]`, which `pytest_configure` read from `esp32tl_instruction_budget` with
-   `instruction_budget_option`. With a budget, the section ends with `InstructionBudget.line`,
-   over the sum of the list. After the section and `esp32sim_link`, a count goes into
-   `user_properties` as `("guest_instructions", count)`, an integer. What the budget fails the test
-   with goes into the item's stash under `BUDGET_FAILURE`: `InstructionBudget.exceeded(sum)` when
-   the sum is over the budget, or `InstructionBudget.unchecked()` when a run on esp32sim that was
+   on esp32sim and `None` on serial, before power-on or without stats, and reads the test's
+   `InstructionBudget` with `instruction_budget(item)`: the closest `instruction_budget` marker's,
+   else `config.stash[BUDGET]`, which `pytest_configure` read from `esp32tl_instruction_budget` with
+   `instruction_budget_option`. With a budget, the section ends with `InstructionBudget.line`. After
+   the section and `esp32sim_link`, a count goes into `user_properties` as
+   `("guest_instructions", count)`, an integer. What the budget fails the test with goes into the item's stash under `BUDGET_FAILURE`: `InstructionBudget.exceeded(count)` when
+   the count is over the budget, or `InstructionBudget.unchecked()` when a run on esp32sim that was
    powered on has no count and the test had passed until then. It is decided before the section is
    rendered, so `run` holds for it too. The plugin's `pytest_runtest_teardown`, a wrapper, raises it
    with `pytest.fail(..., pytrace=False)` after its `yield`, which raises first when any fixture's
    teardown failed, one that uses `board` or one set up before it included;
-   `pytest_runtest_setup` clears it. The call's report, failed or passed, is out before the
-   teardown's, whatever the body did
+   `pytest_runtest_setup` clears it, with `CALL_SAW_RUN_END`, `DID_NOT_PASS` and `FAILED`, because a
+   plugin that runs the test again keeps the item and its stash. The call's report, failed or
+   passed, is out before the teardown's, whatever the body did
    ([decision](../decisions/harness.md#a-tests-emulation-cost-is-bounded-in-guest-instructions-not-in-time)).
 9. **`console` fixture** returns the cached `board.console`. `Console.expect` and `Console.expect_exact`
    take a pattern or a list of them, compile each into a regular expression on bytes
@@ -457,7 +456,7 @@ The backend's own environment variables are in
 | `ERROR: {item.nodeid}: the {marker} marker reached the test after esp32tl read it, from a pytest.param or a hook: put it on the test, its class or its module` | A selected test that uses `board` carries a board marker from a `pytest.param` or a hook | Usage error, exit code 4 |
 | `ERROR: esp32tl_instruction_budget must be a whole number of guest instructions above 0, such as 5_000_000_000, not {raw!r}` | The ini option is not empty and `int()` does not read a number above 0 from it | Usage error at configure, exit code 4 |
 | `ERROR: {item.nodeid}: instruction_budget takes a whole number of guest instructions above 0, or None for no budget, not {value!r}`, or `... instruction_budget takes one argument, the whole number of guest instructions or None, not {args!r} {kwargs!r}` | A selected test that uses `board` has an `instruction_budget` marker with a `bool`, a `float`, a number below 1, a keyword, or not one argument | Usage error, exit code 4 |
-| `the test ran {n:_} guest instructions, over its instruction budget of {budget:_} ({source}): make it cheaper, or raise the budget with @pytest.mark.instruction_budget(N) on the test, or esp32tl_instruction_budget for every test; @pytest.mark.instruction_budget(None) takes it off` | The sum of the test's runs' `guest_instructions` is above its budget, and no fixture's teardown failed | Error at teardown, after the call's report |
+| `the test ran {n:_} guest instructions, over its instruction budget of {budget:_} ({source}): make it cheaper, or raise the budget with @pytest.mark.instruction_budget(N) on the test, or esp32tl_instruction_budget for every test; @pytest.mark.instruction_budget(None) takes it off` | The run's `guest_instructions` is above the test's budget, and no fixture's teardown failed | Error at teardown, after the call's report |
 | `the run ended without the runner's stats, so the test's instruction budget of {budget:_} ({source}) cannot be checked` | A test with a budget passed on esp32sim, the runner exited 0 and the link ended without `stats`, and no fixture's teardown failed | Error at teardown, after the call's report |
 | `count is above 1: esp32tl runs one board in a test` | The test parametrises `count` above 1 itself, so `dut` is a tuple | Error at setup |
 | `esp32sim: {error}` | `Esp32Sim(...)` raised a `BackendError` | Error at setup; messages in [esp32sim-backend-technical.md](esp32sim-backend-technical.md#failure-modes) |
@@ -590,7 +589,8 @@ pytest-embedded starts a multiprocessing manager for every session:
   without one, and for a test that failed itself),
   `test_a_board_never_powered_on_has_no_count_and_no_budget_to_fail`,
   `test_a_budget_that_is_no_whole_number_is_a_usage_error` (the ini option and the marker) and
-  `test_the_budget_sums_the_test_s_runs`; `tests/test_serial_backend.py`'s
+  `test_a_test_run_again_is_held_to_its_budget_on_its_own` (the same item run twice, the first time
+  failing: two counts within the budget, and a second run without `stats`); `tests/test_serial_backend.py`'s
   `test_an_instruction_budget_does_not_apply_on_serial`,
   and the link and teardown failures listed in
   [esp32sim-backend-technical.md](esp32sim-backend-technical.md#tests), among them

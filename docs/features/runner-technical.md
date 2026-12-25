@@ -908,17 +908,17 @@ specifies it:
    `sleep_until` has reached the slice's end, the loop goes to the next boundary without it
    ([decision](../decisions/runner.md#a-deep-sleep-runs-in-long-steps-of-the-rtc-to-just-short-of-its-alarm)).
 3. `finish` calls `Link::closing`, puts `Guest::instructions` in `Stats::instructions`, also for a
-   run whose peer is gone and gets no `stats`, sends what is left where the end calls for it (after a last
-   `collect` for `max_seconds`, a signal and an emulator stop), adds up the station link's drops,
-   and sends `stats`, then `Link::close`.
+   run whose peer is gone and gets no `stats`, sends what is left where the end calls for it (after
+   a last `collect` for `max_seconds`, a signal and an emulator stop), adds up the station link's
+   drops, and sends `stats`, then `Link::close`.
    `Guest::instructions` is, on the classic ESP32 and the S3, `esp_soc::Machine::insns` of the
    machine (`Target::machine_ref`), the sum of every core's `insn_count`. On the C3, C6, P4 and S31
    it is the sum of every core's `retired_count`: their `insn_count` also takes the cycles
    esp32sim skips while the core waits in `wfi` (`idle_advance`, `riscv-rv32/src/core.rs`), which
    Xtensa's does not in `waiti`. `retired_count` leaves out an instruction that traps and an
    interrupt's entry as well. esp32sim sets both to 0 only when it makes the core, so they count
-   the whole run through resets and power cycles; the `end` line prints the same value. The trait's default, 0, is a scripted guest's
-   ([protocol 5.9](../protocol.md#59-stats-ext)).
+   the whole run through resets and power cycles; the `end` line prints the same value. The trait's
+   default, 0, is a scripted guest's ([protocol 5.9](../protocol.md#59-stats-ext)).
 
 Times on the socket are nanoseconds, from `protocol::ns` (cycles to ns, rounded down) and
 `protocol::cycles` (ns to cycles, rounded up), in 128-bit arithmetic.
@@ -2016,8 +2016,8 @@ and in `tests/test_runner_link.py` against the real binary. The rest:
 minimal peer in Python: a run to `--max-seconds` with `--console socket` (the console on the socket
 and not on stdout, `stats`, the `end` line), two runs of it to compare `stats.instructions`
 (`test_stats_count_the_guest_s_instructions_the_same_on_every_run`: more than a million, the
-same as the `end` line's `I instructions`, and the same in both runs), `SIGTERM` while the runner waits for the peer under
-`--peer-timeout 0`, which nothing else would end (exit 0 with `stats`, `end: signal`, at the turn's
+same as the `end` line's `I instructions`, and the same in both runs), `SIGTERM` while the runner
+waits for the peer under `--peer-timeout 0`, which nothing else would end (exit 0 with `stats`, `end: signal`, at the turn's
 200 ms), a late input and a version mismatch (exit 3 with `stats`), a peer that does not answer
 within `--peer-timeout 0.2` (exit 4, nothing more), and no peer listening (exit 4). Without a
 peer, `test_the_runner_prints_the_console_port_it_is_given_on_stdout` runs `console_repl_usb` on

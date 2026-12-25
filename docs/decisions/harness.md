@@ -6566,12 +6566,14 @@ with a message that names the count, the budget, where the budget came from and 
 
 Instructions are the unit because, for one image and one test whose inputs come at the same emulated
 times, they are the same on every run and on every host (a `real` source or a network bridge puts
-the run on the wall clock, and its count varies with it): the determinism job already compares the `esp32sim_link` property of two runs, which
-now holds the count, and `tests/test_runner_link.py` compares two runs of `hello_world` directly. A
-budget in them fails a test that grew dearer, and nothing else. The count is not the host's cost
-exactly: an idle chip that the runner steps through costs little host time per instruction and a
-peripheral-heavy one more, and native code changes the host's time and not the count. It is close
-enough to show a test that went from millions to billions, which is the change worth catching.
+the run on the wall clock, and its count varies with it): the determinism job already compares the
+`esp32sim_link` property of two runs, which now holds the count, and `tests/test_runner_link.py`
+compares two runs of `hello_world` directly. The count is not the host's cost exactly: a
+peripheral-heavy chip costs more host time per instruction than one that computes, and native code
+changes the host's time and not the count. A chip that waits for interrupts costs a little host time
+and counts next to nothing, so a budget does not catch a test that grew dearer by idling longer. It
+is close enough to show a test that went from millions to billions, which is the change worth
+catching.
 
 The failure comes at teardown so that it never takes the place of the test's own outcome: a
 fixture's teardown is not given the exception of the call, the call's report is out before it, and
@@ -6594,8 +6596,9 @@ mostly emulated time, rejected below; the runner sums the RISC-V cores' `retired
 
 A test has one board and so one runner, whose count already holds every reset, power cycle and deep
 sleep of the run, since the cores and their counters live as long as the process. The budget is over
-the sum of the counts the test's runs reported, which is that one count, and stays right if a test
-ever runs more.
+that one count. A plugin that runs a failed test again, as pytest-rerunfailures does, keeps the
+pytest item, so the setup clears what the last attempt left on it, and each attempt is held to the
+budget on its own.
 
 The ini option is a whole number, and Python's `_` between digits is accepted there as in a marker's
 literal, `5_000_000_000`; the marker takes the integer. No unit helpers: `esp32tl.units` is for
@@ -6613,8 +6616,8 @@ test that grew would fail on a busy CI machine, and one loose enough not to woul
 ([the same reasoning for wall-time bounds](#a-tests-wall-time-bound-proves-what-was-not-waited-for-and-a-paced-one-holds-only-while-the-host-kept-up)).
 
 **Rejected:** a budget in the board's emulated time. An idle board runs minutes of its time for
-almost nothing, and a busy one a second for billions of instructions: it does not measure what the
-emulator spends.
+almost nothing, and a busy one a second for hundreds of millions of instructions: it does not measure
+what the emulator spends.
 
 **Rejected:** the user CPU time in `stats` beside the count. It would differ between two runs of the
 same test, and `stats` goes into the `esp32sim_link` property that the determinism job compares;

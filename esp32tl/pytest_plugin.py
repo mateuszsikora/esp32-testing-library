@@ -192,9 +192,9 @@ class InstructionBudget:
     closest `instruction_budget` marker, else `esp32tl_instruction_budget`.
 
     The count is the runner's `stats.instructions` (protocol 5.9): every instruction on every
-    core over the whole run, its resets and power cycles included. Over all the test's runs,
-    summed, though a test has one board and so one run. The serial backend counts none, and no
-    budget applies there."""
+    core over the whole run, its resets and power cycles included. A test has one board and so
+    one run; a test run again is held to the budget each time on its own. The serial backend
+    counts none, and no budget applies there."""
 
     instructions: int | None
     source: str
@@ -277,8 +277,6 @@ DEFAULTS = pytest.StashKey[ProjectDefaults]()
 WATCHING = pytest.StashKey[bool]()
 # `esp32tl_instruction_budget`, read once, at configure.
 BUDGET = pytest.StashKey[int | None]()
-# The guest instructions of each run of the test, for its budget.
-RUN_INSTRUCTIONS = pytest.StashKey[list[int]]()
 # What the budget fails the test with, once its whole teardown has passed; `None` for nothing.
 BUDGET_FAILURE = pytest.StashKey[str | None]()
 
@@ -749,7 +747,10 @@ def serial_chip(profile: BoardProfile) -> None:
 @pytest.hookimpl(tryfirst=True)
 def pytest_runtest_setup(item: pytest.Item) -> None:
     number_authorities_from_zero()
-    # a plugin that runs the test again keeps the item, and its last run's failure
+    # A plugin that runs the test again keeps the item, and with it how the last attempt ended.
+    item.stash[CALL_SAW_RUN_END] = False
+    item.stash[DID_NOT_PASS] = False
+    item.stash[FAILED] = False
     item.stash[BUDGET_FAILURE] = None
 
 
@@ -866,14 +867,12 @@ def board(
             # failure or -rA, and a user property for code, as a JSON string, because JUnit XML
             # writes a property's str().
             ran = backend.guest_instructions
-            runs = request.node.stash.setdefault(RUN_INSTRUCTIONS, [])
-            if ran is not None:
-                runs.append(ran)
             budget = instruction_budget(request.node)
-            over = budget.exceeded(sum(runs))
-            if (
-                ran is None
-                and budget.instructions is not None
+            over = None
+            if ran is not None:
+                over = budget.exceeded(ran)
+            elif (
+                budget.instructions is not None
                 and isinstance(backend, Esp32Sim)
                 and backend.started
                 and not request.node.stash.get(DID_NOT_PASS, False)
@@ -890,7 +889,7 @@ def board(
             )
             report = backend.report(run=run)
             if budget.instructions is not None:
-                report += "\n" + budget.line(sum(runs) if runs else None)
+                report += "\n" + budget.line(ran)
             request.node.add_report_section("teardown", backend.report_section, report)
             request.node.user_properties.append(
                 (

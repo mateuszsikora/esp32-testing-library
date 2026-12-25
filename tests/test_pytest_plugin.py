@@ -2500,18 +2500,54 @@ import pytest
     result.stderr.fnmatch_lines([f"ERROR: {error}"])
 
 
-def test_the_budget_sums_the_test_s_runs() -> None:
-    from esp32tl.pytest_plugin import InstructionBudget
+# Runs every test twice on the same item, as pytest-rerunfailures runs a failed one again.
+RUN_TWICE = """
+import pytest
+from _pytest.runner import runtestprotocol
 
-    budget = InstructionBudget(10, "esp32tl_instruction_budget = 10")
-    assert budget.exceeded(sum([4, 6])) is None
-    assert budget.line(10) == (
-        "instruction budget: 10 guest instructions, within the budget of 10"
-        " (esp32tl_instruction_budget = 10)"
+@pytest.hookimpl(tryfirst=True)
+def pytest_runtest_protocol(item, nextitem):
+    for _ in range(2):
+        runtestprotocol(item, nextitem=nextitem)
+    return True
+"""
+
+
+@pytest.mark.parametrize(
+    ("link", "outcomes"),
+    [
+        # 600 instructions each: 1_200 together, over a budget neither is over
+        ("", {"failed": 1, "passed": 1}),
+        # the second run passed and has no count, whatever the first came to
+        ("mute", {"failed": 1, "passed": 1, "errors": 1}),
+    ],
+)
+def test_a_test_run_again_is_held_to_its_budget_on_its_own(
+    link_runner: pytest.Pytester,
+    monkeypatch: pytest.MonkeyPatch,
+    link: str,
+    outcomes: dict[str, int],
+) -> None:
+    monkeypatch.setenv("FAKE_LINK", link)
+    monkeypatch.setenv("FAKE_INSTRUCTIONS", "600")
+    budget_ini(link_runner, "1000")
+    link_runner.makeconftest(RUN_TWICE)
+    link_runner.makepyfile(
+        test_fake="""
+attempts = []
+
+def test_hello(board, console):
+    board.power_on()
+    console.expect("Hello world!")
+    attempts.append(1)
+    assert len(attempts) == 2, "the first attempt's failure"
+"""
     )
-    over = budget.exceeded(sum([4, 7]))
-    assert over is not None and over.startswith("the test ran 11 guest instructions, over")
-    assert InstructionBudget(None, "").exceeded(10**15) is None
+    result = link_runner.runpytest_subprocess("-p", "no:cacheprovider", "-rA")
+    result.assert_outcomes(**outcomes)
+    result.stdout.no_fnmatch_line("*the test ran * guest instructions, over*")
+    if link == "mute":
+        result.stdout.fnmatch_lines(["the run ended without the runner's stats, so *"])
 
 
 @pytest.mark.parametrize("with_card", [False, True])

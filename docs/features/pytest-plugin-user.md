@@ -2420,8 +2420,10 @@ The source in brackets is `instruction_budget(N)` when the marker set it. The te
 comes first: a test whose body failed and that also ran over its budget is reported as `FAILED`, with
 its own error, and then as `ERROR` at teardown, with this one; in JUnit XML its `<failure>` comes
 before the `<error>`. A teardown that fails for another reason, as a runner that exited with an
-error or a fixture of the test's own that raised, reports that instead of the budget. The count is over the test's runs; a
-test has one board, and so one run, whose count already holds every boot.
+error or a fixture of the test's own that raised, reports that instead of the budget. A test has one
+board, and so one run, whose count already holds every boot; a test that a plugin runs again after a
+failure is held to its budget each time on its own. Since waiting adds nothing to the count, a budget
+does not catch a test that only idles for longer.
 
 With a budget, the `esp32sim link` section ends with how the test stood against it, also when it
 passed: `instruction budget: 4_567_772 guest instructions, within the budget of 5_000_000_000

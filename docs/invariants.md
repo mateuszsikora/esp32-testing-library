@@ -3435,18 +3435,18 @@ What the firmware shows on the ESP32-S3's RGB panel (`board.display`, protocol 5
   `tests/test_link_protocol.py::test_what_is_not_a_message_of_version_1_is_refused`,
   `tests/test_pytest_plugin.py::test_the_guest_instructions_are_a_user_property_and_in_the_report`,
   `tests/test_pytest_plugin.py::test_a_board_never_powered_on_has_no_count_and_no_budget_to_fail`
-- **346.** A test whose runs together ran more guest instructions than its budget, the closest
+- **346.** A test whose run ran more guest instructions than its budget, the closest
   `instruction_budget` marker's, else `esp32tl_instruction_budget`'s, fails at the end of its
-  teardown, its report showing the run, with a message naming the count, the budget, where it came from and how to
-  raise it; `instruction_budget(None)` takes the budget off, no budget is the default, and serial
-  has none to check. The test's own failure, in its call, is reported first, and stays; an error
-  of another fixture's teardown is reported instead. A run on esp32sim that ends without its
-  `stats` fails a test with a budget that has passed until then. A budget
-  that is not a whole number above 0 is a usage error.
+  teardown, its report showing the run, with a message naming the count, the budget, where it came
+  from and how to raise it; `instruction_budget(None)` takes the budget off, no budget is the
+  default, and serial has none to check. The test's own failure, in its call, is reported first, and
+  stays; an error of another fixture's teardown is reported instead. A run on esp32sim that ends
+  without its `stats` fails a test with a budget that has passed until then. A test run again is
+  held to its budget on its own. A budget that is not a whole number above 0 is a usage error.
   `tests/test_pytest_plugin.py::test_an_instruction_budget_fails_a_test_that_runs_more_at_its_teardown`,
   `tests/test_pytest_plugin.py::test_a_test_that_fails_and_runs_over_its_budget_reports_its_own_failure_first`,
   `tests/test_pytest_plugin.py::test_another_fixture_s_teardown_error_is_reported_instead_of_the_budget`,
   `tests/test_pytest_plugin.py::test_a_run_that_loses_its_stats_does_not_pass_its_budget_unchecked`,
   `tests/test_pytest_plugin.py::test_a_budget_that_is_no_whole_number_is_a_usage_error`,
-  `tests/test_pytest_plugin.py::test_the_budget_sums_the_test_s_runs`,
+  `tests/test_pytest_plugin.py::test_a_test_run_again_is_held_to_its_budget_on_its_own`,
   `tests/test_serial_backend.py::test_an_instruction_budget_does_not_apply_on_serial`
