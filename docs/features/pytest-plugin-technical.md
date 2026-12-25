@@ -303,11 +303,12 @@ are in [models-technical.md](models-technical.md).
    `blocks` against
    ([the SD card's fault rules](#the-sd-cards-fault-rules)).
 
-`Board.flash()` is abstract, as `Board.nvs(namespaces, partition="nvs", *, merge=False)` is:
-`Esp32Sim.flash` reads the runner's flash and `Esp32Sim.nvs` writes it, before the first power-on or
-with the supply off ([flash contents](flash-contents-technical.md)); `Serial.flash` and
-`Serial.nvs` skip. `BoardOff`, in `esp32tl/interfaces/__init__.py`, also covers `nvs` on a board
-that is on. The interface imports `FlashSnapshot` and `Namespaces` by name from `esp32tl.flash`,
+`Board.flash()` is abstract, as `Board.nvs(namespaces, partition="nvs", *, merge=False)` and
+`Board.write_partition(name, data, *, offset=0)` are: `Esp32Sim.flash` reads the runner's flash and
+`Esp32Sim.nvs` and `Esp32Sim.write_partition` write it, before the first power-on or with the supply
+off ([flash contents](flash-contents-technical.md)); `Serial.flash`, `Serial.nvs` and
+`Serial.write_partition` skip. `BoardOff`, in `esp32tl/interfaces/__init__.py`, also covers `nvs`
+and `write_partition` on a board that is on. The interface imports `FlashSnapshot` and `Namespaces` by name from `esp32tl.flash`,
 because inside the class `flash` is the method.
 
 `Console.tap` delegates to the backend's `tap_console`. Both backends reuse `Uart.tap`'s file

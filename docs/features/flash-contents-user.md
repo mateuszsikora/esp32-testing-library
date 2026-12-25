@@ -1,9 +1,10 @@
 # Flash contents from a test
 
 `board.nvs()` gives the firmware configuration before it boots, or while the board is off between
-two boots, and `board.flash()` reads back what
-the firmware has written. The test names a partition in the build's own table and supplies or reads
-namespaces and keys. esp32tl knows their NVS types, not what those keys mean to a product.
+two boots, `board.write_partition()` puts the test's own bytes into any unencrypted partition at the
+same moments, and `board.flash()` reads back what the firmware has written. The test names a
+partition in the build's own table and supplies or reads namespaces and keys, or bytes. esp32tl
+knows their NVS types, not what those keys or bytes mean to a product.
 
 ## Supply NVS before power-on
 
@@ -83,6 +84,81 @@ The write takes none of the board's time: `board.now` stands where it was, in th
 `power_off()` or after a wait with the board off. `board.flash()` reads the new partition at once.
 While the board is on, `board.nvs(...)` is refused: the firmware could be writing the same flash.
 
+## Write bytes into a partition
+
+`board.write_partition(name, data, *, offset=0)` writes `data`, as it is, into the partition `name`
+of the build's table, `offset` bytes from the partition's start: the first part of an app image in
+an OTA slot, a file system image, a calibration block, or an NVS image made elsewhere. It works when
+`board.nvs` does: before the first power-on, and while the board is off after `board.power_off()`.
+
+```python
+from esp32tl import u32
+
+
+def test_resumes_the_download(board, image_bytes, checkpoint):
+    # the slot holds what a download wrote up to its checkpoint, and NVS says how far it got
+    board.write_partition("ota_1", image_bytes[:checkpoint])
+    board.nvs({"ota": {"written": u32(checkpoint)}}, merge=True)
+    board.power_on()
+    board.console.expect_exact("ota: resuming at")  # the firmware's own message
+```
+
+Only the bytes of `data` change. The rest of the partition keeps what it holds: before the first
+power-on, what the build flashes there and what the test wrote before; after a power-off, what the
+firmware left in the flash. Nothing is erased around the bytes, so a write that should leave the
+rest of a partition erased writes the `0xff` bytes itself, for example
+`data.ljust(size, b"\xff")` with `size` the partition's size in the build's table
+(`partitions.csv`); after the first power-on `board.flash().table[name].size` gives it too.
+
+Writes apply in the order the test makes them, `board.nvs` and `board.write_partition` alike: where
+two overlap, the later one's bytes are there. A `board.nvs` call writes its whole partition, so it
+goes over every earlier `write_partition` into that partition; a `write_partition` after it goes over
+part of the NVS image, and a `board.nvs(..., merge=True)` after a `write_partition` reads the values
+of the NVS that write left. Before the first power-on, the runner starts with the build's files, then
+each write in that order; a later `board.nvs` for the same partition takes the place of the earlier
+one, at the end of the order. After a power-off each write goes into the flash at the call, takes
+none of the board's time, and `board.flash()` reads it at once.
+
+Each write before the first power-on gets a file of its own beside `dut.log`, named by its offset
+from the flash's start, `partition-210000.bin` for the start of a partition at `0x210000`, then
+`partition-210000-2.bin` for a second write at the same offset. A write between two boots gets
+`partition-210000-t2000000000.bin`, by the board's time, as `board.nvs` does. The build's own files
+are never edited. A test that writes a partition and never powers on fails teardown, as one that
+supplies NVS does: `esp32sim: the test set up the partition 'ota_1' and never called
+board.power_on(): it ran no firmware`. The run report records the call with the size and offset
+and without the bytes: `board.write_partition('ota_1', <1048576 bytes>, offset=0x0)`.
+
+An app image from another build that the firmware is to boot needs its ELF named with
+`board.bluetooth.add_elf(path)` on a run with the [`bt` fixture](bluetooth-peer-user.md), as after an
+update the firmware downloads itself. A slot boots once the OTA data selects it, which a test can
+write too, into the `otadata` partition; [`board.flash().ota()`](#read-the-flash-of-a-run) reads it
+back.
+
+`board.write_partition(...)` is supported on esp32sim only. On serial it skips with
+`serial: partition contents cannot be written on this backend`.
+
+### Errors when writing bytes
+
+- While the board is on: `BoardOff: board.write_partition: the board is on: call board.power_off() first, and write the flash while it is off`.
+- Once the run has ended: `RunEnded`, which says when and why.
+- Missing partition: `BackendError: the build has no partition 'ota_1': it has nvs, phy_init, factory`.
+- More bytes than the partition holds from `offset`: `BackendError: board.write_partition: 3 bytes at 0x5ffe end past partition 'settings', of 0x6000 bytes`.
+- A partition the table marks encrypted: `BackendError: board.write_partition: partition 'NAME' is marked encrypted, and esp32tl writes unencrypted partitions only`.
+  A read-only one is written: the flag stops the firmware, not the flasher.
+- Empty `data`: `ValueError: board.write_partition: no bytes to write`; a negative `offset`:
+  `ValueError: board.write_partition: offset -1 is before the partition`.
+- `data` that is not `bytes`, `bytearray` or `memoryview`: `TypeError: board.write_partition: data must be bytes, not str`;
+  an `offset` that is not an `int`: `TypeError: board.write_partition: offset must be an int, not float`.
+- On an ESP32-P4, bytes before the first power-on that start with an app image for the chip's other
+  silicon revision: the runner refuses the file as it starts, so the run ends there, with
+  `was built for ESP32-P4 rev` in its last output. After a power-off the runner writes them
+  unchecked.
+- From a handler of the test's, as the broker's `on_publish`: `RuntimeError`, as for the
+  [board's other calls](esp32sim-backend-user.md).
+- The runner refused the write: `BackendError: board.write_partition: the runner cannot write the flash: ERROR`.
+
+A refused write leaves nothing for the runner and writes nothing into the flash of a run.
+
 ## Choose the type the firmware reads
 
 Import the integer constructors from `esp32tl`:
@@ -161,7 +237,7 @@ A test can read it at any time from `board.power_on()` on, as often as it likes:
 
 - **While the board stands still.** The board's time does not move, and neither does `board.now`:
   the runner writes its flash in the turn the test holds it at. At time 0, before the firmware's
-  first instruction, the flash holds the build and the NVS the test supplied.
+  first instruction, the flash holds the build and the NVS and bytes the test wrote.
 - **After `board.reset()` or `board.power_off()`.** The flash keeps what the firmware wrote through
   both, and reads the same with the supply off. `power_off()` comes into effect at the next wait,
   and a read in between sees the same flash.
@@ -231,7 +307,7 @@ and break the run ([decision](../decisions/harness.md#a-real-board-does-not-read
 
 ### Errors when reading
 
-- Before power-on: `BoardOff: board.flash: read the flash after board.power_on(): until then it holds the build and the test's NVS`.
+- Before power-on: `BoardOff: board.flash: read the flash after board.power_on(): until then it holds the build and what the test wrote into it`.
 - Missing partition: `ValueError: the build has no partition 'x': it has nvs, phy_init, factory`, as
   `board.nvs` says it. `ota()` on a build without one: `ValueError: the build has no OTA data partition: it has nvs, phy_init, factory`.
 - `nvs()` on another kind of partition, or an encrypted one: `ValueError: board.flash: partition 'factory' is not unencrypted NVS`.
@@ -247,4 +323,5 @@ Each read adds `board.flash()` to the run's report, without what it read.
 - [Flash contents: how it works](flash-contents-technical.md).
 - [Validation firmware](validation-firmware-user.md#ota_state): the firmware used to test OTA.
 - [Validation firmware](validation-firmware-user.md#nvs_reader): the firmware used to test NVS.
+- [The raw-write decision](../decisions/harness.md#boardwrite_partition-writes-raw-bytes-into-a-named-partition-in-the-order-of-the-tests-writes).
 - [The partition-name decision](../decisions/harness.md#flash-contents-besides-the-build-go-into-a-partition-of-the-builds-own-table-by-name).

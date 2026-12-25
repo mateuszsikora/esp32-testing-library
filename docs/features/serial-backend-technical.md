@@ -106,7 +106,8 @@ the same indirect parametrisation. See [the user contract](serial-backend-user.m
    before reading a recording or constructing a model. Their clock/world callbacks are lazy;
    serial never creates a `GnssReceiver` or modem model. The modem adapter has a local `Lines`
    object for its interface contract, but no model attaches or drives it. `SdCard.insert` skips
-   before reading an image, and `nvs` skips before generating or writing a partition.
+   before reading an image, `nvs` before generating or writing a partition, and `write_partition`
+   before writing one.
    GPIO fixture access skips after checking the profile has lines. Physical peripherals operate
    independently: the harness has no transport to their wires. Console tapping reuses `Uart.tap`
    through `_console`, sharing `log` and the file map, which reserves reference and flash files.
@@ -172,6 +173,7 @@ run log: the tap, power-on and wait steps, and received console lines.
 | `wifi` | A `Wifi` made on first access with the backend's `asked`, on no link: `access_point` and `nearby` ask for a `model` source on `wifi`, which the declaration gives serial only as `real`, so they skip |
 | `bluetooth` | `_get_bluetooth()` asks `_asked` for `Request("bluetooth", source="model")`, which the declaration does not give serial, so it skips; were it given, `BackendError: serial: the chip's Bluetooth has no interface on this backend` |
 | `nvs(namespaces, partition="nvs", *, merge=False)` | Skip: hardware NVS replacement is unsupported, with or without `merge` |
+| `write_partition(name, data, *, offset=0)` | Skip: `serial: partition contents cannot be written on this backend`, before anything is checked |
 | `flash()` | Skip: reading a real board's flash is unsupported ([decision](../decisions/harness.md#a-real-board-does-not-read-its-flash-the-test-skips)) |
 | `tap_console(path)` | Console `Tap` via `Uart.tap`; before power-on, with path collision checks |
 | `set_up()` | `the tap of console` when tapped, otherwise empty |

@@ -3032,6 +3032,24 @@ def test_nvs_without_power_on_fails_teardown(fake_runner: pytest.Pytester) -> No
     )
 
 
+def test_a_partition_write_without_power_on_fails_teardown(fake_runner: pytest.Pytester) -> None:
+    import struct
+
+    table = fake_runner.path / "build/partition_table/partition-table.bin"
+    table.write_bytes(struct.pack("<HBBII16sI", 0x50AA, 0, 0x11, 0x110000, 0x100000, b"ota_1", 0))
+    fake_runner.makepyfile(
+        test_fake='def test_slot(board): board.write_partition("ota_1", b"image")'
+    )
+    result = fake_runner.runpytest_subprocess("-p", "no:cacheprovider")
+    result.assert_outcomes(passed=1, errors=1)
+    result.stdout.fnmatch_lines(
+        [
+            "*the test set up the partition 'ota_1' and never called"
+            " board.power_on(): it ran no firmware*"
+        ]
+    )
+
+
 def test_an_sd_card_on_a_chip_without_spi_pins_skips_the_test(
     fake_runner: pytest.Pytester, monkeypatch: pytest.MonkeyPatch
 ) -> None:

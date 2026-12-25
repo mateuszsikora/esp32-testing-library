@@ -75,7 +75,7 @@ from multiprocessing.context import SpawnProcess
 from multiprocessing.synchronize import Event as ProcessEvent
 from pathlib import Path
 from types import MappingProxyType
-from typing import NoReturn, TypeVar
+from typing import NamedTuple, NoReturn, TypeVar
 
 from pytest_embedded.dut import Dut
 from pytest_embedded.log import DuplicateStdoutPopen, MessageQueue
@@ -252,6 +252,16 @@ def bluetooth_failed(at: int, line: str) -> str:
 
 class BackendError(Exception):
     """What keeps the backend from starting, said so that the reader knows what to do."""
+
+
+class FlashWrite(NamedTuple):
+    """A write of the test's into the flash before the first power-on, as `board.nvs` or
+    `board.write_partition` leaves it for the runner's `--flash-at`: `what` it set up, for the
+    never-powered-on check, the `offset` from the flash's start, and the file that holds it."""
+
+    what: str
+    offset: int
+    path: Path
 
 
 def runtime_path(kind: str, chip: str = "esp32") -> Path:
@@ -689,7 +699,9 @@ class Esp32Sim(Board):
         # Refused here, at setup: a flash smaller than the build's header would only show as a
         # chip that reboots until the test's timeout.
         self.flash_mb = runner_flash_mb(profile, self.app)
-        self._nvs: dict[str, tuple[int, Path]] = {}
+        # What the test wrote into the flash before the first power-on, in the order it wrote it:
+        # the runner's --flash-at files after the build's, a later one over an earlier one.
+        self._flash_writes: list[FlashWrite] = []
         self._runner, self._rom = runner_path(), rom_path(profile.chip, self.app)
         # What the guest printed on its console, as the link brings it, and cut into lines.
         self.console_output = bytearray()
@@ -1097,33 +1109,118 @@ class Esp32Sim(Board):
                 merged.setdefault(name, {}).update(keys)
             namespaces = merged
         image = flash.nvs_image(namespaces, entry.size)
+        self._write_flash(
+            "board.nvs",
+            call,
+            f"nvs-{entry.offset:x}",
+            entry.offset,
+            image,
+            f"the NVS partition {partition!r}",
+            replaces=True,
+        )
+
+    def write_partition(
+        self, name: str, data: bytes | bytearray | memoryview, *, offset: int = 0
+    ) -> None:
+        """Write `data` into the partition `name` of the build's table, `offset` bytes from its
+        start, before the first power-on or while the board is off after `power_off()`. Only those
+        bytes change: the rest of the partition keeps what it holds, before the first power-on the
+        build's contents and the test's earlier writes, after a power-off the flash as the firmware
+        left it. Nothing is erased around them. Writes of this call and of `nvs` apply in the order
+        the test made them, so where two overlap the later one's bytes are there. The bytes go as
+        they are: esp32tl does not check what they hold, and only the runner of an ESP32-P4 refuses,
+        as it starts, an image for the chip's other silicon revision."""
+        refuse_board("board.write_partition")
+        if not isinstance(data, bytes | bytearray | memoryview):
+            raise TypeError(f"board.write_partition: data must be bytes, not {type(data).__name__}")
+        if isinstance(offset, bool) or not isinstance(offset, int):
+            raise TypeError(
+                f"board.write_partition: offset must be an int, not {type(offset).__name__}"
+            )
+        data = bytes(data)
+        if offset < 0:
+            raise ValueError(f"board.write_partition: offset {offset} is before the partition")
+        if not data:
+            raise ValueError("board.write_partition: no bytes to write")
+        call = f"board.write_partition({name!r}, <{len(data)} bytes>, offset={offset:#x})"
+        if self.powered:
+            raise BoardOff(
+                "board.write_partition: the board is on: call board.power_off() first, and write"
+                " the flash while it is off"
+            )
+        if self.started:
+            self._hold.check(call)
+        found = self._partition_table("board.write_partition")
+        if name not in found:
+            raise BackendError(flash.no_partition(name, found))
+        entry = found[name]
+        if entry.flags & flash.FLAG_ENCRYPTED:
+            raise BackendError(
+                f"board.write_partition: partition {name!r} is marked encrypted, and esp32tl"
+                " writes unencrypted partitions only"
+            )
+        if offset + len(data) > entry.size:
+            raise BackendError(
+                f"board.write_partition: {len(data)} bytes at {offset:#x} end past partition"
+                f" {name!r}, of {entry.size:#x} bytes"
+            )
+        at = entry.offset + offset
+        self._write_flash(
+            "board.write_partition",
+            call,
+            f"partition-{at:x}",
+            at,
+            data,
+            f"the partition {name!r}",
+            replaces=False,
+        )
+
+    def _write_flash(
+        self,
+        name: str,
+        call: str,
+        stem: str,
+        offset: int,
+        data: bytes,
+        what: str,
+        *,
+        replaces: bool,
+    ) -> None:
+        """Put `data` at `offset` of the flash, from the board's call `name`, logged as `call`:
+        before the first power-on, into a file of the run's directory that the runner's
+        `--flash-at` will name after every earlier write, `what` saying what it set up; after it,
+        into the runner's flash now. `stem` names the file; `replaces`, the image of a whole
+        partition, reuses the file of the same stem before the first power-on, and the earlier
+        write of that file goes."""
         # The offset is a safe filename even when a partition's label contains path separators. A
         # write between boots gets a file of its own, by the board's time and, for a second one in
         # the same instant, a count, so that the image the runner started with stays what its
-        # --flash-at names, and each write's image stays.
+        # --flash-at names, and each write's image stays. So does each write before the first
+        # power-on that does not replace a whole partition: an earlier one stays under it.
         run = Path(self.dut.logfile).parent
-        path = run / f"nvs-{entry.offset:x}.bin"
         if self.started:
-            stem = f"nvs-{entry.offset:x}-t{self._hold.now}"
-            path, count = run / f"{stem}.bin", 1
+            stem = f"{stem}-t{self._hold.now}"
+        path, count = run / f"{stem}.bin", 1
+        if self.started or not replaces:
             while path.exists():
                 count += 1
                 path = run / f"{stem}-{count}.bin"
-        path.write_bytes(image)
+        path.write_bytes(data)
         if not self.started:
-            self._nvs[partition] = (entry.offset, path)
+            self._flash_writes = [w for w in self._flash_writes if w.path != path]
+            self._flash_writes.append(FlashWrite(what, offset, path))
             self.log.test(0, call)
             return
-        ack = self._hold.write_flash(entry.offset, str(path))
+        ack = self._hold.write_flash(offset, str(path))
         if ack is None:
             self._hold.check(call)
         elif ack.error is not None:
-            raise BackendError(f"board.nvs: the runner cannot write the flash: {ack.error}")
+            raise BackendError(f"{name}: the runner cannot write the flash: {ack.error}")
         self.log.test(self._hold.now, call)
 
     def _partition_now(self, entry: Partition) -> bytes:
         """What the partition `entry` holds now: before the first power-on, what the runner would
-        start with, the build's files and the test's NVS images over them; after it, the
+        start with, the build's files and the test's writes over them; after it, the
         runner's flash."""
         if self.started:
             contents = self._flash_now("board.nvs", "dump the flash to merge over it")
@@ -1131,7 +1228,9 @@ class Esp32Sim(Board):
         end = entry.offset + entry.size
         # erased, where nothing is flashed
         current = bytearray(b"\xff" * entry.size)
-        images = [(f.offset, f.path) for f in self.app.flash_files] + list(self._nvs.values())
+        images = [(f.offset, f.path) for f in self.app.flash_files] + [
+            (w.offset, w.path) for w in self._flash_writes
+        ]
         for offset, image in images:
             if offset >= end:
                 continue
@@ -1156,7 +1255,7 @@ class Esp32Sim(Board):
         if not self.started:
             raise BoardOff(
                 "board.flash: read the flash after board.power_on(): until then it holds the build"
-                " and the test's NVS"
+                " and what the test wrote into it"
             )
         table = self._partition_table("board.flash")
         contents = self._flash_now("board.flash")
@@ -1207,7 +1306,7 @@ class Esp32Sim(Board):
         if self._bluetooth.tapped is not None:
             set_up.append("the tap of bluetooth")
 
-        set_up += [f"the NVS partition {name!r}" for name in self._nvs]
+        set_up += list(dict.fromkeys(w.what for w in self._flash_writes))
         return set_up
 
     @property
@@ -1408,7 +1507,7 @@ class Esp32Sim(Board):
                 psram_mb=self.profile.psram_mb,
                 sd_card=self._sd_card,
                 i2c=tuple(self._i2c.values()),
-                extra_flash=tuple(self._nvs.values()),
+                extra_flash=tuple((w.offset, w.path) for w in self._flash_writes),
                 wifi=self._wifi,
                 bluetooth=self._bluetooth,
                 realtime=self.clock == recording.WALL,

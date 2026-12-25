@@ -315,8 +315,9 @@ While the board's supply is off, the peer can write a file into the flash in its
 the run's time does not move. With the supply on the message is a protocol error, `flash_write with
 the supply on`, and the run ends with exit code 3.
 [The protocol](../protocol.md#525-flash_write-and-flash_write_ack-ext-278) has the rules; the
-`esp32sim` backend's way in is [`board.nvs(...)` between two
-boots](flash-contents-user.md#change-nvs-between-two-boots).
+`esp32sim` backend's ways in are [`board.nvs(...)` between two
+boots](flash-contents-user.md#change-nvs-between-two-boots) and
+[`board.write_partition(...)`](flash-contents-user.md#write-bytes-into-a-partition).
 
 With `--realtime` the run follows wall time, for a peer with a real device at the far end of a
 route: its `hello` says `clock: wall`, it waits for wall time at each block point before the peer's

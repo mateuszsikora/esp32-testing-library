@@ -310,6 +310,8 @@ def test_serial_capabilities_skip_at_the_call(pytester: pytest.Pytester, local: 
             board.i2c("main").device(0x20)
         def test_nvs(board):
             board.nvs({"config": {"host": "test"}})
+        def test_write_partition(board):
+            board.write_partition("nvs", b"raw")
 
         def test_flash(board):
             board.flash()
@@ -397,7 +399,7 @@ def test_serial_capabilities_skip_at_the_call(pytester: pytest.Pytester, local: 
     """)
     )
     result = run_serial(pytester, "-rs")
-    result.assert_outcomes(skipped=36)
+    result.assert_outcomes(skipped=37)
     result.stdout.fnmatch_lines(
         [
             "*serial: uart.gnss takes no model source on this backend, only real*",
@@ -409,6 +411,7 @@ def test_serial_capabilities_skip_at_the_call(pytester: pytest.Pytester, local: 
             "*serial: sd_card takes no model source on this backend, only real*",
             "*serial: i2c.main takes no model source on this backend*",
             "*serial: NVS contents cannot be configured on this backend*",
+            "*serial: partition contents cannot be written on this backend*",
             "*serial: flash contents cannot be read on this backend*",
             "*serial: uart.modem takes no model source on this backend, only real*",
             "*serial: uart.modem takes no replay source on this backend, only real*",

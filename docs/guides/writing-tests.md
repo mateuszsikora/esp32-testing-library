@@ -149,6 +149,10 @@ the first `board.power_on()`:
   A second call for the same partition replaces the first, or with `merge=True` goes over it and
   over what the build or the firmware left ([flash
   contents](../features/flash-contents-user.md#change-nvs-between-two-boots)).
+- `board.write_partition(name, data, offset=0)` too, with the same `BoardOff` under its own name.
+  Its bytes go over that part of the partition only, and it and `board.nvs` apply in the order the
+  test calls them ([write bytes into a
+  partition](../features/flash-contents-user.md#write-bytes-into-a-partition)).
 - A card in the SD card slot and the levels on the lines can be given before power-on, and changed
   at any time after it.
 
@@ -157,6 +161,7 @@ A test that sets something up and never powers on fails at teardown, since it ra
 | Your board has | The test gives it | Shown in |
 |---|---|---|
 | Configuration in NVS | `board.nvs({"namespace": {"key": value}})`, integers with their width, `u16(8883)` from `esp32tl` ([flash contents](../features/flash-contents-user.md)) | `configure_alarm` in the [GPS alarm clock](../../examples/gps_alarm_clock/tests/test_alarm.py), `configure_tracker` in the [position tracker](../../examples/position_tracker/tests/tracker_support.py) |
+| Bytes in a partition: part of an OTA image, a file system image | `board.write_partition("ota_1", data, offset=0)` ([write bytes into a partition](../features/flash-contents-user.md#write-bytes-into-a-partition)) | `tests/test_partition_write.py` |
 | A GNSS receiver | `board.gnss.fix(at=...)`, `move(...)`, `lose_fix()`: a receiver the test describes ([models](../features/models-user.md#the-gnss-receiver)); `replay(path)`: a recording ([replay](../features/replay-user.md)); `real(port)`: a device on a host serial port ([real source](../features/real-source-user.md)) | The model in the [GPS alarm clock](../../examples/gps_alarm_clock/tests/test_alarm.py); a replay in the [SD data logger](../../examples/sd_data_logger/tests/test_logger.py) |
 | An SD card | `board.sd_card.image(size_mb=32).with_text(name, text).build()`, then `board.sd_card.insert(card)`; nothing, for an empty slot ([SD card](../features/pytest-plugin-user.md#the-fixtures)) | [SD data logger](../../examples/sd_data_logger/tests/test_logger.py) |
 | A cellular modem | `board.modem.signal(dbm=...)`, `register()`, `power_off()` and the model's other calls ([modem](../features/modem-user.md)); `board.modem.network()` for the network behind it | The network in the [position tracker](../../examples/position_tracker/tests/tracker_support.py); the model's calls in `tests/test_modem_fixture.py` |

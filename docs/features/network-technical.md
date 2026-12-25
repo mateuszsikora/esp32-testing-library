@@ -1127,14 +1127,14 @@ and `Console._expect`, call `refuse_wait("<call>")` first, which raises `Runtime
 called from <name>: a <kind> must not wait")` while one is set, and below them `HeldClock._settle`,
 which every wait goes through, and `_ask`, under `dump_flash` and `write_flash`, call
 `refuse_wait("the board's clock")`, so that a wait that names itself nowhere above raises too;
-`Esp32Sim.flash`, `nvs`, `reset`, `power_on` and `power_off`, `Console.write` and `sendline`,
-`Wifi.access_point_off` and `access_point_on` (in `_switch`) and `Lines.drive` and `release` call
-`refuse_board`, `… a <kind> must not call the board`. Without them, a wait or a flash request
-would hold the link's thread on the clock's condition until a turn that only that thread can
+`Esp32Sim.flash`, `nvs`, `write_partition`, `reset`, `power_on` and `power_off`, `Console.write` and
+`sendline`, `Wifi.access_point_off` and `access_point_on` (in `_switch`) and `Lines.drive` and
+`release` call `refuse_board`, `… a <kind> must not call the board`. Without them, a wait or a flash
+request would hold the link's thread on the clock's condition until a turn that only that thread can
 bring, and the console's bytes, the access point's switch and a line's level would be stamped with
-the turn the test holds, which the run is past, and fail the link. `_connect` runs `connection_policy` inside
-`handling("the broker's connection_policy", "policy")`; what the policy raises,
-this included, still fails the link as before, since it ends the connection.
+the turn the test holds, which the run is past, and fail the link. `_connect` runs
+`connection_policy` inside `handling("the broker's connection_policy", "policy")`; what the policy
+raises, this included, still fails the link as before, since it ends the connection.
 
 `publish(..., after=)` with a positive `Duration` pushes `(due, order, topic, payload, qos,
 retain)` onto the heap `Broker._scheduled`, `due` being `now() + after`, and logs `mqtt: (test)

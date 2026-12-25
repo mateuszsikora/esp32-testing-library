@@ -111,8 +111,8 @@ precompiled bootloader.
 
 What else comes from the build:
 
-- `board.nvs(...)` and `board.flash()` read the partition table where the build flashes it
-  ([flash contents](flash-contents-user.md)).
+- `board.nvs(...)`, `board.write_partition(...)` and `board.flash()` read the partition table where
+  the build flashes it ([flash contents](flash-contents-user.md)).
 - A tap's `app_sha256` is the SHA-256 of the application image: the `app` entry's file of an
   ESP-IDF build, `firmware.bin` of a PlatformIO one ([taps](run-report-user.md)).
 - The `bt` fixture needs the application's ELF ([esp32sim backend](esp32sim-backend-user.md#bluetooth)).

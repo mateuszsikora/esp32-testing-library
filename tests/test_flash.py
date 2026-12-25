@@ -439,6 +439,192 @@ def test_nvs_partitions_are_independent_and_build_images_are_unchanged(device: E
     assert len(device.set_up()) == 2
 
 
+def flash_at(command: list[str]) -> list[str]:
+    """The `--flash-at` arguments of a runner's `command`, in their order."""
+    return [command[i + 1] for i, arg in enumerate(command) if arg == "--flash-at"]
+
+
+def started_command(device: Esp32Sim, monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """The runner's command line at `device`'s first power-on, the runner not started."""
+    popen = Mock(side_effect=OSError("no executable"))
+    monkeypatch.setattr(esp32sim, "RunnerPopen", popen)
+    with pytest.raises(BackendError, match="cannot start"):
+        device.power_on()
+    return cast(list[str], popen.call_args.args[1])
+
+
+def with_built_app(device: Esp32Sim, contents: bytes) -> Path:
+    """`device` with a build that also flashes `contents` at the start of `factory`."""
+    built = device.app.flash_files[0].path.parent / "app.bin"
+    built.write_bytes(contents)
+    device.app = dataclasses.replace(
+        device.app, flash_files=(*device.app.flash_files, FlashFile(0x20000, built))
+    )
+    return built
+
+
+def test_a_partition_write_before_power_on_goes_over_the_build_at_its_offset_and_no_further(
+    device: Esp32Sim, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    built = with_built_app(device, b"A" * 32)
+    device.write_partition("factory", b"BB", offset=4)
+    run = Path(device.dut.logfile).parent
+    assert (run / "partition-20004.bin").read_bytes() == b"BB"
+    factory = flash.partitions(table_bytes())["factory"]
+    now = device._partition_now(factory)
+    assert now[:32] == b"AAAABB" + b"A" * 26, "the build's bytes on either side stay"
+    assert now[32:] == b"\xff" * (0x100000 - 32), "and nothing past them is erased or written"
+    assert built.read_bytes() == b"A" * 32, "the build's own file is never edited"
+    assert device.set_up() == ["the partition 'factory'"]
+    assert "board.write_partition('factory', <2 bytes>, offset=0x4)" in device.report(run=True)
+    assert flash_at(started_command(device, monkeypatch)) == [
+        f"0x8000={device.app.flash_files[0].path}",
+        f"0x20000={built}",
+        f"0x20004={run / 'partition-20004.bin'}",
+    ]
+    device.close()
+
+
+def test_partition_writes_and_nvs_go_to_the_runner_in_the_order_the_test_made_them(
+    device: Esp32Sim, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run = Path(device.dut.logfile).parent
+    device.write_partition("factory", b"one", offset=0x10)
+    device.nvs({"config": {"host": "first"}}, partition="settings")
+    device.write_partition("settings", b"raw", offset=0x5000)
+    # the same bytes twice: each write keeps a file of its own, the earlier one under the later
+    device.write_partition("factory", b"two", offset=0x10)
+    assert device.set_up() == [
+        "the partition 'factory'",
+        "the NVS partition 'settings'",
+        "the partition 'settings'",
+    ]
+    assert flash_at(started_command(device, monkeypatch))[1:] == [
+        f"0x20010={run / 'partition-20010.bin'}",
+        f"0x11000={run / 'nvs-11000.bin'}",
+        f"0x16000={run / 'partition-16000.bin'}",
+        f"0x20010={run / 'partition-20010-2.bin'}",
+    ]
+    assert (run / "partition-20010.bin").read_bytes() == b"one"
+    assert (run / "partition-20010-2.bin").read_bytes() == b"two"
+    device.close()
+
+
+def test_a_partition_write_over_nvs_wins_and_a_later_nvs_wins_over_it(
+    device: Esp32Sim, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings = flash.partitions(table_bytes())["settings"]
+    device.nvs({"config": {"host": "first"}}, partition="settings")
+    # the last page of an NVS partition is the generator's spare one: bytes there leave the keys
+    device.write_partition("settings", b"raw", offset=0x5000)
+    now = device._partition_now(settings)
+    assert now[0x5000:0x5003] == b"raw"
+    assert flash.nvs_values(now) == {"config": {"host": "first"}}
+    # a merge goes over what the write left, and writes the whole partition anew
+    device.nvs({"config": {"port": u16(1)}}, partition="settings", merge=True)
+    now = device._partition_now(settings)
+    assert now[0x5000:0x5003] == b"\xff" * 3
+    assert flash.nvs_values(now) == {"config": {"host": "first", "port": u16(1)}}
+    run = Path(device.dut.logfile).parent
+    # the replaced NVS image's place in the order goes with it: the new one comes last
+    assert flash_at(started_command(device, monkeypatch))[1:] == [
+        f"0x16000={run / 'partition-16000.bin'}",
+        f"0x11000={run / 'nvs-11000.bin'}",
+    ]
+    device.close()
+
+
+def test_a_merge_reads_an_nvs_image_the_test_wrote_as_bytes(device: Esp32Sim) -> None:
+    device.write_partition("settings", flash.nvs_image({"built": {"k": u8(1)}}, 0x6000), offset=0)
+    device.nvs({"config": {"host": "test"}}, partition="settings", merge=True)
+    image = Path(device.dut.logfile).parent / "nvs-11000.bin"
+    assert flash.nvs_values(image.read_bytes()) == {
+        "built": {"k": u8(1)},
+        "config": {"host": "test"},
+    }
+
+
+def test_a_partition_write_is_refused_when_it_does_not_fit_or_cannot_be_what_the_flash_holds(
+    device: Esp32Sim,
+) -> None:
+    with pytest.raises(BackendError) as unknown:
+        device.write_partition("ota_1", b"x")
+    assert str(unknown.value) == "the build has no partition 'ota_1': it has settings, factory"
+    # up to the last byte of the partition, and not one past it
+    device.write_partition("settings", b"xy", offset=0x6000 - 2)
+    with pytest.raises(BackendError) as past:
+        device.write_partition("settings", b"xyz", offset=0x6000 - 2)
+    assert str(past.value) == (
+        "board.write_partition: 3 bytes at 0x5ffe end past partition 'settings', of 0x6000 bytes"
+    )
+    with pytest.raises(BackendError, match="end past partition 'settings'"):
+        device.write_partition("settings", b"x", offset=0x6000)
+    with pytest.raises(ValueError, match=r"^board.write_partition: offset -1 is before"):
+        device.write_partition("settings", b"x", offset=-1)
+    with pytest.raises(ValueError, match=r"^board.write_partition: no bytes to write$"):
+        device.write_partition("settings", b"")
+    with pytest.raises(TypeError, match=r"^board.write_partition: data must be bytes, not str$"):
+        device.write_partition("settings", cast(bytes, "text"))
+    with pytest.raises(TypeError, match=r"offset must be an int, not bool$"):
+        device.write_partition("settings", b"x", offset=True)
+    # a bytearray or memoryview is bytes as well
+    device.write_partition("settings", bytearray(b"ab"), offset=0x10)
+    device.write_partition("settings", memoryview(b"cd"), offset=0x12)
+    run = Path(device.dut.logfile).parent
+    assert (run / "partition-11010.bin").read_bytes() == b"ab"
+    assert (run / "partition-11012.bin").read_bytes() == b"cd"
+    # read-only is the firmware's restriction, not the flasher's; one marked encrypted is refused
+    table = device.app.flash_files[0].path
+    table.write_bytes(entry("ro", 0x9000, 0x1000, flags=2) + entry("enc", 0xA000, 0x1000, flags=1))
+    device.write_partition("ro", b"x")
+    with pytest.raises(BackendError) as encrypted:
+        device.write_partition("enc", b"x")
+    assert str(encrypted.value) == (
+        "board.write_partition: partition 'enc' is marked encrypted, and esp32tl writes"
+        " unencrypted partitions only"
+    )
+    # a refused write leaves nothing for the runner
+    assert [w.what for w in device._flash_writes] == ["the partition 'settings'"] * 3 + [
+        "the partition 'ro'"
+    ]
+
+
+def test_a_partition_write_on_a_board_that_is_on_is_refused(device: Esp32Sim) -> None:
+    device.process = Mock()
+    device._supply = True
+    with pytest.raises(BoardOff) as on:
+        device.write_partition("settings", b"x")
+    assert str(on.value) == (
+        "board.write_partition: the board is on: call board.power_off() first, and write the"
+        " flash while it is off"
+    )
+
+
+def test_a_partition_write_between_boots_goes_into_the_runner_s_flash_at_its_offset(
+    device: Esp32Sim,
+) -> None:
+    hold = off_between_boots(device, b"")
+    device.write_partition("factory", b"xyz", offset=0x100)
+    device.write_partition("factory", b"abc", offset=0x100)
+    assert hold.written == [(0x20100, b"xyz"), (0x20100, b"abc")]
+    hold.dump_flash.assert_not_called()
+    run = Path(device.dut.logfile).parent
+    assert (run / "partition-20100-t5000000000.bin").read_bytes() == b"xyz"
+    assert (run / "partition-20100-t5000000000-2.bin").read_bytes() == b"abc"
+    assert device.set_up() == [], "the runner has the writes: nothing waits for a run"
+    assert "board.write_partition('factory', <3 bytes>, offset=0x100)" in device.report(run=True)
+    hold.write_flash.side_effect = lambda offset, path: FlashWriteAck(hold.now, f"{path}: refused")
+    with pytest.raises(BackendError) as refused:
+        device.write_partition("factory", b"x")
+    assert str(refused.value).startswith(
+        "board.write_partition: the runner cannot write the flash: "
+    )
+    hold.write_flash.side_effect = lambda offset, path: None
+    hold.check.side_effect = [None, RunEnded("the run ended at 5 s before board.write_partition")]
+    with pytest.raises(RunEnded):
+        device.write_partition("factory", b"x")
+
+
 def test_empty_nvs_partition_is_generated() -> None:
     image = flash.nvs_image({}, 0x3000)
     assert len(image) == 0x3000
