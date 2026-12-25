@@ -245,7 +245,9 @@ at the call in the test. UART peripherals and the SD card are physical parts; th
 replace them. Only the console can be tapped. Merely requesting `modem` on a profile with that UART does not
 select a model or skip the test; requesting its model, replay or tap skips at that call.
 `board.nvs(...)` skips with `serial: NVS contents cannot be configured on this backend`, with or
-without `merge=True`; it does not generate or flash a replacement partition. `board.flash()` skips
+without `merge=True`; it does not generate or flash a replacement partition.
+`board.write_partition(...)` skips with `serial: partition contents cannot be written on this
+backend`, and flashes nothing either. `board.flash()` skips
 with `serial: flash contents cannot be read on this backend`: reading it would put the chip in
 download mode and break the run. Examples:
 

@@ -628,6 +628,11 @@ class Serial(Board):
     def nvs(self, namespaces: Namespaces, partition: str = "nvs", *, merge: bool = False) -> None:
         self._skip("serial: NVS contents cannot be configured on this backend")
 
+    def write_partition(
+        self, name: str, data: bytes | bytearray | memoryview, *, offset: int = 0
+    ) -> None:
+        self._skip("serial: partition contents cannot be written on this backend")
+
     def flash(self) -> FlashSnapshot:
         self._skip("serial: flash contents cannot be read on this backend")
 

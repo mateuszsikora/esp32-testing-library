@@ -1293,6 +1293,21 @@ that references to its number keep their meaning.
     `runner/src/session/tests.rs::a_flash_write_with_the_supply_on_is_a_protocol_error`,
     `tests/test_boardlink.py::test_a_flash_write_goes_out_after_the_board_s_switches_of_the_turn`,
     `tests/test_clock.py::test_a_flash_write_is_answered_in_the_turn_the_link_is_held_at_and_moves_no_time`
+- **344.** `board.write_partition` changes only the bytes it is given, at its offset within the named
+  partition: the build's bytes, the test's earlier writes and what the firmware left stay on either
+  side, and nothing is erased. The test's writes into the flash, `board.nvs` and
+  `board.write_partition` alike, apply in the order the test made them, before the first power-on
+  as after a power-off, so where two overlap the firmware reads the later one; a merge reads what
+  the writes before it left. A write that does not fit in the partition, into an unknown or an
+  encrypted one, or with the board on, is refused and leaves nothing for the runner.
+  `tests/test_flash.py::test_a_partition_write_before_power_on_goes_over_the_build_at_its_offset_and_no_further`,
+  `tests/test_flash.py::test_partition_writes_and_nvs_go_to_the_runner_in_the_order_the_test_made_them`,
+  `tests/test_flash.py::test_a_partition_write_over_nvs_wins_and_a_later_nvs_wins_over_it`,
+  `tests/test_flash.py::test_a_merge_reads_an_nvs_image_the_test_wrote_as_bytes`,
+  `tests/test_flash.py::test_a_partition_write_is_refused_when_it_does_not_fit_or_cannot_be_what_the_flash_holds`,
+  `tests/test_partition_write.py::test_the_later_of_nvs_and_a_partition_write_is_what_the_firmware_reads`,
+  `tests/test_partition_write.py::test_a_write_after_a_power_off_reaches_the_next_boot_and_leaves_the_rest_of_the_flash`,
+  `tests/test_partition_write.py::test_a_partition_write_on_a_board_that_is_on_is_refused`
 
 ## Request matching
 

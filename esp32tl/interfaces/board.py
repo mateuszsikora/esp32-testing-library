@@ -564,6 +564,11 @@ class Board(ABC):
     ) -> None: ...
 
     @abstractmethod
+    def write_partition(
+        self, name: str, data: bytes | bytearray | memoryview, *, offset: int = 0
+    ) -> None: ...
+
+    @abstractmethod
     def flash(self) -> FlashSnapshot: ...
 
     @abstractmethod

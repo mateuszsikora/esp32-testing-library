@@ -300,6 +300,9 @@ prints `persistence: restarting` and calls `esp_restart()`; on every other boot 
 reads `boots` from its flash, and `tests/test_nvs_between_boots.py` writes `note` and `boots` with
 `board.nvs(...)`, before power-on and between two boots
 ([flash contents](flash-contents-user.md#change-nvs-between-two-boots)).
+`tests/test_partition_write.py` writes them as an NVS image of raw bytes with
+`board.write_partition(...)`, and bytes at the end of `factory`
+([write bytes into a partition](flash-contents-user.md#write-bytes-into-a-partition)).
 
 ## `ota_state`
 

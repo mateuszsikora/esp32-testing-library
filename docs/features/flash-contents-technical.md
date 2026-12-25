@@ -15,8 +15,8 @@
    resolves the requested name and requires type 1, subtype 2, flags 0.
    With `merge`, `_partition_now(entry)` gives the partition's bytes now, and `flash.nvs_values`
    reads them: before the first power-on, `0xff` over the partition's range with every flash file of
-   the build, then every image in `_nvs`, copied over it where it overlaps, as the runner's
-   `--flash-at` order would leave it; after it, the slice of the runner's flash that `_flash_now`
+   the build, then every file in `_flash_writes`, `board.nvs`'s and `board.write_partition`'s, copied
+   over it in that order where it overlaps, as the runner's `--flash-at` order would leave it; after it, the slice of the runner's flash that `_flash_now`
    reads through a `flash_dump`, as `flash()` does. `flash.nvs_types` first lists the keys that
    hold values of two types, which NVS keeps apart and `nvs_values` reads as the later one: one
    the test's mapping does not name is a `BackendError`, before anything is written. The test's
@@ -35,14 +35,18 @@
    because this adapter uses its Python API and a version-specific key adapter (below).
    `InputError` and `InsufficientSizeError` become `ValueError` with the original error as cause.
    Success must produce exactly the partition's size; this check also detects malformed output.
-4. The backend writes the image beside `dut.logfile` as `nvs-<offset in lowercase hex>.bin`,
-   for example `nvs-9000.bin`. The offset avoids interpreting the partition label as a path.
-   Before the first power-on, `_nvs` maps each partition name to `(offset, path)`; replacing a call
-   replaces that mapping only after generation and writing succeed. No file from the build is
-   modified.
-5. At power-on `runner_command(extra_flash=tuple(self._nvs.values()))` adds these `--flash-at`
-   arguments after all build files. The runner applies them in order. Teardown keeps the
-   files; the runner does not write emulated flash changes back to them.
+4. `_write_flash`, shared with `write_partition` (below), writes the image beside `dut.logfile`
+   as `nvs-<offset in lowercase hex>.bin`, for example `nvs-9000.bin`. The offset avoids
+   interpreting the partition label as a path. Before the first power-on, `_flash_writes` lists
+   every write of the test's as a `FlashWrite(what, offset, path)`, in the order of the calls; an
+   NVS image reuses its partition's file, so `_write_flash` drops the earlier `FlashWrite` of that
+   file and appends the new one, only after generation and writing succeed. No file from the build
+   is modified.
+5. At power-on `runner_command(extra_flash=...)` adds the `(offset, path)` of each `FlashWrite` as
+   `--flash-at` arguments after all build files, in the list's order. The runner writes them into
+   its flash in the order of its command line (`runner/src/main.rs`), so where two overlap the later
+   one's bytes are there. Teardown keeps the files; the runner does not write emulated flash changes
+   back to them.
 6. Once the runner has started, the board off, `HeldClock.write_flash(offset, path)` instead: as
    `dump_flash` does for a read (below), it waits for a held turn and hands `FlashWrite(offset,
    path)` to the link's thread through `_hold_turn`. `BoardLink._held` sends the turn's board inputs
@@ -54,13 +58,32 @@
    no answer, the run having ended meanwhile, is `RunEnded` from `check`. The image is
    `nvs-<offset>-t<now>.bin`, `now` the held clock's in nanoseconds, with `-2`, `-3` and on before
    `.bin` for a later write in the same instant, so that the file of step 4, which the runner's
-   `--flash-at` names, keeps what the run started with, and each write's image stays. `_nvs` is
-   not touched: the runner read its `--flash-at` files at its start.
+   `--flash-at` names, keeps what the run started with, and each write's image stays.
+   `_flash_writes` is not touched: the runner read its `--flash-at` files at its start.
 
-`set_up()` includes each NVS partition of `_nvs` so the plugin's existing never-powered-on check
-covers NVS too. `RunLog` records `board.nvs(partition='NAME')`, with `, merge=True` when given, at
+`set_up()` includes what each `FlashWrite` set up, once each, `the NVS partition 'nvs'` or
+`the partition 'ota_1'`, so the plugin's existing never-powered-on check covers both calls. `RunLog` records `board.nvs(partition='NAME')`, with `, merge=True` when given, at
 time zero before the first power-on and at the held clock's `now` after it, without keys or
 values.
+
+`Esp32Sim.write_partition(name, data, *, offset=0)` takes the same way with bytes the test gives:
+
+1. It refuses `data` that is not `bytes`, `bytearray` or `memoryview` and an `offset` that is not an
+   `int` (`TypeError`), then a negative `offset` and empty `data` (`ValueError`), before it looks at
+   the board. Then, as `nvs`: `BoardOff` with the supply on, `HeldClock.check` once the runner has
+   started, and the table through `_partition_table`.
+2. `name` must be in the table, and the entry must not have the encrypted flag
+   (`flash.FLAG_ENCRYPTED`, bit 0); the read-only flag (bit 1) is accepted. `offset + len(data)` must
+   be at most the entry's size.
+3. `_write_flash` writes the bytes, as they are, at `entry.offset + offset` from the flash's start.
+   The file is `partition-<that offset>.bin`; a second write at the same offset before the first
+   power-on gets `-2`, `-3` and on before `.bin`, since each write stays in `_flash_writes`, an
+   earlier one under a later one. Between two boots the file is `partition-<offset>-t<now>.bin`,
+   and it goes to the runner as `nvs`'s does in step 6.
+
+Nothing reads the partition's other bytes or erases them: the runner's `write_flash` (protocol 5.25)
+and `--flash-at` change only the bytes of the file. The run log records
+`board.write_partition('NAME', <N bytes>, offset=0xOFFSET)` without the bytes.
 
 Reading goes the other way:
 
@@ -191,6 +214,11 @@ The backend raises `BackendError`:
 | `board.nvs: cannot read the partition table of BUILD at OFFSET: ERROR` | File access or partition parsing failed; `OFFSET` as `0x8000` |
 | `the build has no partition 'NAME': it has NAMES` | Unknown name, with every available name in table order |
 | `board.nvs: partition 'NAME' must be unencrypted, writable NVS` | Type/subtype is not data/NVS, or any flag is set |
+| `board.write_partition: the board is on: call board.power_off() first, and write the flash while it is off` (`BoardOff`) | The supply is on |
+| `board.write_partition: the runner cannot write the flash: ERROR` | `flash_write_ack` with an `error` |
+| `board.write_partition: N bytes at OFFSET end past partition 'NAME', of SIZE bytes` | `offset + len(data)` past the partition's end; `OFFSET` and `SIZE` in hex |
+| `board.write_partition: partition 'NAME' is encrypted, and the test's bytes would reach the flash as they are, not encrypted` | The entry has the encrypted flag |
+| `board.write_partition: BUILD/flasher_args.json names no partition table`, `board.write_partition: no file of BUILD is flashed at OFFSET`, `board.write_partition: cannot read the partition table of BUILD at OFFSET: ERROR` | As for `board.nvs` |
 
 Validation raises `TypeError` for unsupported values or non-integer constructor arguments,
 `ValueError` for out-of-range integers, bad names, NUL in strings, invalid tables, bad partition
@@ -204,6 +232,9 @@ sizes and generator failures. Messages include:
 - `NVS partition size must be a multiple of 4096 and at least 12288 bytes`.
 - `NVS generator failed: ERROR` with the generator's exception message.
 - `NVS generator wrote ACTUAL bytes, expected SIZE`.
+- `board.write_partition: offset N is before the partition` and `board.write_partition: no bytes to write`
+  (`ValueError`); `board.write_partition: data must be bytes, not TYPE` and
+  `board.write_partition: offset must be an int, not TYPE` (`TypeError`).
 
 Image file I/O errors propagate as `OSError`. No runner is started by `nvs()`.
 
@@ -211,7 +242,7 @@ Reading adds:
 
 | Raised | Message | Cause |
 |---|---|---|
-| `BoardOff` | `board.flash: read the flash after board.power_on(): until then it holds the build and the test's NVS` | Runner not started |
+| `BoardOff` | `board.flash: read the flash after board.power_on(): until then it holds the build and what the test wrote into it` | Runner not started |
 | `BackendError` | `board.flash: BUILD/flasher_args.json names no partition table`, `board.flash: no file of BUILD is flashed at OFFSET`, `board.flash: cannot read the partition table of BUILD at OFFSET: ERROR` | As for `board.nvs` |
 | `BackendError` | `board.flash: the runner cannot write the flash: ERROR` | `flash_dump_ack` with an `error` |
 | `BackendError` | `board.flash: the run left no flash to read: ERROR; its output is in LOG` | No file: a runner that crashed (exit 101), that never connected, or a read after `close` |
@@ -242,7 +273,15 @@ primitive keys before, at and after the final page slot, up to 15-byte names, a 
 the final slot, and Unicode string/blob keys on the following page. The independent
 `nvs_entries` reader verifies page, entry and string/blob payload CRCs for these tests.
 `test_generator_output_must_match_partition_size` retains the final output-size guard.
-`tests/test_pytest_plugin.py::test_nvs_without_power_on_fails_teardown` covers the fixture guard.
+`tests/test_pytest_plugin.py::test_nvs_without_power_on_fails_teardown` and
+`test_a_partition_write_without_power_on_fails_teardown` cover the fixture guard.
+The `test_a_partition_write_*` and `test_partition_writes_*` tests of `tests/test_flash.py` check
+`write_partition` against a fake build: the bytes over the build's at their offset and nothing past
+them, the `--flash-at` order of partition writes and NVS images as the test made them, a write over
+NVS and a later `nvs` over it, a merge over an NVS image written as bytes, the refusals, and writes
+between boots. `tests/test_partition_write.py` boots `persistence` with an NVS image written as
+bytes before power-on, with `nvs` and `write_partition` in either order, with bytes written at the
+end of `factory` and an NVS image after a power-off, and refuses a write with the board on.
 `tests/test_nvs_reader.py` boots the actual `nvs_reader` firmware and verifies all ten supported
 types, Unicode and quotes, two configurations and the rejection after power-on.
 `tests/test_platformio_build.py::test_board_nvs_and_board_flash_find_the_table_of_either_build`

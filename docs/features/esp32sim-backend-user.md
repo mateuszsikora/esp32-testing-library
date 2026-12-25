@@ -71,7 +71,7 @@ goes on. A wait on the board from inside one, `board.wait`, `board.wait_until`,
 `board.wait_for_wake` or a console expect, raises `RuntimeError` at once, as `board.wait: called
 from the broker's on_publish handler for 'session/reports': a handler must not wait`: the link
 that would run the board is the thread that waits. So do `board.flash`, `board.nvs`,
-`board.reset`, `board.power_on` and `board.power_off`, which the link carries to the runner: `… a
+`board.write_partition`, `board.reset`, `board.power_on` and `board.power_off`, which the link carries to the runner: `… a
 handler must not call the board`, and `console.write`, `console.sendline`,
 `wifi.access_point_off()`, `wifi.access_point_on()`, `lines.drive` and `lines.release`, whose
 input would be stamped with a turn the run is past. The HTTP server's handler
@@ -96,7 +96,9 @@ keeps it, and the build's files are never written. The test reads it with
 [`board.flash()`](flash-contents-user.md#read-the-flash-of-a-run), while the board stands still and
 after the run, and writes NVS into it with
 [`board.nvs(...)`](flash-contents-user.md#change-nvs-between-two-boots) while the board is off
-between two boots, with `merge=True` keeping what the firmware stored. The card in the slot is the
+between two boots, with `merge=True` keeping what the firmware stored, and the test's own bytes
+into any partition with
+[`board.write_partition(...)`](flash-contents-user.md#write-bytes-into-a-partition). The card in the slot is the
 test's image file, which keeps what the firmware wrote through every reset and power cycle; with the
 supply off the card loses its power, and the firmware's driver has to mount it again. Each reset
 goes into the run's log as `boot N: REASON, IDF_REASON (reset cause C)`, and into the link's
