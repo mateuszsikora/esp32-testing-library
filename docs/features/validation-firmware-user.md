@@ -329,7 +329,10 @@ ota_state: done running=ota_0 boot=ota_0 state=valid
 the running image's `esp_ota_get_state_partition()`, `none` for the factory app, which has none. An
 `updated` line comes once the copy is in the next slot and selected, before it restarts. It stops at
 `done`. `tests/test_ota_state.py` runs it, also with a power cycle before `ota_1` has confirmed
-itself, which boots `ota_0`.
+itself, which boots `ota_0`. `tests/test_partition_write.py` writes the image into a slot and an
+entry in state `valid` into the OTA data itself, with
+[`board.write_partition(...)`](flash-contents-user.md#write-bytes-into-a-partition): the chip boots
+that slot at once and prints `booted` and `done` alone.
 
 ## `timer_wake`
 

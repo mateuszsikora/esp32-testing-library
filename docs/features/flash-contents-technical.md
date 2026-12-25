@@ -82,7 +82,10 @@ values.
    and it goes to the runner as `nvs`'s does in step 6.
 
 Nothing reads the partition's other bytes or erases them: the runner's `write_flash` (protocol 5.25)
-and `--flash-at` change only the bytes of the file. The run log records
+and `--flash-at` change only the bytes of the file. The runner checks each `--flash-at` file with
+`Soc::check_image` ([runner](runner-technical.md)), and a `flash_write` with nothing: on the
+ESP32-P4, bytes that start with an image header for the other silicon revision end the run as the
+runner starts, and go in after a power-off. The other chips take any bytes. The run log records
 `board.write_partition('NAME', <N bytes>, offset=0xOFFSET)` without the bytes.
 
 Reading goes the other way:
@@ -217,7 +220,7 @@ The backend raises `BackendError`:
 | `board.write_partition: the board is on: call board.power_off() first, and write the flash while it is off` (`BoardOff`) | The supply is on |
 | `board.write_partition: the runner cannot write the flash: ERROR` | `flash_write_ack` with an `error` |
 | `board.write_partition: N bytes at OFFSET end past partition 'NAME', of SIZE bytes` | `offset + len(data)` past the partition's end; `OFFSET` and `SIZE` in hex |
-| `board.write_partition: partition 'NAME' is encrypted, and the test's bytes would reach the flash as they are, not encrypted` | The entry has the encrypted flag |
+| `board.write_partition: partition 'NAME' is marked encrypted, and esp32tl writes unencrypted partitions only` | The entry has the encrypted flag, which ESP-IDF ignores with flash encryption off ([decision](../decisions/harness.md#boardwrite_partition-writes-raw-bytes-into-a-named-partition-in-the-order-of-the-tests-writes)) |
 | `board.write_partition: BUILD/flasher_args.json names no partition table`, `board.write_partition: no file of BUILD is flashed at OFFSET`, `board.write_partition: cannot read the partition table of BUILD at OFFSET: ERROR` | As for `board.nvs` |
 
 Validation raises `TypeError` for unsupported values or non-integer constructor arguments,
@@ -281,7 +284,11 @@ them, the `--flash-at` order of partition writes and NVS images as the test made
 NVS and a later `nvs` over it, a merge over an NVS image written as bytes, the refusals, and writes
 between boots. `tests/test_partition_write.py` boots `persistence` with an NVS image written as
 bytes before power-on, with `nvs` and `write_partition` in either order, with bytes written at the
-end of `factory` and an NVS image after a power-off, and refuses a write with the board on.
+end of `factory` and an NVS image after a power-off, and refuses a write with the board on. It also
+boots `ota_state` from its own image written into a slot, in two pieces before power-on and after a
+power-off, with the OTA data written to select it: the bootloader checks the image's SHA-256, so
+every byte of it was read. The refusal from a handler is in `tests/test_net_mqtt_handlers.py`. The
+ESP32-P4's check of the image header has no test through `write_partition`.
 `tests/test_nvs_reader.py` boots the actual `nvs_reader` firmware and verifies all ten supported
 types, Unicode and quotes, two configurations and the rejection after power-on.
 `tests/test_platformio_build.py::test_board_nvs_and_board_flash_find_the_table_of_either_build`

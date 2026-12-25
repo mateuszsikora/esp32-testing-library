@@ -1128,7 +1128,8 @@ class Esp32Sim(Board):
         build's contents and the test's earlier writes, after a power-off the flash as the firmware
         left it. Nothing is erased around them. Writes of this call and of `nvs` apply in the order
         the test made them, so where two overlap the later one's bytes are there. The bytes go as
-        they are: esp32tl does not check what they hold."""
+        they are: esp32tl does not check what they hold, and only the runner of an ESP32-P4 refuses,
+        as it starts, an image for the chip's other silicon revision."""
         refuse_board("board.write_partition")
         if not isinstance(data, bytes | bytearray | memoryview):
             raise TypeError(f"board.write_partition: data must be bytes, not {type(data).__name__}")
@@ -1155,8 +1156,8 @@ class Esp32Sim(Board):
         entry = found[name]
         if entry.flags & flash.FLAG_ENCRYPTED:
             raise BackendError(
-                f"board.write_partition: partition {name!r} is encrypted, and the test's bytes"
-                " would reach the flash as they are, not encrypted"
+                f"board.write_partition: partition {name!r} is marked encrypted, and esp32tl"
+                " writes unencrypted partitions only"
             )
         if offset + len(data) > entry.size:
             raise BackendError(

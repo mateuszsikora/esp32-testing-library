@@ -424,10 +424,10 @@ path's one way down later, as every publication of the test's does
 - **What it must not.** Wait on the board, or call it. A `board.wait`, `board.wait_until`,
   `board.wait_for_wake`, `console.expect` or `console.expect_exact` from inside a handler raises
   `RuntimeError` at once, as `board.wait_until: called from the broker's on_publish handler for
-  'dev/+/req': a handler must not wait`; `board.flash`, `board.nvs`, `board.reset`,
-  `board.power_on` and `board.power_off`, which reach the runner through the link the handler is
-  running on, raise `board.flash: called from the broker's on_publish handler for 'dev/+/req': a
-  handler must not call the board`, and so do `console.write`, `console.sendline`,
+  'dev/+/req': a handler must not wait`; `board.flash`, `board.nvs`, `board.write_partition`,
+  `board.reset`, `board.power_on` and `board.power_off`, which reach the runner through the link the
+  handler is running on, raise `board.flash: called from the broker's on_publish handler for
+  'dev/+/req': a handler must not call the board`, and so do `console.write`, `console.sendline`,
   `wifi.access_point_off()`, `wifi.access_point_on()`, `lines.drive` and `lines.release`, whose
   input would be stamped with a turn the run is past. Either fails the test as below. The calls of
   the board's other interfaces, a modem's or a model's, are made for the test's thread between
@@ -1088,7 +1088,7 @@ board, nor call it. These raise `RuntimeError` at once when a handler calls them
 | Called from a handler | Message |
 |---|---|
 | `board.wait`, `board.wait_until`, `board.wait_for_wake`, `console.expect`, `console.expect_exact` | `board.wait_until: called from the HTTP server's handler for '/fw': a handler must not wait`, with the call's own name |
-| `board.flash()`, `board.nvs()`, `board.reset()`, `board.power_off()`, `board.power_on()`, `console.write`, `console.sendline`, `wifi.access_point_off()`, `wifi.access_point_on()`, `lines.drive`, `lines.release` | `board.reset: called from the HTTP server's handler for '/fw': a handler must not call the board`, with the call's own name, as `wifi.access_point_off` |
+| `board.flash()`, `board.nvs()`, `board.write_partition()`, `board.reset()`, `board.power_off()`, `board.power_on()`, `console.write`, `console.sendline`, `wifi.access_point_off()`, `wifi.access_point_on()`, `lines.drive`, `lines.release` | `board.reset: called from the HTTP server's handler for '/fw': a handler must not call the board`, with the call's own name, as `wifi.access_point_off` |
 
 A helper that waits through `board.wait_on_clock` gets that name, and anything else that would
 wait on the board's clock, which the handler's own thread runs, gets

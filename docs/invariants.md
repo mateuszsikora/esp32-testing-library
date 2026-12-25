@@ -1298,8 +1298,8 @@ that references to its number keep their meaning.
   side, and nothing is erased. The test's writes into the flash, `board.nvs` and
   `board.write_partition` alike, apply in the order the test made them, before the first power-on
   as after a power-off, so where two overlap the firmware reads the later one; a merge reads what
-  the writes before it left. A write that does not fit in the partition, into an unknown or an
-  encrypted one, or with the board on, is refused and leaves nothing for the runner.
+  the writes before it left. A write that does not fit in the partition, into an unknown one or
+  one marked encrypted, or with the board on, is refused and leaves nothing for the runner.
   `tests/test_flash.py::test_a_partition_write_before_power_on_goes_over_the_build_at_its_offset_and_no_further`,
   `tests/test_flash.py::test_partition_writes_and_nvs_go_to_the_runner_in_the_order_the_test_made_them`,
   `tests/test_flash.py::test_a_partition_write_over_nvs_wins_and_a_later_nvs_wins_over_it`,
@@ -1307,6 +1307,8 @@ that references to its number keep their meaning.
   `tests/test_flash.py::test_a_partition_write_is_refused_when_it_does_not_fit_or_cannot_be_what_the_flash_holds`,
   `tests/test_partition_write.py::test_the_later_of_nvs_and_a_partition_write_is_what_the_firmware_reads`,
   `tests/test_partition_write.py::test_a_write_after_a_power_off_reaches_the_next_boot_and_leaves_the_rest_of_the_flash`,
+  `tests/test_partition_write.py::test_the_chip_boots_the_image_the_test_wrote_into_a_slot_before_power_on`,
+  `tests/test_partition_write.py::test_the_chip_boots_the_image_the_test_wrote_after_a_power_off`,
   `tests/test_partition_write.py::test_a_partition_write_on_a_board_that_is_on_is_refused`
 
 ## Request matching
@@ -1934,7 +1936,8 @@ that references to its number keep their meaning.
   `tests/test_mqtt_handlers.py::test_a_handler_answers_each_report_as_it_is_routed_during_a_plain_wait`
 - **304.** A handler cannot wait on the board or call it: a `board.wait*` or a console expect from
   inside a broker's handler, or its `connection_policy`, raises `RuntimeError` naming it, and so do
-  `board.flash`, `board.nvs`, `board.reset` and `board.power_*`, before they touch the board,
+  `board.flash`, `board.nvs`, `board.write_partition`, `board.reset` and `board.power_*`, before they
+  touch the board,
   `console.write`, `console.sendline`, `wifi.access_point_off()`, `access_point_on()`,
   `lines.drive` and `lines.release`, and below them any wait on the held clock. What
   a handler raises, `pytest.fail` and `pytest.skip` included, fails the test's wait it interrupted,

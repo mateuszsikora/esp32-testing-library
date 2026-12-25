@@ -1,11 +1,10 @@
 # Flash contents from a test
 
 `board.nvs()` gives the firmware configuration before it boots, or while the board is off between
-two boots, `board.write_partition()` puts the test's own bytes into any partition at the same
-moments, and `board.flash()` reads back what
-the firmware has written. The test names a partition in the build's own table and supplies or reads
-namespaces and keys, or bytes. esp32tl knows their NVS types, not what those keys or bytes mean to a
-product.
+two boots, `board.write_partition()` puts the test's own bytes into any unencrypted partition at the
+same moments, and `board.flash()` reads back what the firmware has written. The test names a
+partition in the build's own table and supplies or reads namespaces and keys, or bytes. esp32tl
+knows their NVS types, not what those keys or bytes mean to a product.
 
 ## Supply NVS before power-on
 
@@ -129,6 +128,12 @@ supplies NVS does: `esp32sim: the test set up the partition 'ota_1' and never ca
 board.power_on(): it ran no firmware`. The run report records the call with the size and offset
 and without the bytes: `board.write_partition('ota_1', <1048576 bytes>, offset=0x0)`.
 
+An app image from another build that the firmware is to boot needs its ELF named with
+`board.bluetooth.add_elf(path)` on a run with the [`bt` fixture](bluetooth-peer-user.md), as after an
+update the firmware downloads itself. A slot boots once the OTA data selects it, which a test can
+write too, into the `otadata` partition; [`board.flash().ota()`](#read-the-flash-of-a-run) reads it
+back.
+
 `board.write_partition(...)` is supported on esp32sim only. On serial it skips with
 `serial: partition contents cannot be written on this backend`.
 
@@ -138,12 +143,18 @@ and without the bytes: `board.write_partition('ota_1', <1048576 bytes>, offset=0
 - Once the run has ended: `RunEnded`, which says when and why.
 - Missing partition: `BackendError: the build has no partition 'ota_1': it has nvs, phy_init, factory`.
 - More bytes than the partition holds from `offset`: `BackendError: board.write_partition: 3 bytes at 0x5ffe end past partition 'settings', of 0x6000 bytes`.
-- An encrypted partition: `BackendError: board.write_partition: partition 'NAME' is encrypted, and the test's bytes would reach the flash as they are, not encrypted`.
+- A partition the table marks encrypted: `BackendError: board.write_partition: partition 'NAME' is marked encrypted, and esp32tl writes unencrypted partitions only`.
   A read-only one is written: the flag stops the firmware, not the flasher.
 - Empty `data`: `ValueError: board.write_partition: no bytes to write`; a negative `offset`:
   `ValueError: board.write_partition: offset -1 is before the partition`.
 - `data` that is not `bytes`, `bytearray` or `memoryview`: `TypeError: board.write_partition: data must be bytes, not str`;
   an `offset` that is not an `int`: `TypeError: board.write_partition: offset must be an int, not float`.
+- On an ESP32-P4, bytes before the first power-on that start with an app image for the chip's other
+  silicon revision: the runner refuses the file as it starts, so the run ends there, with
+  `was built for ESP32-P4 rev` in its last output. After a power-off the runner writes them
+  unchecked.
+- From a handler of the test's, as the broker's `on_publish`: `RuntimeError`, as for the
+  [board's other calls](esp32sim-backend-user.md).
 - The runner refused the write: `BackendError: board.write_partition: the runner cannot write the flash: ERROR`.
 
 A refused write leaves nothing for the runner and writes nothing into the flash of a run.

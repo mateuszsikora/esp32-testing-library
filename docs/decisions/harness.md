@@ -6509,10 +6509,17 @@ firmware reaches only slowly, such as an OTA slot holding a download up to its l
 firmware's own NVS record of the checkpoint comes from `board.nvs`, the slot's bytes from this call.
 Only the given bytes change; the rest of the partition keeps the build's bytes, the test's earlier
 writes or what the firmware left, and nothing is erased. Every write of the test's, this call's and
-`board.nvs`'s, applies in the order the test made it, so where two overlap the later one wins. An
-encrypted partition is refused, since esp32tl cannot encrypt the bytes; a read-only one is written,
-since the flag binds the firmware, not the flasher. On serial the call skips, as `board.nvs` does
+`board.nvs`'s, applies in the order the test made it, so where two overlap the later one wins. A
+read-only partition is written, since the flag binds the firmware, not the flasher. On serial the
+call skips, as `board.nvs` does
 ([above](#serial-adapters-preserve-skips-for-modem-models-and-nvs-replacement)).
+
+A partition the table marks encrypted is refused, as `board.nvs` refuses it: esp32tl writes and runs
+unencrypted flash only. That is a limit of what esp32tl offers, not something the firmware would
+trip over. esp32tl refuses a build that says it has flash encryption on (a PlatformIO build without
+`config/sdkconfig.json` does not say), and with it off ESP-IDF ignores the flag
+(`components/esp_partition/partition.c`, v5.3.6), so such firmware would read the test's bytes as
+they are. The refusal can go when a test of a table with the flag needs it.
 
 The name is `write_partition`, the verb in front, as the reader is `snapshot.partition(name)`:
 `flash_partition` reads as a noun beside `board.flash()`, which reads a snapshot, and a test would
@@ -6537,4 +6544,3 @@ of the calls is the one a reader of the test sees.
 earlier place in the order, as the mapping by partition did before. The new image is written to the
 same file, so the earlier place would put it under any raw write the test made after the first call
 and before the second, which is not the order the test made them in; it goes last instead.
-

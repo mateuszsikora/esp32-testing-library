@@ -116,7 +116,7 @@ at (`flash_write`, protocol 5.25), and the board's time does not move. The call 
 passing test that never powers on fails teardown.
 
 **`Esp32Sim.write_partition(name, data, *, offset=0)`** takes the same way with the test's bytes:
-the same `BoardOff` and `RunEnded`, the same table, then `name` in it, not encrypted, and
+the same `BoardOff` and `RunEnded`, the same table, then `name` in it, not marked encrypted, and
 `offset + len(data)` within its size. The bytes go as they are to `entry.offset + offset`, through
 `_write_flash`, which `nvs` shares: before the first power-on a file `partition-<offset in hex>.bin`
 (`-2`, `-3` for later writes at the same offset, each kept) appended to `_flash_writes`, after a
@@ -385,29 +385,28 @@ clock's time as a `Duration`; `utc` adds it, in microseconds, to the UTC instant
 `utc_at(at)` adds `at` the same way, checked with `nanoseconds(at, "board.utc_at")` after `_on()`:
 it reads neither the clock nor the supply, so a model can call it from the link's thread, at an
 instant later than `now`, and after a `power_off`. `wait`, `wait_until`, `wait_on_clock`, `now`,
-`utc` and `utc_at` raise `BoardOff` before `power_on()`. `wait`, `wait_until`, `wait_for_wake`
-and `wait_on_clock` first call `refuse_wait("board.<method>")` (`esp32tl/net/handlers.py`), and
+`utc` and `utc_at` raise `BoardOff` before `power_on()`. `wait`, `wait_until`, `wait_for_wake` and
+`wait_on_clock` first call `refuse_wait("board.<method>")` (`esp32tl/net/handlers.py`), and
 `Console._expect` calls `refuse_wait("console.expect")` (`console.expect_exact`) before it reaches
 `wait_on_clock`; each raises `RuntimeError` while a handler or a policy of the test's runs in the
-calling thread, as the link's thread does while it runs one. `flash`, `nvs`, `reset`, `power_on`
-and `power_off` first call `refuse_board("board.<method>")`, which raises the same way: from the
-link's thread `HeldClock._ask` would wait for a turn only that thread can bring, and
-`board_input` would stamp a switch at the last turn, before the one it goes out in. Below them
+calling thread, as the link's thread does while it runs one. `flash`, `nvs`, `write_partition`,
+`reset`, `power_on` and `power_off` first call `refuse_board("board.<method>")`, which raises the
+same way: from the link's thread `HeldClock._ask` would wait for a turn only that thread can bring,
+and `board_input` would stamp a switch at the last turn, before the one it goes out in. Below them
 `HeldClock._settle`, which every wait goes through, and `_ask`, under `dump_flash` and
 `write_flash`, call `refuse_wait("the board's clock")`, so that a wait that names itself nowhere
 above raises too rather than hang. The interfaces that stamp the test's input with the last held
 turn refuse it the same way: `Console.write` and `sendline`, `Wifi._switch`
 (`wifi.access_point_off`, `wifi.access_point_on`) and `Lines.drive` and `release` call
-`refuse_board`. `Esp32Sim` gives `HeldClock.fail` to `Wifi` and to each
-`Modem` as `test_error`, which goes to every network they make. `wait_until` describes its
-condition as `the condition {condition.__qualname__}`, or by its `repr` when it has no qualified
-name; `wait_on_clock(condition, within, description)` takes the description from the caller, as the
-console does. `wait` logs `board.wait({seconds})` at the board's time it starts from, and `the run
-ended while the test waited` when it raises `RunEnded`; `wait_on_clock`, and with it `wait_until`
-and the console's expects, logs `waits up to {within} for {description}`, then `{description}:
-happened`, `{description}: did not happen within {within}`, followed by `: {why}` when the
-`NeverHappened` has a `why`, or `{description}: the run ended first`, at the board's time it
-returns or raises at.
+`refuse_board`. `Esp32Sim` gives `HeldClock.fail` to `Wifi` and to each `Modem` as `test_error`,
+which goes to every network they make. `wait_until` describes its condition as `the condition
+{condition.__qualname__}`, or by its `repr` when it has no qualified name; `wait_on_clock(condition,
+within, description)` takes the description from the caller, as the console does. `wait` logs
+`board.wait({seconds})` at the board's time it starts from, and `the run ended while the test
+waited` when it raises `RunEnded`; `wait_on_clock`, and with it `wait_until` and the console's
+expects, logs `waits up to {within} for {description}`, then `{description}: happened`,
+`{description}: did not happen within {within}`, followed by `: {why}` when the `NeverHappened` has
+a `why`, or `{description}: the run ended first`, at the board's time it returns or raises at.
 
 **The wait for a wake.** `wait_for_wake(*, within)` raises `BoardOff` before `power_on()`, and on
 a board that is off (`the board is off: board.wait_for_wake() waits for a board that is on`):
@@ -820,7 +819,7 @@ In the test body:
 | `{description} did not happen within {within}: waited from {start} to {end} of the board's time`, or `{description} did not happen within {within}: {why}; waited from …` when the condition's `waiting` returns `why` | `NeverHappened` | `wait_until`'s deadline, and `wait_for_wake`'s, with `a wake from deep sleep` |
 | `board.wait_for_wake: boot {number} at {at} is {reason} (reset cause {cause}), not a wake from deep sleep (DEEPSLEEP_RESET)` | `AssertionError` | The chip booted again through another reset: `esp_restart()`, a watchdog |
 | `{call}: called from {name}: a {handler\|policy} must not wait`, as `board.wait_until: called from the broker's on_publish handler for 'dev/+/req': a handler must not wait` | `RuntimeError` | `wait`, `wait_until`, `wait_for_wake` or `wait_on_clock`, or `console.expect`/`expect_exact`, from inside a handler or a policy of the test's, which the link's thread runs |
-| `{call}: called from {name}: a {handler\|policy} must not call the board`, as `board.flash: called from the broker's on_publish handler for 'dev/+/req': a handler must not call the board` | `RuntimeError` | `flash`, `nvs`, `reset`, `power_on` or `power_off` from inside a handler or a policy of the test's |
+| `{call}: called from {name}: a {handler\|policy} must not call the board`, as `board.flash: called from the broker's on_publish handler for 'dev/+/req': a handler must not call the board` | `RuntimeError` | `flash`, `nvs`, `write_partition`, `reset`, `power_on` or `power_off` from inside a handler or a policy of the test's |
 | `the board is off: board.wait_for_wake() waits for a board that is on` | `BoardOff` | `wait_for_wake` after `power_off()` |
 | `the run ended {when} while the test waited {what}: {reason}` | `RunEnded` | The run ended during, or before, a wait. `{when}` is `at {time}` from the runner's `stats`, `after the turn at {time}` without them, the last held turn being only a bound, or `before its first turn`. `{what}` is `until {time}` for `wait`, `for {description}` for `wait_until`, `for a wake from deep sleep` for `wait_for_wake`; `{reason}` is `[the link failed: {error}; ][{no_bluetooth}; ][{bluetooth_failed}; ]the runner exited with code {code}; its last output:` and the tail |
 

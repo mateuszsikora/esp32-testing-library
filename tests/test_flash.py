@@ -573,15 +573,15 @@ def test_a_partition_write_is_refused_when_it_does_not_fit_or_cannot_be_what_the
     run = Path(device.dut.logfile).parent
     assert (run / "partition-11010.bin").read_bytes() == b"ab"
     assert (run / "partition-11012.bin").read_bytes() == b"cd"
-    # read-only is the firmware's restriction, not the flasher's; encrypted bytes it cannot make
+    # read-only is the firmware's restriction, not the flasher's; one marked encrypted is refused
     table = device.app.flash_files[0].path
     table.write_bytes(entry("ro", 0x9000, 0x1000, flags=2) + entry("enc", 0xA000, 0x1000, flags=1))
     device.write_partition("ro", b"x")
     with pytest.raises(BackendError) as encrypted:
         device.write_partition("enc", b"x")
     assert str(encrypted.value) == (
-        "board.write_partition: partition 'enc' is encrypted, and the test's bytes would reach"
-        " the flash as they are, not encrypted"
+        "board.write_partition: partition 'enc' is marked encrypted, and esp32tl writes"
+        " unencrypted partitions only"
     )
     # a refused write leaves nothing for the runner
     assert [w.what for w in device._flash_writes] == ["the partition 'settings'"] * 3 + [

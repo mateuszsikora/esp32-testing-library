@@ -375,6 +375,7 @@ def test_pytest_fail_and_skip_in_a_handler_reach_the_test_and_the_rest_of_the_ev
         ("board.wait_on_clock", lambda board: board.wait_on_clock(lambda: None, ms(1), "x")),
         ("board.flash", lambda board: board.flash()),
         ("board.nvs", lambda board: board.nvs({"ns": {}})),
+        ("board.write_partition", lambda board: board.write_partition("ota_0", b"x")),
         ("board.reset", lambda board: board.reset()),
         ("board.power_on", lambda board: board.power_on()),
         ("board.power_off", lambda board: board.power_off()),
