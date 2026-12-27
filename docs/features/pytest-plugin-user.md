@@ -1417,6 +1417,19 @@ def test_a_failed_write_raises_the_error_pin(board: Board):
   firmware that polls the card sees it pass, and gives up when its own timeout does. ESP-IDF waits
   1 s for a read's data and 5 s for a busy write, then returns `ESP_ERR_TIMEOUT`. A delayed write
   is in the image when it starts, also when the firmware gives up on it.
+
+  **A delay the firmware polls through costs guest instructions, and so host time.** ESP-IDF's
+  `sdspi` driver and Arduino-ESP32's `SD` library ask the card again and again until it answers, so
+  the core never sleeps: each second of delay the firmware waits through is about one
+  instruction per cycle of the CPU clock the firmware set: 160 million at 160 MHz, 240 million at
+  240 MHz, and on the ESP32-S3 always 240 million, as esp32sim runs it at 240 MHz whatever the
+  firmware sets. An idle second on the ESP32 is under a million (all with ESP-IDF's driver:
+  [measurements](../stage0-findings.md#polling-a-slow-sd-card)). A rule that delays every read of
+  a mount pays that for each block. To keep such a test cheap, delay only the operations it is
+  about, with `count=` and `blocks=`, give the rule after the mount rather than before
+  `board.power_on()` if the mount is not the point, and make the delay no longer than the behaviour
+  under test needs. The firmware's own timeout bounds the wait: a read delayed by 2 s costs
+  ESP-IDF's driver the 1 s after which it gives up, for each time it tries.
 - `sd_card.observe(op, *, count=None, blocks=None)`, `op` `"read"`, `"write"` or `"erase"`:
   changes nothing. The firmware sees the same card, the same answers at the same times and the
   same image as without the rule, and the rule's `hits` list the operations it met, with their
@@ -2372,9 +2385,12 @@ clock; the wall-time timeout says only that something is stuck.
 On esp32sim every test that uses `board` reports how many instructions its firmware ran, on every
 core of the chip, from power-on to the end of the run: its resets, power cycles and deep sleeps
 included, since the run keeps going through them. The time a core waits for an interrupt, as an idle
-FreeRTOS task does, adds nothing. That count is what the test cost the emulator, and unlike wall
-time or CPU time it is the same on every run and every host for one image and one test, so it can be
-bounded in CI without allowing for a busy machine
+FreeRTOS task does, adds nothing. A wait the firmware polls through counts in full, though, as any
+other code does: a driver that asks a slow SD card again and again runs about one instruction per
+CPU cycle for all of `sd_card.delay(...)`, 160 million a second at 160 MHz and 240 million at 240
+MHz ([how to keep that small](#making-the-card-fail-or-slow-down)). That count is what the test cost
+the emulator, and unlike wall time or CPU time it is the same on every run and every host for one
+image and one test, so it can be bounded in CI without allowing for a busy machine
 ([decision](../decisions/harness.md#a-tests-emulation-cost-is-bounded-in-guest-instructions-not-in-time)).
 
 That holds while the test's inputs come at the same emulated times on every run. A test with a
@@ -2436,8 +2452,8 @@ its own error, and then as `ERROR` at teardown, with this one; in JUnit XML its 
 before the `<error>`. A teardown that fails for another reason, as a runner that exited with an
 error or a fixture of the test's own that raised, reports that instead of the budget. A test has one
 board, and so one run, whose count already holds every boot; a test that a plugin runs again after a
-failure is held to its budget each time on its own. Since waiting adds nothing to the count, a budget
-does not catch a test that only idles for longer.
+failure is held to its budget each time on its own. Since waiting for an interrupt adds nothing to
+the count, a budget does not catch a test that only idles for longer.
 
 With a budget, the `esp32sim link` section ends with how the test stood against it, also when it
 passed: `instruction budget: 4_567_772 guest instructions, within the budget of 5_000_000_000

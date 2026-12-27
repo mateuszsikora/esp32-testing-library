@@ -2409,3 +2409,57 @@ for the relay's frames, which would be an upstream request; nothing measured nee
 chip" reads, because an output enabled at its level would then be stamped up to a millisecond late for
 a peer with a shorter `latency`, where it was `latency` before. The slices it would save cost little
 there: the P4 has no Bluetooth in the runner, and the harness's line models have a `latency` of 1 ms.
+
+## A guest that polls a slow SD card may be stalled, when the test asks for it
+
+Status: decided (#431)
+
+The runner does not do this yet. A driver that polls the card through an `sd_card.delay(...)` keeps a core
+busy for all of it, 160 million guest instructions per second of delay on the classic ESP32 at 160 MHz. The
+card is the runner's model and knows the cycle it answers at, so the run loop can let that time pass with no
+instruction run: after a transaction that got nothing but busy or idle bytes because of the delay, the cores
+and the bus go on to the card's answer, the next device deadline, the next core timer or the slice's end,
+whichever is first. A prototype on the classic ESP32, `tools/sd_poll/stall.patch`, was measured ([stage 0
+findings](../stage0-findings.md#polling-a-slow-sd-card)), and it is worth having:
+
+- It saves 98.9 % of the instructions a delay adds to ESP-IDF's `sdspi` example, with 20 ms and 200 ms
+  reads and with 120 ms writes, and 99.2 % at 240 MHz with 20 ms reads; the bar was 80 %.
+- The firmware sees the same card. In the `sdspi` example no console line and no hit moved by more than 27 µs,
+  the driver's 1 s timeout came 0.2 ms later, at 1.0004 s, and tasks on both cores, an `esp_timer`, a UART
+  model's bytes and HCI packets kept their times. The driver goes on polling at least once a millisecond,
+  since a slice ends there, so "a firmware polling it sees time pass between its transactions" still holds
+  ([above](#sd-faults-are-the-peers-rules-applied-by-the-card-on-the-buss-clock)).
+- It needs nothing from esp32sim: `Machine::stop_request`, `Core::advance_cycles`,
+  `SocBus::next_deadline`, `Machine::idle_chunk` and `sync_irq` are public at `60e94fc`.
+
+**Opt-in, off by default.** A loop that polls the card once a turn and does other work in between is
+stalled at every turn and gets less of that work done: with 90 µs of work a turn, a fifth. The number of SPI
+transactions and the instruction count change too, for every test that delays the card. The switch is a
+marker, `@pytest.mark.sd_card_stall`, for a test, its class or its module, which gives the runner an option
+`--sd-stall`: whoever writes the test knows whether its firmware waits for the card in a driver or in a
+loop of its own.
+
+**Only for polls close together.** Two polls of one wait more than a limit apart, stalls left out, are not
+followed by a stall: 15 µs kept the savings with ESP-IDF's driver on the classic ESP32 at 160 MHz and left
+every loop alone that did 9 µs of work or more a turn. It does not make the stall safe to have on by default,
+as a loop with 2.7 µs of work polls as often as the driver does and lost 97 % of its turns.
+
+**Postponed:** the implementation, on every chip with a card slot, to an issue of its own. It has to check the
+limit on the ESP32-S3, C3 and C6, whose drivers poll 9.1 to 12.0 µs apart, at a CPU clock of 80 MHz and with
+Arduino-ESP32's `SD` library, none of which was measured with the stall; the running core's own timers are
+read from CCOMPARE, which the RISC-V chips do not have. No stall under `--realtime`, as in the prototype.
+
+**Rejected:** a pytest option, or the runner's alone, because it would change every test of the run that
+delays the card, and which tests can bear the stall is known test by test; and an argument of
+`sd_card.delay(...)`, because the stall depends on how the firmware waits, which is the same for every
+rule of the test, not on the rule.
+
+**Rejected:** recognising the polling loop in the guest's code, because it differs per driver, version and
+compiler, and the card's own transactions say the same for all of them.
+
+**Rejected:** shortening the delay the test asked for, because the delay is what the test is about: the
+firmware's timeouts, and what else it gets done meanwhile, depend on it.
+
+**Rejected:** the stall by default with the limit on the distance alone, for the tight loops above; and the
+prototype in the runner behind an environment variable, because an option nobody is told of is code to keep
+without a user.
