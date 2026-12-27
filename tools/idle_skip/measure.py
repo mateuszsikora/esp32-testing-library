@@ -32,11 +32,11 @@ how much, at most, a line and a hit moved, and the time from one to the next. Th
 with one runner must still agree in everything. A difference is printed as `✗ <what>` and the script
 exits 1.
 
-It prints, per workload, the emulated seconds, the guest's instructions and the slices with each
-runner, the median user CPU seconds per emulated second of each, with the change from BEFORE to
-AFTER, and the blocks each compiled to native code in its first run (`-` for a runner from before
-#411). The median: load on the host only adds CPU time (cache misses, frequency), and the median
-of a few runs ignores the one that met it. Standard library only.
+It prints, per workload, the emulated seconds (BEFORE's), the guest's instructions and the slices
+with each runner, the median user CPU seconds per emulated second of each, with the change from
+BEFORE to AFTER, and the blocks each compiled to native code in its first run (`-` for a runner from
+before #411). The median: load on the host only adds CPU time (cache misses, frequency), and the
+median of a few runs ignores the one that met it. Standard library only.
 """
 
 from __future__ import annotations
@@ -201,10 +201,10 @@ def main() -> int:
         elif before["slices"] == after["slices"] and before["insns"] != after["insns"]:
             print(f"✗ {workload}: the same slices, but not the same instructions")
             status = 1
-        seconds = float(first["t"])
-        b, a = (statistics.median(cpu[n]) / seconds for n in ("before", "after"))
+        # each by its own end: with --times-move they may differ, and the table gives BEFORE's
+        b, a = (statistics.median(cpu[n]) / float(own[n]["t"]) for n in ("before", "after"))
         print(
-            f"| {workload} | {seconds:g} | {before['insns']!s} | {after['insns']!s} |"
+            f"| {workload} | {float(before['t']):g} | {before['insns']!s} | {after['insns']!s} |"
             f" {before['slices']!s} | {after['slices']!s} |"
             f" {b:.4f} | {a:.4f} | {(a - b) / b:+.1%} |"
             f" {compiled['before']} | {compiled['after']} |",

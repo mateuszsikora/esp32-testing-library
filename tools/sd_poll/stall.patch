@@ -5,10 +5,10 @@ docs/stage0-findings.md, "Polling a slow SD card (#431)".
 
 diff --git a/runner/src/card_wait.rs b/runner/src/card_wait.rs
 new file mode 100644
-index 00000000..62e6e5d5
+index 00000000..d3aa5bb1
 --- /dev/null
 +++ b/runner/src/card_wait.rs
-@@ -0,0 +1,107 @@
+@@ -0,0 +1,109 @@
 +//! The prototype of #431: a guest that polls the SD card while the card cannot answer is stalled
 +//! until something can happen. The board tells of each poll the card had no answer to, with the
 +//! cycle it has one at; two polls of one wait no further apart than `gap` ask for the end of the
@@ -66,7 +66,9 @@ index 00000000..62e6e5d5
 +        };
 +        s.last = Some((until, now));
 +        if let Some(gap) = gap {
-+            s.gaps.push(gap);
++            if s.log {
++                s.gaps.push(gap);
++            }
 +            if s.on && s.gap.is_none_or(|most| gap <= most) {
 +                s.asked = Some(until);
 +                events.stop();

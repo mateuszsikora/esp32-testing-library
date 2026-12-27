@@ -951,13 +951,26 @@ mkdir /tmp/before-src && git archive 2b44d4af runner | tar -x -C /tmp/before-src
 
 ### Polling a slow SD card (#431)
 
-The patch fits `runner/` as it is at 246fc91e; check that out if it no longer applies. With the
-`sdspi` images, `tools/sd_poll` built for the classic ESP32, mtools, and the runner built
-without and with the prototype, which `ESP32TL_SD_STALL=1` turns on:
+The patch fits `runner/` as it is at 246fc91e. If it no longer applies, work in a checkout of that
+commit with these tools, which it does not have yet, taken from `main`:
+
+```sh
+git worktree add --detach ../sd-poll 246fc91e && cd ../sd-poll
+git restore --source origin/main tools/idle_skip tools/sd_poll
+```
+
+With the `sdspi` images, `tools/sd_poll` built for the classic ESP32, mtools, and the runner built
+without and with the prototype, which `ESP32TL_SD_STALL=1` turns on. The C6's image was built with a
+local ESP-IDF v5.5.5, here in `~/esp/esp-idf`; without `IDF_LOCAL=1` it comes from the container's
+v5.5.4, whose counts may differ. A local build prints the revision it was made at as its `App version`,
+so the C6's counts change with the length of that line: a second build ran 3 422 instructions more with
+and without the delay, and the delay added the same 25 607 880. `firmware/build.sh` removes a build of
+the C6's image made the other way:
 
 ```sh
 firmware/build.sh sdspi sd_remount
-firmware/build.sh --chips sdspi@esp32s3 sdspi@esp32c3 sdspi@esp32c6
+firmware/build.sh --chips sdspi@esp32s3 sdspi@esp32c3
+(. ~/esp/esp-idf/export.sh && IDF_LOCAL=1 firmware/build.sh --chips sdspi@esp32c6)
 docker run --rm -v "$PWD":/project -w /project/tools/sd_poll \
   espressif/idf:v5.3.6@sha256:cee52f0c4fdaf088992a7a739f5993154e95cf1d3ab61c24f5b40e6d56a3a070 \
   idf.py -B build -D SDKCONFIG=build/sdkconfig build
