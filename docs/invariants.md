@@ -447,6 +447,7 @@ that references to its number keep their meaning.
      `runner/src/sd_card/tests.rs::without_a_rule_nothing_is_faulted_and_the_card_never_waits`,
      `runner/src/sd_card/tests.rs::a_failed_read_is_an_ecc_error_token_and_a_failed_write_leaves_the_block`,
      `runner/src/sd_card/tests.rs::stopping_a_failed_read_cancels_the_token_but_keeps_the_hit`,
+     `runner/src/session/tests.rs::a_chip_reset_preserves_the_pending_sd_error_and_its_deadline`,
      `runner/src/sd_card/tests.rs::cleared_rules_act_no_more_but_a_running_delay_runs_out`,
      `runner/src/sd_card/tests.rs::each_block_of_a_multiple_block_read_is_one_operation`,
      `runner/src/sd_card/tests.rs::a_rule_is_not_met_by_the_block_a_cmd12_ends_before_it_begins`,

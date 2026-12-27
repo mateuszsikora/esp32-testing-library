@@ -2165,6 +2165,9 @@ and in `tests/test_runner_link.py` against the real binary. The rest:
   `an_sd_fault_comes_due_on_the_card_and_what_it_did_goes_out_as_sd_op` (a rule queued for 1 ms
   meets only the read at 2 ms. The runner reports one `sd_op` without `seq` at 2 ms and the
   card sends the token at 3 ms. Reads at 0.5 and 4 ms succeed).
+  `a_chip_reset_preserves_the_pending_sd_error_and_its_deadline` starts a failed read at
+  0.5 ms and resets the chip at 1 ms. Without CMD0, the host still reads `0xff` one cycle
+  before the original deadline and receives `0x04` at 1.5 ms.
   `sd_fault_and_sd_clear_need_the_slot_and_an_id_is_used_once` checks both messages without
   `--sd-spi` and a repeated rule id.
 

@@ -4079,6 +4079,37 @@ fn an_sd_fault_comes_due_on_the_card_and_what_it_did_goes_out_as_sd_op() {
 }
 
 #[test]
+fn a_chip_reset_preserves_the_pending_sd_error_and_its_deadline() {
+    let card = ready_card();
+    let start = MS_CYCLES / 2;
+    let deadline = start + MS_CYCLES;
+    // Reset halfway through access, then poll without sending CMD0.
+    let guest = FakeGuest::new(vec![
+        (start, Act::Spi(sd_command(17, 5, 10))),
+        (deadline - 1, Act::Spi(vec![0xff; 2])),
+        (deadline, Act::Spi(vec![0xff; 2])),
+    ])
+    .with_card(&card);
+    let peer = FakePeer::new(
+        &[],
+        scripted(vec![
+            (
+                0,
+                sd_fault(0, 1, r#""op":"read","action":"error","count":1"#),
+            ),
+            (MS, chip_reset(MS)),
+        ]),
+    );
+    let r = run_with_card(0.01, guest, peer, false, Some(&card));
+    assert!(matches!(r.end, End::MaxSeconds), "{:?}", r.end);
+    assert_eq!(r.guest.power_resets, [MS_CYCLES]);
+    let spi = &r.guest.spi;
+    assert_eq!(spi[0].1[8..], [0xff; 8]);
+    assert_eq!(spi[1], (deadline - 1, vec![0xff; 2]));
+    assert_eq!(spi[2], (deadline, vec![0x04, 0xff]));
+}
+
+#[test]
 fn sd_fault_and_sd_clear_need_the_slot_and_an_id_is_used_once() {
     for (line, error) in [
         (
