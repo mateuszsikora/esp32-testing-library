@@ -1,0 +1,384 @@
+The prototype of #431 on the classic ESP32, against the runner's source at 246fc91e: a guest that
+polls the SD card while a rule delays it is stalled until something can happen. Not applied: the
+runner has no such option (docs/decisions/runner.md). How to build and measure it:
+docs/stage0-findings.md, "Polling a slow SD card (#431)".
+
+diff --git a/runner/src/card_wait.rs b/runner/src/card_wait.rs
+new file mode 100644
+index 00000000..62e6e5d5
+--- /dev/null
++++ b/runner/src/card_wait.rs
+@@ -0,0 +1,107 @@
++//! The prototype of #431: a guest that polls the SD card while the card cannot answer is stalled
++//! until something can happen. The board tells of each poll the card had no answer to, with the
++//! cycle it has one at; two polls of one wait no further apart than `gap` ask for the end of the
++//! round, and the run loop has the chip pass the time (`Guest::stall_until`).
++//! `ESP32TL_SD_STALL=1` turns it on; `ESP32TL_SD_STALL_GAP_US` gives `gap`, without which any two
++//! polls will do; `ESP32TL_SD_STALL_LOG=1` prints the polls and the stalls at the end of the run.
++use crate::event_stop::EventStop;
++use std::cell::RefCell;
++use std::rc::Rc;
++
++#[derive(Debug, Default)]
++struct State {
++    on: bool,
++    log: bool,
++    gap: Option<u64>,
++    /// The cycle the card answers at, and where the last poll of that wait, or the stall after it,
++    /// ended.
++    last: Option<(u64, u64)>,
++    /// Asked for in the round under way.
++    asked: Option<u64>,
++    gaps: Vec<u64>,
++    waits: u64,
++    stalls: u64,
++    stalled: u64,
++}
++
++#[derive(Clone, Debug, Default)]
++pub struct CardWait(Rc<RefCell<State>>);
++
++impl CardWait {
++    pub fn from_env(realtime: bool) -> Self {
++        let set = |name| std::env::var(name).is_ok_and(|v| v == "1");
++        Self(Rc::new(RefCell::new(State {
++            on: set("ESP32TL_SD_STALL") && !realtime,
++            log: set("ESP32TL_SD_STALL_LOG"),
++            gap: std::env::var("ESP32TL_SD_STALL_GAP_US")
++                .ok()
++                .map(|v| crate::protocol::cycles(v.parse::<u64>().expect("microseconds") * 1000)),
++            ..State::default()
++        })))
++    }
++
++    /// The guest polled the card at `now`, which had nothing to answer and will not before `until`.
++    pub fn poll(&self, now: u64, until: u64, events: &EventStop) {
++        let mut s = self.0.borrow_mut();
++        if !s.on && !s.log {
++            return;
++        }
++        let gap = match s.last {
++            Some((wait, at)) if wait == until => Some(now.saturating_sub(at)),
++            _ => {
++                s.waits += 1;
++                None
++            }
++        };
++        s.last = Some((until, now));
++        if let Some(gap) = gap {
++            s.gaps.push(gap);
++            if s.on && s.gap.is_none_or(|most| gap <= most) {
++                s.asked = Some(until);
++                events.stop();
++            }
++        }
++    }
++
++    /// Before a slice: what the last one asked for and did not get is void.
++    pub fn clear(&self) {
++        self.0.borrow_mut().asked = None;
++    }
++
++    /// The cycle to stall until, if the slice ended for a poll.
++    pub fn take(&self) -> Option<u64> {
++        self.0.borrow_mut().asked.take()
++    }
++
++    pub fn stalled(&self, from: u64, to: u64) {
++        let mut s = self.0.borrow_mut();
++        if to > from {
++            s.stalls += 1;
++            s.stalled += to - from;
++            if let Some((until, at)) = s.last {
++                s.last = Some((until, at + (to - from)));
++            }
++        }
++    }
++
++    pub fn report(&self) {
++        let mut s = self.0.borrow_mut();
++        if !s.log {
++            return;
++        }
++        s.gaps.sort_unstable();
++        let us = |c: u64| crate::protocol::ns(c) as f64 / 1e3;
++        let at = |q: usize| s.gaps.get(s.gaps.len().saturating_sub(1) * q / 100);
++        eprintln!(
++            "esp32tl-runner: SD card waits: {} waits, {} polls after their first, gaps {:.1}/{:.1}/{:.1}/{:.1} us (min/median/99 %/max), {} stalls, {:.6} s stalled",
++            s.waits,
++            s.gaps.len(),
++            at(0).map_or(0.0, |&c| us(c)),
++            at(50).map_or(0.0, |&c| us(c)),
++            at(99).map_or(0.0, |&c| us(c)),
++            at(100).map_or(0.0, |&c| us(c)),
++            s.stalls,
++            us(s.stalled) / 1e6
++        );
++    }
++}
+diff --git a/runner/src/chip/esp32.rs b/runner/src/chip/esp32.rs
+index 4b9927cd..a42b2f61 100644
+--- a/runner/src/chip/esp32.rs
++++ b/runner/src/chip/esp32.rs
+@@ -365,6 +365,54 @@ impl Guest for esp32::Machine {
+             |m, step| super::tick_bus(&mut m.bus, step),
+         );
+     }
++    fn stall_until(&mut self, cycle: u64) {
++        use emu_core::{Bus, Core};
++        use esp_soc::Soc;
++        // CCOMPARE0 to 2's interrupts (`TIMER_INTERRUPT`, `xtensa-lx7/src/state.rs:69`)
++        const TIMERS: [u32; 3] = [6, 15, 16];
++        while self.bus.cycles < cycle {
++            let on = |bus: &esp32::bus::SocBus, i: usize| {
++                matches!(
++                    esp32::Esp32::core_state(bus, i),
++                    esp_soc::soc::CoreState::Running
++                )
++            };
++            let cores = [on(&self.bus, 0), on(&self.bus, 1)];
++            let on_cores = || self.cores.iter().zip(cores).filter(|&(_, on)| on);
++            // an interrupt masked for now is taken once the guest gets there: it is pending too
++            if on_cores().filter(|(c, _)| !c.waiting).count() != 1
++                || on_cores().any(|(c, _)| c.interrupt & c.intenable != 0 || c.irq_pending())
++            {
++                return;
++            }
++            let timers = on_cores().flat_map(|(c, _)| {
++                c.ccompare
++                    .iter()
++                    .zip(TIMERS)
++                    .filter(|&(_, irq)| c.intenable & 1 << irq != 0)
++                    .map(|(&at, _)| match at.wrapping_sub(c.ccount) {
++                        0 => 1 << 32,
++                        left => u64::from(left),
++                    })
++            });
++            let step = timers
++                .chain(SocBus::next_deadline(&self.bus).map(|left| left.max(1)))
++                .chain([
++                    self.idle_chunk(),
++                    self.bus.cpu_cycles_for_bus(cycle - self.bus.cycles),
++                    u64::from(u32::MAX >> 1),
++                ])
++                .min()
++                .expect("a bound") as u32;
++            for (core, on) in self.cores.iter_mut().zip(cores) {
++                if on {
++                    core.advance_cycles(step);
++                }
++            }
++            Bus::tick(&mut self.bus, step);
++            self.sync_irq();
++        }
++    }
+     fn bt_controller_inits(&self) -> u64 {
+         // the stub of `--no-bt` is the only one the runner puts in
+         self.stub_hits
+diff --git a/runner/src/event_stop.rs b/runner/src/event_stop.rs
+index e0dfc845..213e0601 100644
+--- a/runner/src/event_stop.rs
++++ b/runner/src/event_stop.rs
+@@ -38,6 +38,16 @@ impl EventStop {
+         self.armed.set(on);
+     }
+
++    /// Ends the round's slice for something that is no event (`card_wait`).
++    pub fn stop(&self) {
++        self.stop.request();
++    }
++
++    /// Whether the next event would end the slice.
++    pub fn armed(&self) -> bool {
++        self.armed.get()
++    }
++
+     /// A callback recorded an event. Only the first of a slice asks for the stop: it alone sets
+     /// the block point, which then bounds the slices.
+     pub fn event(&self) {
+diff --git a/runner/src/main.rs b/runner/src/main.rs
+index 7b93f68d..75704903 100644
+--- a/runner/src/main.rs
++++ b/runner/src/main.rs
+@@ -61,6 +61,7 @@
+ //! `SIGTERM` at teardown, then `SIGKILL` after 5 s. With `--board`, once the connection is made,
+ //! `SIGTERM` and `SIGINT` end the run with `stats` and exit 0 (protocol §9), and a second one ends
+ //! the process at once, with 128 + the signal's number.
++mod card_wait;
+ mod chip;
+ mod cli;
+ mod display;
+diff --git a/runner/src/sd_card.rs b/runner/src/sd_card.rs
+index c743b2b2..093762a8 100644
+--- a/runner/src/sd_card.rs
++++ b/runner/src/sd_card.rs
+@@ -231,6 +231,8 @@ pub struct SdCard {
+     /// The cycle a delayed write or erase is done at: until then the card is busy.
+     busy_until: Option<u64>,
+     pub stats: Stats,
++    /// Until when the card had nothing to answer throughout the last transaction.
++    waiting: Option<u64>,
+ }
+
+ impl SdCard {
+@@ -271,6 +273,7 @@ impl SdCard {
+             access: None,
+             busy_until: None,
+             stats: Stats::default(),
++            waiting: None,
+         })
+     }
+
+@@ -385,26 +388,51 @@ impl SdCard {
+     pub fn transfer(&mut self, pins: SpiPins, tx: &[u8], rx_len: usize) -> Vec<u8> {
+         let w = self.wiring;
+         let mut rx = vec![0xff; rx_len];
++        self.waiting = None;
+         if pins.sclk & 1 << w.sclk == 0 || pins.cs & 1 << w.cs == 0 {
+             return rx;
+         }
+         // MOSI not routed to the card: its line idles high
+         let mosi = pins.mosi & 1 << w.mosi != 0;
+         let miso = pins.miso == Some(w.miso);
++        let mut waiting = None;
+         for i in 0..tx.len().max(rx_len) {
+             let byte = if mosi {
+                 tx.get(i).copied().unwrap_or(0xff)
+             } else {
+                 0xff
+             };
++            let held = self.held(byte);
++            waiting = if i == 0 { held } else { waiting.and(held) };
+             let answer = self.exchange(byte);
+             if let Some(slot) = rx.get_mut(i).filter(|_| miso) {
+                 *slot = answer;
+             }
+         }
++        self.waiting = waiting.filter(|_| miso);
+         rx
+     }
+
++    /// The cycle the card answers at, when it has nothing to send for `mosi` but busy or idle.
++    fn held(&self, mosi: u8) -> Option<u64> {
++        if !self.out.is_empty() {
++            return None;
++        }
++        if let Some(until) = self.busy_until.filter(|&until| self.now < until) {
++            return Some(until);
++        }
++        let listening = self.command.is_empty() && mosi & 0xc0 != 0x40;
++        self.access
++            .map(|(at, _)| at)
++            .filter(|&at| listening && self.now < at)
++    }
++
++    /// The cycle the card can answer at, when the last transaction got nothing but busy or idle
++    /// bytes because it could not.
++    pub fn waiting_until(&self) -> Option<u64> {
++        self.waiting
++    }
++
+     /// One byte each way: what the card sends while `mosi` comes in.
+     fn exchange(&mut self, mosi: u8) -> u8 {
+         if self.out.is_empty() {
+@@ -969,6 +997,10 @@ impl Slot {
+         }
+     }
+
++    pub fn waiting_until(&self) -> Option<u64> {
++        self.card.as_ref().and_then(SdCard::waiting_until)
++    }
++
+     /// One SPI transaction (`SdCard::transfer`); all 0xff back from an empty slot.
+     pub fn transfer(&mut self, pins: SpiPins, tx: &[u8], rx_len: usize) -> Vec<u8> {
+         match &mut self.card {
+diff --git a/runner/src/session.rs b/runner/src/session.rs
+index 4b4e90dd..7d23d62b 100644
+--- a/runner/src/session.rs
++++ b/runner/src/session.rs
+@@ -57,6 +57,7 @@
+ //!
+ //! [`Guest`] and [`Link`] stand for the machine and the socket, so the tests run the loop
+ //! against a scripted guest and a fake peer.
++use crate::card_wait::CardWait;
+ use crate::cli;
+ use crate::display;
+ use crate::event_stop::{EventStop, STOP_WITHIN};
+@@ -257,6 +258,9 @@ pub trait Guest {
+     /// in long steps, and stops short of the RTC timer's alarm, so that esp32sim's own rounds wake
+     /// the chip at its tick. Does nothing otherwise.
+     fn sleep_until(&mut self, _cycle: u64) {}
++    /// Passes the time to `cycle` with no instruction run, as long as a single core runs and
++    /// nothing waits for it: up to the next timer, device deadline or interrupt.
++    fn stall_until(&mut self, _cycle: u64) {}
+     /// What the chip armed to wake it, in ESP-IDF's words, while it is in a deep sleep, or has
+     /// woken from one and the reset of its wake is still to be taken; `None` otherwise
+     /// (protocol 5.26). Unlike `sleeps_through`, a sleep the RTC's watchdog counts through is a
+@@ -665,6 +669,7 @@ impl<'a, G: Guest, L: Link> Session<'a, G, L> {
+         let events_stop = request.is_some();
+         let events = EventStop::new(request.unwrap_or_default());
+         shared.borrow_mut().events = events.clone();
++        shared.borrow_mut().card_wait = CardWait::from_env(opts.realtime);
+         if let Some(hci) = &opts.hci {
+             hci.borrow_mut().events = events.clone();
+         }
+@@ -734,6 +739,7 @@ impl<'a, G: Guest, L: Link> Session<'a, G, L> {
+         if let Some(path) = self.opts.flash_out {
+             write_flash_at_end(path, &self.guest.flash());
+         }
++        self.shared.borrow().card_wait.report();
+         let end = self.finish(end);
+         (end, self.stats)
+     }
+@@ -776,7 +782,26 @@ impl<'a, G: Guest, L: Link> Session<'a, G, L> {
+             // a `latency` no event sets one
+             self.events
+                 .arm(self.first_unacked.is_none() && self.latency.is_some());
+-            let stop = self.guest.run_until(end);
++            let armed = self.events.armed();
++            let wait = self.shared.borrow().card_wait.clone();
++            wait.clear();
++            let stop = loop {
++                let stop = self.guest.run_until(end);
++                let from = self.guest.cycles();
++                match wait.take() {
++                    // an event of the round goes out first; the next poll asks again
++                    Some(until)
++                        if matches!(stop, Stop::Requested) && self.events.armed() == armed =>
++                    {
++                        self.guest.stall_until(until.min(end));
++                        wait.stalled(from, self.guest.cycles());
++                    }
++                    _ => break stop,
++                }
++                if self.guest.cycles() >= end {
++                    break Stop::Halted;
++                }
++            };
+             // the guest has had the error, and would go on without a controller
+             if let Some(line) = self.bt_lines() {
+                 return Err(End::BtControllerFailed(line));
+diff --git a/runner/src/socket_board.rs b/runner/src/socket_board.rs
+index 69e46cea..c8555ac1 100644
+--- a/runner/src/socket_board.rs
++++ b/runner/src/socket_board.rs
+@@ -125,6 +125,8 @@ pub struct Recorder {
+     pub routes: SentRoutes,
+     /// Ends the slice at an event.
+     pub events: EventStop,
++    /// The guest's polls of a card that cannot answer yet.
++    pub card_wait: crate::card_wait::CardWait,
+     pub log: Vec<Recorded>,
+     /// Watched pins' output enable and latch as last reported, to see enable-only changes. The
+     /// run loop sets them after a chip reset, which calls no hook.
+@@ -312,6 +314,10 @@ impl BoardModel for SocketBoard {
+         };
+         let mut slot = slot.borrow_mut();
+         let rx = slot.transfer(pins, tx, rx_len);
++        if let Some(until) = slot.waiting_until() {
++            let shared = self.shared.borrow();
++            shared.card_wait.poll(self.now, until, &shared.events);
++        }
+         let faulted = slot.take_faulted();
+         if !faulted.is_empty() {
+             let log = &mut self.shared.borrow_mut().log;

@@ -1,6 +1,7 @@
 """The workloads of tools/idle_skip/measure.py, one test each: five on the classic ESP32, of
 which one, `crypto`, never idles, a busy one and `bt_s3` on the ESP32-S3, and three mostly idle
-ones on each of the ESP32-C3 and the ESP32-C6.
+ones on each of the ESP32-C3 and the ESP32-C6. The `sd` ones run ESP-IDF's `sdspi` example to its
+end instead, on a card that is slow or not.
 
 Not part of the suite (pyproject's `testpaths` leaves `tools/` out): measure.py runs them with
 `ESP32TL_RUNNER` pointing at the runner under test. Each keeps the board running for a fixed
@@ -10,10 +11,15 @@ Needs `make firmware` (hello_world, mqtt_session, bt_spp_initiator, http_request
 `--chips` images gatt_server for the S3, the C3 and the C6, and hello_world and http_request for the
 C3 and the C6) and, for `crypto` and `s3`, tools/cryptobench built with mbedTLS in software for the
 classic ESP32 into `tools/cryptobench/build-esp32` and for the S3 into
-`tools/cryptobench/build-esp32s3` (docs/stage0-findings.md, "Reproducing").
+`tools/cryptobench/build-esp32s3` (docs/stage0-findings.md, "Reproducing"). The `sd` ones need
+sdspi, also of the `--chips` images for the S3, the C3 and the C6, mtools and, for the `_240` ones,
+sdspi for a CPU at 240 MHz in `build/sdspi-240`.
 """
 
+import hashlib
+import json
 import os
+import subprocess
 from collections.abc import Callable
 from pathlib import Path
 
@@ -22,9 +28,11 @@ import pytest
 from esp32tl import runtime
 from esp32tl.backends.esp32sim import Esp32Sim
 from esp32tl.interfaces.bluetooth import Bluetooth
+from esp32tl.interfaces.console import Console
+from esp32tl.interfaces.sd_card import Operation, SdCard
 from esp32tl.interfaces.wifi import Wifi
 from esp32tl.net.mqtt import Broker
-from esp32tl.units import seconds
+from esp32tl.units import Duration, ms, seconds
 
 # The esp32sim revision the runner under test was built against, as its `--runtime-version` says:
 # the backend refuses a runner of another revision than esp32tl's, and the two runners compared
@@ -143,3 +151,68 @@ def on_devkit(chip: str, profile: str) -> tuple[Callable[..., None], ...]:
 _, test_bt_s3, _ = on_devkit("esp32s3", "esp32-s3-devkitc")
 test_idle_c3, test_bt_c3, test_wifi_c3 = on_devkit("esp32c3", "esp32-c3-devkitm")
 test_idle_c6, test_bt_c6, test_wifi_c6 = on_devkit("esp32c6", "esp32-c6-devkitc")
+
+
+Workload = Callable[..., Callable[..., None]]
+
+
+def on_card(profile: pytest.MarkDecorator, build_dir: str = "build") -> Workload:
+    """The workloads of #431: ESP-IDF's sdspi example, which mounts the card, writes, renames and
+    reads its files, to its end, without a rule or with every operation `op` late by
+    `delay`. Beside the console go its lines with their times, what the rule met and the image's
+    hash, for measure.py's `--times-move`."""
+
+    def workload(op: Operation | None = None, delay: Duration | None = None) -> Callable[..., None]:
+        @pytest.mark.app_path("../../firmware/sdspi", build_dir=build_dir)
+        @profile
+        def card(board: Esp32Sim, sd_card: SdCard, console: Console, tmp_path: Path) -> None:
+            image = tmp_path / "card.img"
+            image.write_bytes(b"")
+            os.truncate(image, 32 << 20)
+            subprocess.run(
+                # with a serial number: mformat makes one of the time of day
+                [
+                    *("mformat", "-i", str(image), "-T", str(32 << 11), "-h", "64", "-s", "32"),
+                    *("-N", "12345678", "::"),
+                ],
+                check=True,
+                env={**os.environ, "MTOOLS_SKIP_CHECK": "1"},
+            )
+            sd_card.insert(image)
+            rule = sd_card.delay(op, delay) if op and delay else None
+            board.power_on()
+            console.expect_exact("example: Card unmounted", timeout=120)
+            keep_console(board)
+            kept = {
+                "lines": [[line.at.ns, line.text] for line in console.lines()],
+                "hits": [
+                    [h.at.ns, h.op, h.blocks.start, len(h.blocks), h.written]
+                    for h in (rule.hits if rule else [])
+                ],
+                "image": hashlib.sha256(image.read_bytes()).hexdigest(),
+            }
+            Path(os.environ["ESP32TL_IDLE_CONSOLE"] + ".json").write_text(json.dumps(kept))
+
+        return card
+
+    return workload
+
+
+def sd_board(chip: str) -> Workload:
+    profile = pytest.mark.board_profile(path=f"../../tests/boards/esp32-{chip}-sd.toml")
+    return on_card(profile, f"build-esp32{chip}")
+
+
+card = on_card(pytest.mark.board_profile("esp32-devkitc"))
+test_sd = card()
+test_sd_read20 = card("read", ms(20))
+test_sd_read200 = card("read", ms(200))
+test_sd_write120 = card("write", ms(120))
+card_240 = on_card(pytest.mark.board_profile("esp32-devkitc"), "../../build/sdspi-240")
+test_sd_240, test_sd_read20_240 = card_240(), card_240("read", ms(20))
+card_s3 = sd_board("s3")
+test_sd_s3, test_sd_read20_s3 = card_s3(), card_s3("read", ms(20))
+card_c3 = sd_board("c3")
+test_sd_c3, test_sd_read20_c3 = card_c3(), card_c3("read", ms(20))
+card_c6 = sd_board("c6")
+test_sd_c6, test_sd_read20_c6 = card_c6(), card_c6("read", ms(20))

@@ -632,6 +632,92 @@ images built there, passed alike with both runners. Their logs differ by what di
 runs (a `Date:` header, Wi-Fi traffic with a real server, `stop` or `signal` as a test ends at time 0)
 and by the time the classic ESP32's `bt` tests end at, 1 µs later.
 
+## Polling a slow SD card
+
+On 2026-12-27 (#431), what a delay of the SD card costs a firmware whose driver polls the card, and what a
+runner saves that has the guest's cores stand still while the card cannot answer. The workloads run ESP-IDF's
+unmodified `sdspi` example to its end, whose last line is `main_task: Returned from app_main()`: `sd` without
+a rule, `sd_read20` and `sd_read200` with each of its 8 block reads 20 ms and 200 ms late, `sd_write120` with
+the card busy for 120 ms after each of its 11 block writes; `_240` is the example built for a CPU at 240 MHz
+instead of 160, and `_s3`, `_c3` and `_c6` are it on those chips. Both runners are the source at 246fc91e
+(#430), against esp32sim `60e94fc`: as it is, and with the prototype, `tools/sd_poll/stall.patch`, turned on.
+Three runs each on an Apple M2 Pro laptop (AArch64, macOS) under other work, the C6's image from a local
+ESP-IDF v5.5.5. Every run with one runner was the same but for its CPU time, whose median is given.
+
+| Workload | Last line at | Guest instructions | User CPU s | With the stall: last line at | Guest instructions | User CPU s |
+|---|---:|---:|---:|---:|---:|---:|
+| `sd` | 0.112 s | 6 781 328 | 0.10 | 0.112 s | 6 781 328 | 0.10 |
+| `sd_read20` | 0.272 s | 32 392 681 | 0.41 | 0.272 s | 7 073 526 | 0.09 |
+| `sd_read200` | 1.712 s | 262 990 642 | 3.10 | 1.712 s | 9 615 848 | 0.15 |
+| `sd_write120` | 1.432 s | 218 138 569 | 2.61 | 1.432 s | 9 013 082 | 0.13 |
+| `sd_240` | 0.110 s | 7 636 625 | 0.10 | 0.110 s | 7 636 625 | 0.08 |
+| `sd_read20_240` | 0.270 s | 46 045 191 | 0.47 | 0.270 s | 7 935 028 | 0.08 |
+| `sd_s3` | 0.075 s | 8 332 667 | 0.10 | | | |
+| `sd_read20_s3` | 0.235 s | 46 736 773 | 0.42 | | | |
+| `sd_c3` | 0.077 s | 4 533 109 | 0.06 | | | |
+| `sd_read20_c3` | 0.237 s | 30 154 089 | 0.26 | | | |
+| `sd_c6` | 0.079 s | 4 824 968 | 0.05 | | | |
+| `sd_read20_c6` | 0.239 s | 30 432 848 | 0.29 | | | |
+
+- **A second of delay costs a second of the CPU at its full rate**, an instruction per cycle of the CPU clock
+  the firmware set: 160 million at 160 MHz on the classic ESP32, for reads and for writes alike, on the C3 and
+  on the C6, and 240 million at 240 MHz on the classic ESP32. On the S3 it is 240 million, as esp32sim runs
+  that chip at 240 MHz whatever the firmware sets (this image sets 160). An idle second costs the classic chip
+  0.7 million (`idle`, above). The driver looks at the card every 7.6 µs on the classic ESP32 (5.1 at 240
+  MHz), 9.1 on the S3, 11.2 on the C3 and 12.0 on the C6 (medians, by the prototype's log).
+- **The prototype saves 98.9 % of what the delay adds**, in all three workloads at 160 MHz, and 99.2 % at 240:
+  a second of delay then costs 1.7 to 1.9 million instructions. It stalls the classic ESP32 only. After a
+  transaction that got nothing but busy or idle bytes because of a delay, the round ends, and every core's
+  cycle counter and the bus go on to the card's answer, the next device deadline, the next CCOMPARE or the
+  slice's end, whichever is first, with no instruction run; not while a second core runs or an interrupt is
+  pending.
+- **With the patch in and not turned on, every run is what it was**: the twelve workloads ran the same
+  instructions and slices, and printed the same lines at the same times.
+
+What the firmware can notice, the stall on against off, on the classic ESP32. The last five rows are
+`tools/sd_poll`, which reads four blocks 100 ms late each through ESP-IDF's driver while something else
+goes on, with a 1000 Hz FreeRTOS tick; twice with each runner, the two runs alike:
+
+| Check | Without the stall | With it |
+|---|---|---|
+| `sdspi`: console text, `CardFault.hits`, image | | the same in every workload |
+| `sdspi`: when a line came, when a hit came | | moved by 26.4 µs and 22.7 µs at most (at 160 MHz 22.0 and 20.0) |
+| `sdspi`: the time from one line to the next, from one hit to the next | | moved by 11.2 µs and 3.5 µs at most |
+| The driver's 1 s timeout, a read 1.5 s late | fails 1.000163 s after the read starts | 1.000376 s |
+| `tests/test_sdspi.py`, 27 tests | pass | pass |
+| `test_sd_card_faults` twice, by `scripts/check-determinism.py` | identical | identical |
+| A task of higher priority on the same core, every 5 ms | 80 wakes, at most 43 µs late | 80, 38 µs |
+| The same on the other core | 80 wakes, at most 1009 µs late | 80, 1009 µs |
+| An `esp_timer` callback every 700 µs | 572, at most 7 µs late | 572, 6 µs |
+| Bytes of a UART model at 9600 baud, echoed by a task | 44, echoed 18 to 19 µs after | 44, 18 to 19 µs |
+| HCI commands every 5 ms, with `bt`, to their answers | 79, 985 to 991 µs | 79, 987 to 991 µs |
+
+With a task that computes on the other core without a pause, no stall came: 151 629 639 instructions
+and 388 714 units of its work either way.
+
+**It harms a loop that polls the card once a turn and works in between.** `tools/sd_poll`'s `loop` waits
+for one read 100 ms late that way, a transaction of the driver's and a fixed piece of other work per turn:
+
+| Other work a turn | From one poll to the next | Turns in the 100 ms | With the stall | With the stall for polls at most 15 µs apart |
+|---:|---:|---:|---:|---:|
+| none | 7.6 µs | 12 816 | 303 | 303 |
+| 0.9 µs | 8.8 µs | 11 487 | 303 | 303 |
+| 2.7 µs | 10.4 µs | 9 512 | 303 | 303 |
+| 9 µs | 16.8 µs | 5 940 | 303 | 5 940 |
+| 27 µs | 34.8 µs | 2 866 | 203 | 2 866 |
+| 90 µs | 98 µs | 1 020 | 203 | 1 020 |
+| 271 µs | 278 µs | 360 | 202 | 360 |
+
+- Stalled at every turn, a loop that did 90 µs of work a turn got a fifth of it done.
+- **The distance between two polls tells a loop with real work from a driver, not a tight loop from one.**
+  With a limit of 15 µs the four driver scenarios of `tools/sd_poll` still ran 10.6 to 13.9 million
+  instructions instead of 72 to 74 million, or as many as before beside the busy core, and
+  `tests/test_sdspi.py` passed. But ESP-IDF's driver is 5.1 to 12.0 µs from poll to poll, depending on the
+  chip and its clock, and a loop with 2.7 µs of work of its own is 10.4 µs apart: it lost 97 % of its turns.
+  Arduino-ESP32's `SD` library, which polls a byte at a time, was read and not measured.
+
+The decision is in [`docs/decisions/runner.md`](decisions/runner.md#a-guest-that-polls-a-slow-sd-card-may-be-stalled-when-the-test-asks-for-it).
+
 ## Reproducing
 
 Build in the ESP-IDF v5.3.6 container from the table above. For an example, copy it out of
@@ -862,6 +948,52 @@ mkdir /tmp/before-src && git archive 2b44d4af runner | tar -x -C /tmp/before-src
 .venv/bin/python tools/idle_skip/measure.py /tmp/before /tmp/after --pairs 9 \
   bt bt_s3 bt_c3 bt_c6 idle modem wifi idle_c3 wifi_c3 idle_c6 wifi_c6
 ```
+
+### Polling a slow SD card (#431)
+
+The patch fits `runner/` as it is at 246fc91e; check that out if it no longer applies. With the
+`sdspi` images, `tools/sd_poll` built for the classic ESP32, mtools, and the runner built
+without and with the prototype, which `ESP32TL_SD_STALL=1` turns on:
+
+```sh
+firmware/build.sh sdspi sd_remount
+firmware/build.sh --chips sdspi@esp32s3 sdspi@esp32c3 sdspi@esp32c6
+docker run --rm -v "$PWD":/project -w /project/tools/sd_poll \
+  espressif/idf:v5.3.6@sha256:cee52f0c4fdaf088992a7a739f5993154e95cf1d3ab61c24f5b40e6d56a3a070 \
+  idf.py -B build -D SDKCONFIG=build/sdkconfig build
+docker run --rm -v "$PWD":/project \
+  espressif/idf:v5.3.6@sha256:cee52f0c4fdaf088992a7a739f5993154e95cf1d3ab61c24f5b40e6d56a3a070 sh -c '
+  cp -r $IDF_PATH/examples/storage/sd_card/sdspi /tmp/sdspi && cd /tmp/sdspi &&
+  echo CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240=y >> sdkconfig.defaults &&
+  idf.py -B /project/build/sdspi-240 -D SDKCONFIG=/project/build/sdspi-240/sdkconfig build'
+(cd runner && cargo build --release --locked) && cp runner/target/release/esp32tl-runner /tmp/before
+git apply tools/sd_poll/stall.patch
+(cd runner && cargo build --release --locked) && cp runner/target/release/esp32tl-runner /tmp/off
+git apply -R tools/sd_poll/stall.patch
+printf '#!/bin/sh\nexec env ESP32TL_SD_STALL=1 /tmp/off "$@"\n' > /tmp/on
+printf '#!/bin/sh\nexec env ESP32TL_SD_STALL=1 ESP32TL_SD_STALL_GAP_US=15 /tmp/off "$@"\n' > /tmp/on15
+chmod +x /tmp/on /tmp/on15
+.venv/bin/python tools/idle_skip/measure.py /tmp/before /tmp/off sd sd_read20 sd_read200 sd_write120 \
+  sd_240 sd_read20_240 sd_s3 sd_read20_s3 sd_c3 sd_read20_c3 sd_c6 sd_read20_c6
+.venv/bin/python tools/idle_skip/measure.py /tmp/before /tmp/on --times-move \
+  sd sd_read20 sd_read200 sd_write120 sd_240 sd_read20_240
+.venv/bin/python tools/sd_poll/compare.py /tmp/before /tmp/on
+.venv/bin/python tools/sd_poll/compare.py /tmp/before /tmp/on15 --out build/sd-poll-15
+ESP32TL_RUNNER=/tmp/on .venv/bin/pytest tests/test_sdspi.py
+ESP32TL_RUNNER=/tmp/on .venv/bin/python scripts/check-determinism.py \
+  tests/test_determinism.py -k test_sd_card_faults
+```
+
+The first command measures the runner as it is, in its "before" columns, and checks that the patch
+changes nothing while it is off. `--times-move` compares what the two runs printed without the times
+ESP-IDF's log has in it, with what the rule met and the image, and prints on stderr how far the times
+moved. Its instructions count to the turn the run ends at, up to 0.1 s of the board's time after the
+last line. `compare.py` prints what the firmware of `tools/sd_poll` said, and exits 1 if two runs with
+one runner differ. With `ESP32TL_SD_STALL_LOG=1` the patched runner prints on stderr at the end of the run
+how far apart the polls were, stalls left out, and how often and how long it stalled, also with the
+stall off. The time of the driver's timeout is `timeout.at - first.at` of
+`test_a_read_slower_than_the_driver_s_timeout_fails_the_mount_on_the_board_s_clock` in
+`tests/test_sdspi.py`.
 
 ### CASIC probe (#333)
 
