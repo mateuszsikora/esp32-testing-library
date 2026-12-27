@@ -189,6 +189,12 @@ enum Phase {
     Receiving { lba: u64, multi: bool, buf: Vec<u8> },
 }
 
+#[derive(Clone, Copy)]
+enum ReadResponse {
+    Block(u64),
+    EccError,
+}
+
 pub struct SdCard {
     pub wiring: Wiring,
     store: Box<dyn SdStore>,
@@ -220,8 +226,8 @@ pub struct SdCard {
     faults: Vec<Fault>,
     /// What the rules did, for the run loop (`take_faulted`).
     faulted: Vec<Faulted>,
-    /// A delayed read: the cycle its data block may go out at, and the block.
-    access: Option<(u64, u64)>,
+    /// The first bus cycle the pending read response may go out.
+    access: Option<(u64, ReadResponse)>,
     /// The cycle a delayed write or erase is done at: until then the card is busy.
     busy_until: Option<u64>,
     pub stats: Stats,
@@ -275,8 +281,8 @@ impl SdCard {
 
     /// The board's supply went off: the card is back where it was when it was inserted, out of
     /// SPI mode and uninitialised, and a block it had not received whole is lost. What it wrote
-    /// is in the image already: a block goes there whole once its CRC is in. A delayed read and a
-    /// busy time end with the power; the peer's rules are the test's, and stay.
+    /// is in the image already: a block goes there whole once its CRC is in. A pending read response
+    /// and a busy time end with the power; the peer's rules are the test's, and stay.
     pub fn power_off(&mut self) {
         self.spi = false;
         self.ready = false;
@@ -484,14 +490,17 @@ impl SdCard {
         };
     }
 
-    /// A delayed block once its time has come, else the next block of a CMD18, once the one
+    /// A pending read response once its time has come, else the next block of a CMD18, once the one
     /// before is out.
     fn next_block(&mut self) {
-        if let Some((at, lba)) = self.access {
+        if let Some((at, response)) = self.access {
             // until then, 0xff: the access time goes on (N_AC)
             if self.now >= at {
                 self.access = None;
-                self.read_block(lba);
+                match response {
+                    ReadResponse::Block(lba) => self.read_block(lba),
+                    ReadResponse::EccError => self.out.push_back(ERROR_ECC),
+                }
             }
             return;
         }
@@ -515,10 +524,15 @@ impl SdCard {
         self.report(met, Op::Read, (lba, lba), false);
         match action {
             Some(Action::Error) => {
-                self.out.extend([0xff, ERROR_ECC]);
+                // Use the CSD's TAAC (1 ms). The clock stands still within a transfer,
+                // so the token reaches poll_data_token in a later transfer, outside
+                // the bytes sdspi scans for a start token alongside the command or CRC.
+                self.access = Some((self.now + cycles(1_000_000), ReadResponse::EccError));
                 self.phase = Phase::Command;
             }
-            Some(Action::Delay(ns)) => self.access = Some((self.now + cycles(ns), lba)),
+            Some(Action::Delay(ns)) => {
+                self.access = Some((self.now + cycles(ns), ReadResponse::Block(lba)))
+            }
             Some(Action::Observe) | None => self.read_block(lba),
         }
     }
@@ -574,8 +588,8 @@ impl SdCard {
         }
         self.stats.commands += 1;
         let app = std::mem::take(&mut self.app_cmd);
-        // A command ends what the card was sending, a read in progress included (SD spec
-        // §7.2.3), a delayed one too, and a write that never got its token.
+        // A new command ends a read (SD spec §7.2.3), cancelling any pending block or
+        // error token. It also ends a write still waiting for its start token.
         self.out.clear();
         self.access = None;
         self.phase = Phase::Command;

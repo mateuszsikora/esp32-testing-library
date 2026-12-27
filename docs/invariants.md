@@ -260,10 +260,10 @@ that references to its number keep their meaning.
     `tests/test_sdspi.py::test_a_rule_given_after_the_end_of_the_run_is_refused`
 - **153.** On a firmware that has mounted the card, a failed block write or read is reported by the
     firmware and leaves the image as the card last accepted it, readable with mtools; once the rule
-    is spent the firmware writes again. A delay passes on the board's clock: the firmware's own
-    timeout, 5 s for ESP-IDF's writes, fires 5 s after the write, not in wall time; so does the 1 s
-    read timeout ESP-IDF turns a failed read into.
-    `examples/sd_data_logger/tests/test_logger.py::test_a_failed_read_reaches_the_firmware_as_the_driver_s_read_timeout`,
+    is spent the firmware writes again. ESP-IDF times out on the board's clock after 5 s
+    for a write delayed beyond 5 s and after 1 s for a read delayed beyond 1 s. In the boot sector
+    test ESP-IDF reports an injected read error as `ESP_ERR_INVALID_RESPONSE` (`0x108`) within 5 ms.
+    `examples/sd_data_logger/tests/test_logger.py::test_a_failed_read_loses_one_row_and_the_next_fix_writes_again`,
     `tests/test_sdspi.py::test_a_failed_read_of_the_boot_sector_fails_the_mount`,
     `tests/test_sdspi.py::test_a_read_slower_than_the_driver_s_timeout_fails_the_mount_on_the_board_s_clock`,
     `examples/sd_data_logger/tests/test_logger.py::test_a_failed_write_raises_the_error_pin_and_the_next_fix_writes_again`,
@@ -439,11 +439,16 @@ that references to its number keep their meaning.
      operations that start once it is in place, at most one that fails or delays per operation,
      the one given last first (a rule that observes is beside it: invariant 264); each block of a
      multiple block read or write is one operation, and a block a CMD12 or a chip reset's CMD0 ends
-     before it begins is none. A failed read sends the error token `0x04` and nothing more of the
-     read; a failed write is answered `0x0d` and leaves its block on the image as it was. A cleared
-     or spent rule applies no more.
+     before it begins is none. A failed read counts at the start of the block. The card sends
+     `0xff` for 1 ms on the bus clock, then `0x04` once and no more data. A new command (including
+     CMD12 or CMD0), power loss or card removal cancels the pending token and leaves the hit
+     counted. The token survives `sd_clear` and `chip_reset` alone. A failed write gets `0x0d`
+     and leaves its block on the image as it was. A cleared or spent rule applies no more.
      `runner/src/sd_card/tests.rs::without_a_rule_nothing_is_faulted_and_the_card_never_waits`,
      `runner/src/sd_card/tests.rs::a_failed_read_is_an_ecc_error_token_and_a_failed_write_leaves_the_block`,
+     `runner/src/sd_card/tests.rs::stopping_a_failed_read_cancels_the_token_but_keeps_the_hit`,
+     `runner/src/session/tests.rs::a_chip_reset_preserves_the_pending_sd_error_and_its_deadline`,
+     `runner/src/sd_card/tests.rs::cleared_rules_act_no_more_but_a_running_delay_runs_out`,
      `runner/src/sd_card/tests.rs::each_block_of_a_multiple_block_read_is_one_operation`,
      `runner/src/sd_card/tests.rs::a_rule_is_not_met_by_the_block_a_cmd12_ends_before_it_begins`,
      `runner/src/sd_card/tests.rs::a_chip_reset_in_a_cmd18_uses_up_no_rule_when_the_host_starts_again_with_cmd0`,

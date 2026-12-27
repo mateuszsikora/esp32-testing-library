@@ -1360,6 +1360,16 @@ went. A delayed read and a busy time end with the power and with the card. The r
 a rule's blocks against a card's size, since cards of other sizes may follow; the harness checks
 them at the call.
 
+An injected read error waits 1 ms on that same clock. ESP-IDF's `sdspi` checks only for a
+start token in the eight bytes clocked with the command and the two after a block's CRC.
+The card sees one bus time for every byte in a transfer. A positive access time therefore
+keeps the ECC token out of the transfer that starts the block, even when that transfer also
+contains the previous block's data and CRC. The driver sees it later in `poll_data_token`.
+We chose 1 ms to match the card's CSD (TAAC). We have no hardware measurement of ECC timing.
+Sending it immediately made the driver miss it and poll for a second. Image errors and reads
+past the end keep their timing because they occur without a fault rule. A read delay longer
+than the driver's timeout already exercises that path.
+
 **Rejected:** rules that go with the card, as a bad block does: the harness would have to learn of
 that to keep `active` true to the runner, and a test that swaps a failing card clears the rule in
 one line.

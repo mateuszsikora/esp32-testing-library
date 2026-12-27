@@ -4040,12 +4040,13 @@ fn sd_fault(t: u64, id: u64, rest: &str) -> String {
 #[test]
 fn an_sd_fault_comes_due_on_the_card_and_what_it_did_goes_out_as_sd_op() {
     let card = ready_card();
-    // a read of block 5 at 0.5, 2 and 3 ms, the bytes of its data block clocked with it
+    // Read block 5 at 0.5, 2 and 4 ms. Poll for the failed read at 3 ms.
     let read = || Act::Spi(sd_command(17, 5, 8 + BLOCK_AND_CRC));
     let guest = FakeGuest::new(vec![
         (MS_CYCLES / 2, read()),
         (2 * MS_CYCLES, read()),
-        (3 * MS_CYCLES, read()),
+        (3 * MS_CYCLES, Act::Spi(vec![0xff; 2])),
+        (4 * MS_CYCLES, read()),
     ])
     .with_card(&card);
     let mut first = true;
@@ -4069,15 +4070,43 @@ fn an_sd_fault_comes_due_on_the_card_and_what_it_did_goes_out_as_sd_op() {
     assert_eq!(op.get("action").and_then(Json::as_str), Some("error"));
     assert_eq!(op.get("written"), Some(&Json::Bool(false)));
     assert!(op.get("seq").is_none(), "not an event");
-    // the card's answers: the block, the error token, the block again
-    let tokens: Vec<u8> = r
-        .guest
-        .spi
-        .iter()
-        .map(|(_, rx)| *rx[8..].iter().find(|&&b| b != 0xff).unwrap())
-        .collect();
-    assert_eq!(tokens, [0xfe, 0x04, 0xfe]);
+    let spi = &r.guest.spi;
+    assert_eq!(spi[0].1[9], 0xfe);
+    assert!(spi[1].1[8..].iter().all(|&b| b == 0xff));
+    assert_eq!(spi[2].1, [0x04, 0xff]);
+    assert_eq!(spi[3].1[9], 0xfe);
     assert_eq!(card.borrow().stats().faults, 1);
+}
+
+#[test]
+fn a_chip_reset_preserves_the_pending_sd_error_and_its_deadline() {
+    let card = ready_card();
+    let start = MS_CYCLES / 2;
+    let deadline = start + MS_CYCLES;
+    // Reset halfway through access, then poll without sending CMD0.
+    let guest = FakeGuest::new(vec![
+        (start, Act::Spi(sd_command(17, 5, 10))),
+        (deadline - 1, Act::Spi(vec![0xff; 2])),
+        (deadline, Act::Spi(vec![0xff; 2])),
+    ])
+    .with_card(&card);
+    let peer = FakePeer::new(
+        &[],
+        scripted(vec![
+            (
+                0,
+                sd_fault(0, 1, r#""op":"read","action":"error","count":1"#),
+            ),
+            (MS, chip_reset(MS)),
+        ]),
+    );
+    let r = run_with_card(0.01, guest, peer, false, Some(&card));
+    assert!(matches!(r.end, End::MaxSeconds), "{:?}", r.end);
+    assert_eq!(r.guest.power_resets, [MS_CYCLES]);
+    let spi = &r.guest.spi;
+    assert_eq!(spi[0].1[8..], [0xff; 8]);
+    assert_eq!(spi[1], (deadline - 1, vec![0xff; 2]));
+    assert_eq!(spi[2], (deadline, vec![0x04, 0xff]));
 }
 
 #[test]

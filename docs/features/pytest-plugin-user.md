@@ -1402,9 +1402,15 @@ def test_a_failed_write_raises_the_error_pin(board: Board):
 - `sd_card.fail(op, *, count=None, blocks=None)`, `op` `"read"` or `"write"`: a read gets the
   data error token "card ECC failed" instead of its data, a write the data response "write error",
   and its block on the image stays as it was. ESP-IDF's driver returns `ESP_FAIL` for the write at
-  once. For the read it returns `ESP_ERR_TIMEOUT` 1 s later on the board's clock: it looks for the
-  start token alone in the first bytes after a command, misses the error token, and polls until
-  its read timeout.
+  once. For a read the hit records the start of the block. The card sends the token after 1 ms
+  on the board's clock and ESP-IDF reports `ESP_ERR_INVALID_RESPONSE` (`0x108`) within a few
+  milliseconds of the hit.
+
+  **Migrating from 0.10.0.** If your test uses `sd_card.fail("read")`, update assertions for
+  `0x107` and the 1 s wait to expect `0x108` and allow earlier retries. To exercise
+  `ESP_ERR_TIMEOUT` (`0x107`), use `sd_card.delay("read", seconds(2))` with the same `blocks`
+  and `count`. When switching to `delay`, update hit assertions from `action == "error"` to
+  `action == "delay"`.
 - `sd_card.delay(op, by, *, count=None, blocks=None)`, `op` `"read"`, `"write"` or `"erase"`, `by`
   a `Duration` from 1 ns to 10 s: a read's data comes `by` after the read starts, and after a
   write or an erase the card is busy for `by`, hearing nothing meanwhile. The time is the board's:

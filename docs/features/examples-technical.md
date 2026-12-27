@@ -121,10 +121,10 @@ wait for the firmware's console line with `board.wait_until(board.console.line(.
 `fail("write", count=1)` and checks the hit (`write`, `error`, not written), the `(not saved)`
 fix, GPIO18 high, the image unchanged, then `SD card writes again` at the next fix, GPIO18 low,
 the rule spent and the next row appended. The failed-read scenario uses `fail("read", count=1)`:
-appending reads the row's sector first, the driver misses the error token and times out, so the
-failure comes 1 s after the hit, with `sdmmc_read_blocks failed (0x107)` on the console. The next
-fix arrived during that second, so GPIO18 goes high and low again within milliseconds, and the
-scenario checks the pin's events, not its level. The slow-write scenario uses `delay("write", ms(300))`,
+appending reads the row's sector first. The console shows `sdmmc_read_blocks failed (0x108)`
+and the logger reports the failure within 10 ms of the hit. The test checks GPIO18 high and
+only the first row saved, then GPIO18 low and the third row appended at the next fix.
+The slow-write scenario uses `delay("write", ms(300))`,
 lasting: a row writes two blocks, its data and its directory entry, so its `(saved)` line comes
 at least 300 ms after the last hit; then `clear()` and one more row with no more hits. The
 timeout scenario uses `delay("write", seconds(6), count=1)` and checks that the failure comes 5 to

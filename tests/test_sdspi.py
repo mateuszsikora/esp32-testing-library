@@ -322,10 +322,8 @@ def check_failed_boot_sector(
     console.expect_exact("example: Failed to mount filesystem.", timeout=TIMEOUT)
     [io] = broken.hits
     assert (io.op, io.blocks, io.action, io.written) == ("read", range(0, 1), "error", False)
-    # The error token comes right after R1, where ESP-IDF looks only for the start token: it
-    # then polls for one that never comes, and gives up after its 1 s read timeout.
-    [timeout] = console.lines("sdmmc_read_blocks failed \\(0x107\\)")
-    assert seconds(1) <= timeout.at - io.at < seconds(1.01)
+    [error] = console.lines(r"sdmmc_read_blocks failed \(0x108\)")
+    assert ms(1) <= error.at - io.at < ms(5)
 
 
 def test_a_failed_read_of_the_boot_sector_fails_the_mount(

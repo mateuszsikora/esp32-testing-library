@@ -198,7 +198,7 @@ def test_a_failed_write_raises_the_error_pin_and_the_next_fix_writes_again(board
     assert card.read_text("20261102.CSV") == saved + "120004.00,52.229677,21.012233\n"
 
 
-def test_a_failed_read_reaches_the_firmware_as_the_driver_s_read_timeout(board: Board) -> None:
+def test_a_failed_read_loses_one_row_and_the_next_fix_writes_again(board: Board) -> None:
     card = board.sd_card.image(size_mb=32).build()
     error = board.lines.output("logger.error")
     board.sd_card.insert(card)
@@ -208,20 +208,21 @@ def test_a_failed_read_reaches_the_firmware_as_the_driver_s_read_timeout(board: 
     saved = "120001.00,52.229677,21.012233\n"
     assert card.read_text("20261102.CSV") == saved
 
-    # Appending reads the row's sector first. ESP-IDF scans the bytes it clocked with the command
-    # for the start token alone, so it misses the error token and times out, after 1 s.
+    # Appending reads the row's sector first.
     fault = board.sd_card.fail("read", count=1)
-    failed = board.wait_until(board.console.line("SD card write failed"), within=2 * FIX_INTERVAL)
+    failed = board.wait_until(board.console.line("SD card write failed"), within=FIX_INTERVAL)
     (read,) = fault.hits
     assert (read.op, read.action, read.written) == ("read", "error", False)
-    assert seconds(1) <= failed.at - read.at < seconds(1) + ms(10)
-    assert board.console.lines(r"sdmmc_read_blocks failed \(0x107\)", since=read.at)
+    assert ms(1) <= failed.at - read.at < ms(10)
+    assert board.console.lines(r"sdmmc_read_blocks failed \(0x108\)", since=read.at)
+    board.console.expect_exact("sd_data_logger: fix 20261102 120002.00 (not saved)")
+    error.assert_on()
+    assert card.read_text("20261102.CSV") == saved
 
-    # The next fix came during that second: it reads and writes as usual, right after.
-    board.wait(WRITE_MARGIN)
-    assert board.console.lines("SD card writes again", since=failed.at)
-    assert [event.level for event in error.events() if event.t >= read.at] == [1, 0]
-    assert card.read_text("20261102.CSV").startswith(saved + "120003.00,")
+    board.wait_until(board.console.line("SD card writes again"), within=FIX_INTERVAL)
+    board.console.expect_exact("sd_data_logger: fix 20261102 120003.00 (saved)")
+    error.assert_off()
+    assert card.read_text("20261102.CSV") == saved + "120003.00,52.229677,21.012233\n"
 
 
 def test_a_slow_write_saves_its_row_later(board: Board) -> None:

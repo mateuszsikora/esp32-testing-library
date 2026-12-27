@@ -536,7 +536,11 @@ fn a_failed_read_is_an_ecc_error_token_and_a_failed_write_leaves_the_block() {
     card.install(rule(2, Op::Write, Action::Error, Some((3, 3)), None));
     card.advance(7 * MS);
     let answer = after_r1(command(&mut card, 17, 9, 10));
-    assert_eq!(answer[..2], [0xff, ERROR_ECC]);
+    assert_eq!(answer, [0xff; 8]);
+    card.advance(8 * MS - 1);
+    assert_eq!(xfer(&mut card, &[0xff; 8]), [0xff; 8]);
+    card.advance(8 * MS);
+    assert_eq!(xfer(&mut card, &[0xff]), [ERROR_ECC]);
     assert_eq!(
         xfer(&mut card, &[0xff; 4]),
         [0xff; 4],
@@ -576,7 +580,7 @@ fn a_failed_read_is_an_ecc_error_token_and_a_failed_write_leaves_the_block() {
                 written: false,
             },
             Faulted {
-                cycle: 7 * MS,
+                cycle: 8 * MS,
                 fault: 2,
                 op: Op::Write,
                 blocks: (3, 3),
@@ -617,13 +621,42 @@ fn each_block_of_a_multiple_block_read_is_one_operation() {
     let mut card = card(2);
     init(&mut card);
     // the second block fails, then the rule is spent
-    card.install(rule(1, Op::Read, Action::Error, Some((8, 8)), None));
+    card.install(rule(1, Op::Read, Action::Error, Some((8, 8)), Some(1)));
     let answer = command(&mut card, 18, 7, 16);
     assert_eq!(data_block(&mut card, after_r1(answer), BLOCK)[7], 7);
-    assert_eq!(xfer(&mut card, &[0xff; 4]), [0xff, ERROR_ECC, 0xff, 0xff]);
+    card.advance(5 * MS);
+    assert_eq!(xfer(&mut card, &[0xff; 2]), [0xff; 2], "after the CRC");
+    card.advance(6 * MS - 1);
+    assert_eq!(xfer(&mut card, &[0xff]), [0xff]);
+    card.advance(6 * MS);
+    assert_eq!(xfer(&mut card, &[0xff; 4]), [ERROR_ECC, 0xff, 0xff, 0xff]);
     let faulted = card.take_faulted();
     assert_eq!(faulted.len(), 1);
     assert_eq!(faulted[0].blocks, (8, 8));
+    assert_eq!(faulted[0].cycle, 5 * MS);
+}
+
+#[test]
+fn stopping_a_failed_read_cancels_the_token_but_keeps_the_hit() {
+    for stop in [Some(12), Some(0), None] {
+        let mut card = card(2);
+        init(&mut card);
+        card.install(rule(1, Op::Read, Action::Error, None, Some(1)));
+        assert_eq!(after_r1(command(&mut card, 18, 7, 10)), [0xff; 8]);
+        card.advance(MS / 2);
+        if let Some(cmd) = stop {
+            assert_eq!(
+                r1(&command(&mut card, cmd, 0, 9)).1,
+                if cmd == 0 { IDLE } else { 0 }
+            );
+        } else {
+            card.power_off();
+        }
+        assert!(card.access.is_none());
+        card.advance(MS);
+        assert_eq!(xfer(&mut card, &[0xff; 8]), [0xff; 8]);
+        assert_eq!(card.take_faulted().len(), 1);
+    }
 }
 
 /// What `sdspi` clocks for `blocks` blocks of a CMD18: the last block's CRC with no byte after it,
@@ -654,7 +687,9 @@ fn a_rule_is_not_met_by_the_block_a_cmd12_ends_before_it_begins() {
     assert_eq!(card.stats.faults, 0);
     // it is still there for the read of that block
     let answer = after_r1(command(&mut card, 17, 8, 10));
-    assert_eq!(answer[..2], [0xff, ERROR_ECC]);
+    assert_eq!(answer, [0xff; 8]);
+    card.advance(MS);
+    assert_eq!(xfer(&mut card, &[0xff]), [ERROR_ECC]);
     assert_eq!(card.take_faulted()[0].blocks, (8, 8));
 
     // and a lasting one meets as many blocks as the host read
@@ -1007,7 +1042,9 @@ fn rules_stay_through_a_change_of_card_and_a_delay_goes_with_the_card() {
     // not busy, though the delay had 2 ms to go: that card is out
     init(card);
     let answer = after_r1(command(card, 17, 5, 10));
-    assert_eq!(answer[..2], [0xff, ERROR_ECC], "rule 2, on the new card");
+    assert_eq!(answer, [0xff; 8]);
+    card.advance(3 * MS);
+    assert_eq!(xfer(card, &[0xff]), [ERROR_ECC], "rule 2, on the new card");
     let faulted = slot.take_faulted();
     assert_eq!(
         (faulted[0].fault, faulted[0].cycle),
@@ -1045,6 +1082,15 @@ fn cleared_rules_act_no_more_but_a_running_delay_runs_out() {
     card.advance(2 * MS);
     let answer = xfer(&mut card, &[0xff; 8]);
     assert_eq!(data_block(&mut card, answer, BLOCK), data);
+    assert_eq!(card.take_faulted().len(), 1);
+    // Clearing a lasting rule leaves the pending error due at its original time.
+    card.install(rule(4, Op::Read, Action::Error, None, None));
+    assert_eq!(after_r1(command(&mut card, 17, 3, 10)), [0xff; 8]);
+    card.advance(2 * MS + MS / 2);
+    card.clear(Some(&[4]));
+    assert_eq!(xfer(&mut card, &[0xff; 2]), [0xff; 2]);
+    card.advance(3 * MS);
+    assert_eq!(xfer(&mut card, &[0xff; 2]), [ERROR_ECC, 0xff]);
     assert_eq!(card.take_faulted().len(), 1);
     // and with no rule left, nothing more waits or is reported
     let answer = after_r1(command(&mut card, 17, 3, 8));
@@ -1100,6 +1146,8 @@ fn a_chip_reset_in_a_cmd18_uses_up_no_rule_when_the_host_starts_again_with_cmd0(
         command(&mut card, 41, OCR_CCS, 8);
     }
     let answer = after_r1(command(&mut card, 17, 8, 10));
-    assert_eq!(answer[..2], [0xff, ERROR_ECC]);
+    assert_eq!(answer, [0xff; 8]);
+    card.advance(MS);
+    assert_eq!(xfer(&mut card, &[0xff]), [ERROR_ECC]);
     assert_eq!(card.take_faulted().len(), 1);
 }

@@ -1016,8 +1016,11 @@ input, and applies to the block operations that start once it is in place.
   each block of CMD25, once its 512 bytes and CRC are in and its CRC is good; or `erase`, a CMD38
   over its whole range. Each block of a multiple block read or write is one operation.
 - `action`: `error`, `delay` or `observe`. An error for a read is the data error token `0x04`, "card
-  ECC failed", in place of the data block, after which the card sends nothing more of the read, a
-  CMD18 included; for a write it is the data response `0x0d`, "write error", and the block on the
+  ECC failed", in place of the data block. The card reports the hit when the block starts, sends
+  `0xff` during 1 ms of access time on the bus clock, then sends the token once and ends the read,
+  including CMD18. A new command, power loss or card removal cancels a pending token
+  and leaves the hit counted.
+  For a write the error is the data response `0x0d`, "write error", and the block on the
   image stays as it was; a CMD25 then waits for its next token, as after any write error. An erase
   cannot fail: `error` with `erase` is a protocol error. `observe` changes nothing: the operation
   goes on as without the rule, its bytes and their timing included, and the rule only reports it. It
@@ -1048,12 +1051,14 @@ it that does not start a command; a write at its data response; an erase at its 
 right after a block's CRC, as ESP-IDF's `sdspi` sends it after the last block it wants, begins no
 further block and meets no rule; a host that clocks idle bytes before its CMD12 has begun the next
 block, which counts. A rule that comes due while an operation is under way leaves it alone, and so
-does a clear: a delayed read or a busy write keeps the delay it met.
+does `sd_clear`. A delayed read or a busy write keeps its delay, and a pending read error
+keeps its token and deadline.
 
 The rules are the peer's and outlive the card: they stay through `power`, `chip_reset` and a change
 of card, and apply to whichever card is in the slot; one given while it is empty waits for the next.
-A delayed read and a busy time end when the supply goes off (5.17) and when the card comes out
-(5.19), and go on through a `chip_reset`, since the card keeps its power (5.18).
+Power loss (5.17) or card removal (5.19) ends a delayed read, a pending read error or a busy
+time. All three survive `chip_reset` alone (5.18), since the card keeps its power. A subsequent
+CMD0 from the host cancels any pending read response.
 
 `sd_clear`: from `t` the rules `ids` are gone, or, with `ids` `null` or absent, all of them. An id
 no rule has, one spent or cleared already among them, is no error. Into the input queue, like
