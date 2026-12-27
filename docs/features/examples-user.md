@@ -181,10 +181,10 @@ input, and continued reception with the error pin continuously high after an emp
 With the card's fault rules ([pytest plugin](pytest-plugin-user.md#the-fixtures)) they also verify,
 after a successful mount and first rows: a failed block write that raises GPIO18, loses its row and
 leaves the image readable, and the next fix that writes again and lowers the pin; a failed block
-read, which ESP-IDF reports as its read timeout 1 s later, with the same recovery; a write busy for
-300 ms, whose row is saved later with the pin low throughout; and a write busy for 6 s, past
-ESP-IDF's 5 s write timeout, which the firmware reports as a failure 5 s after the write on the
-board's clock, then writes again once the card is no longer busy.
+read, which ESP-IDF reports as `ESP_ERR_INVALID_RESPONSE` within milliseconds, with the same
+recovery; a write busy for 300 ms, whose row is saved later with the pin low throughout; and a
+write busy for 6 s, past ESP-IDF's 5 s write timeout. The firmware reports the failure 5 s after
+the write on the board's clock and writes again once the card is no longer busy.
 
 ## Position tracker over a cellular modem
 

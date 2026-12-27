@@ -4040,12 +4040,13 @@ fn sd_fault(t: u64, id: u64, rest: &str) -> String {
 #[test]
 fn an_sd_fault_comes_due_on_the_card_and_what_it_did_goes_out_as_sd_op() {
     let card = ready_card();
-    // a read of block 5 at 0.5, 2 and 3 ms, the bytes of its data block clocked with it
+    // Read block 5 at 0.5, 2 and 4 ms. Poll for the failed read at 3 ms.
     let read = || Act::Spi(sd_command(17, 5, 8 + BLOCK_AND_CRC));
     let guest = FakeGuest::new(vec![
         (MS_CYCLES / 2, read()),
         (2 * MS_CYCLES, read()),
-        (3 * MS_CYCLES, read()),
+        (3 * MS_CYCLES, Act::Spi(vec![0xff; 2])),
+        (4 * MS_CYCLES, read()),
     ])
     .with_card(&card);
     let mut first = true;
@@ -4069,14 +4070,11 @@ fn an_sd_fault_comes_due_on_the_card_and_what_it_did_goes_out_as_sd_op() {
     assert_eq!(op.get("action").and_then(Json::as_str), Some("error"));
     assert_eq!(op.get("written"), Some(&Json::Bool(false)));
     assert!(op.get("seq").is_none(), "not an event");
-    // the card's answers: the block, the error token, the block again
-    let tokens: Vec<u8> = r
-        .guest
-        .spi
-        .iter()
-        .map(|(_, rx)| *rx[8..].iter().find(|&&b| b != 0xff).unwrap())
-        .collect();
-    assert_eq!(tokens, [0xfe, 0x04, 0xfe]);
+    let spi = &r.guest.spi;
+    assert_eq!(spi[0].1[9], 0xfe);
+    assert!(spi[1].1[8..].iter().all(|&b| b == 0xff));
+    assert_eq!(spi[2].1, [0x04, 0xff]);
+    assert_eq!(spi[3].1[9], 0xfe);
     assert_eq!(card.borrow().stats().faults, 1);
 }
 

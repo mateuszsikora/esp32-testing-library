@@ -314,8 +314,8 @@ the board's supply off
 inserted: out of SPI mode, uninitialised, CRC checking off, no erase range, `Command` phase, the
 command in progress and `out` emptied. A block in `Receiving` is dropped with its phase; every
 block written before it is in the image. A reset of the chip alone (`chip_reset`, or one the guest
-asks for) leaves the card as it is, and the host's CMD0 finds it where it was. A delayed read
-(`access`) and a busy time (`busy_until`) end with the power and go on through a reset of the chip;
+asks for) leaves the card as it is, and the host's CMD0 finds it where it was. A pending read
+response (`access`) and a busy time (`busy_until`) end with the power and survive a chip reset;
 the peer's fault rules stay through both ([below](#fault-rules)).
 
 #### Fault rules
@@ -345,7 +345,7 @@ and where they ask:
 
 | Operation | Where | With `Error` | With `Delay(ns)` |
 |---|---|---|---|
-| Read | `start_read(lba)`: CMD17, CMD18's first block, and `next_block` for each next one, which `exchange` does not call for a byte of a command, so that a CMD12 begins no block and meets no rule | queues `0xff`, then the error token `0x04` (`ERROR_ECC`), and ends the read (`Phase::Command`) | sets `access = (now + cycles(ns), lba)`; `next_block` reads and queues the block once `now` has reached it, and `out` stays empty, so MISO reads 0xff, until then |
+| Read | `start_read(lba)`: CMD17, CMD18's first block, and `next_block` for each next one, which `exchange` does not call for a byte of a command, so that a CMD12 begins no block and meets no rule | sets `access` to send `ReadResponse::EccError` (`0x04`) after 1 ms and stops CMD18 from advancing (`Phase::Command`) | sets `access = (now + cycles(ns), ReadResponse::Block(lba))`; `next_block` reads and queues the block once `now` has reached it, and `out` stays empty, so MISO reads 0xff, until then |
 | Write | `block_in`, after the CRC and range checks | data response `0x0d`, the image not written | the block is written, then `busy_until = now + cycles(ns)` if it was accepted |
 | Erase | CMD38, over `lo..=hi` | none: the protocol refuses it | the range is erased, then `busy_until` as for a write |
 
@@ -388,10 +388,10 @@ behind in between; but the bus flushes them before every read and write of a dev
 
 ESP-IDF's `sdspi` scans the bytes it clocked with a command, and the two after a block's CRC, for
 the start token alone (`start_command_read_blocks`), and only `poll_data_token` looks at anything
-else. The card sends the error token one byte after R1, so inside those bytes when the rule meets
-the read's start, and the driver misses it: it polls 0xff until its read timeout, and returns
-`ESP_ERR_TIMEOUT` 1 s later on the emulated clock, not `ESP_ERR_INVALID_RESPONSE`. A driver that
-looks at every byte sees the token at once.
+else. For an injected failure, `start_read` reports the hit immediately. Until 1 ms has passed
+on the bus clock, `exchange` returns `0xff` in place of data. Then `next_block` releases one
+`ERROR_ECC` byte for `poll_data_token`, so ESP-IDF returns `ESP_ERR_INVALID_RESPONSE` (`0x108`).
+An image read error (`ERROR_CC`) or CMD18 past the end (`ERROR_RANGE`) still takes one idle byte.
 
 Each operation a rule met is a `Faulted` (`cycle`, `fault`, `op`, `blocks`, `action`, `written`)
 in `faulted`, one for each rule in `Met`, in its order, once the outcome is known (`report`);
@@ -1975,9 +1975,12 @@ and in `tests/test_runner_link.py` against the real binary. The rest:
   image put back is a card in SD mode that needs CMD0 and its initialisation again, its commands
   added to the slot's; and a power cut, which reaches the card in the slot and does nothing to
   an empty one. The fault rules, with the clock set by `advance`: no
-  rule, no wait; a read that fails with `0x04` and a write that fails with `0x0d` and leaves its
-  block, on a rule's blocks only, one-shot; a delayed read that sends 0xff until its time and is
-  ended by a command; each block of a CMD18 as one operation; a rule on the block after a CMD18's
+  rule, no wait. A failed read returns `0x04` after 1 ms, including on the second block of CMD18.
+  `stopping_a_failed_read_cancels_the_token_but_keeps_the_hit` covers CMD12, CMD0 and power loss.
+  Clearing the rule leaves the token due at the same time. A failed write returns `0x0d`
+  and leaves its block unchanged. Tests also cover one-shot rules, block filters, a delayed
+  read that sends 0xff until its deadline or a new command, each block of a CMD18 as one
+  operation; a rule on the block after a CMD18's
   last, as `sdspi` clocks it, not met by the CMD12 and still there for that block's read; a
   delayed write busy and deaf to a command until its time, MISO let go with CS high, the block in
   the image at once; a failed block of a CMD25 that waits for the next token; an erase delayed by
@@ -2160,9 +2163,10 @@ and in `tests/test_runner_link.py` against the real binary. The rest:
   The SD card runs as a real `SdCard` on a `FakeGuest` that sends it SPI transactions from its
   script through `SocketBoard`, after `advance_to`:
   `an_sd_fault_comes_due_on_the_card_and_what_it_did_goes_out_as_sd_op` (a rule queued for 1 ms
-  meets the read at 2 ms and not the one at 0.5 ms, is spent by the one at 3 ms, and comes back
-  as one `sd_op` with no `seq`); `sd_fault_and_sd_clear_need_the_card_and_fit_it` (both without
-  `--sd-rw`, blocks past the card, an id used twice).
+  meets only the read at 2 ms. The runner reports one `sd_op` without `seq` at 2 ms and the
+  card sends the token at 3 ms. Reads at 0.5 and 4 ms succeed).
+  `sd_fault_and_sd_clear_need_the_slot_and_an_id_is_used_once` checks both messages without
+  `--sd-spi` and a repeated rule id.
 
 `tests/test_runner_link.py` runs the real binary on `hello_world` with `--board socket:`, against a
 minimal peer in Python: a run to `--max-seconds` with `--console socket` (the console on the socket
