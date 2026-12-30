@@ -1405,6 +1405,50 @@ waiting_test!(
     RISCV_WAIT
 );
 
+/// On a host esp32sim has a backend for, a busy loop is compiled to native code on every chip, and
+/// the end line's `blocks compiled` counts it. On x86-64 the RISC-V chips have theirs from
+/// mikroverk/esp32sim#543 on; a pin or a build without it would only run slower, and say nothing.
+#[cfg(all(
+    any(target_arch = "aarch64", target_arch = "x86_64"),
+    any(target_os = "linux", target_os = "macos")
+))]
+mod native_code {
+    use super::*;
+
+    macro_rules! native_code_test {
+        ($name:ident, $machine:ty, $m:ident => $machine_ref:expr, $entry:expr, $program:expr) => {
+            #[test]
+            fn $name() {
+                let mut $m = <$machine as Target>::new(4 << 20);
+                $machine_ref.bus.load_bytes($entry, &$program).unwrap();
+                $machine_ref.cores[0].pc = $entry;
+                assert_eq!(crate::compiled(&$machine_ref), 0);
+                let ms = <$machine as Target>::PROFILE.cpu_hz / 1000;
+                assert!(matches!(Guest::run_until(&mut $m, ms), Stop::Halted));
+                assert!(crate::compiled(&$machine_ref) > 0);
+            }
+        };
+    }
+
+    /// `j .`
+    const XTENSA_BUSY: [u8; 3] = [0x06, 0xff, 0xff];
+    /// `j .`
+    const RISCV_BUSY: [u8; 4] = [0x6f, 0x00, 0x00, 0x00];
+
+    native_code_test!(on_the_esp32, ::esp32::Machine, m => m, 0x4008_0000, XTENSA_BUSY);
+    native_code_test!(on_the_s3, ::esp32s3::Machine, m => m, 0x4038_0000, XTENSA_BUSY);
+    native_code_test!(on_the_c3, ::esp32c3::Machine, m => m, 0x4038_0000, RISCV_BUSY);
+    native_code_test!(on_the_c6, ::esp32c6::Machine, m => m, 0x4080_0000, RISCV_BUSY);
+    native_code_test!(
+        on_the_p4,
+        esp32p4::P4<::esp32p4::RevGe3>,
+        m => m,
+        ::esp32p4::bus::L2MEM_LOW,
+        RISCV_BUSY
+    );
+    native_code_test!(on_the_s31, esp32s31::S31, m => m.m, ::esp32s31::bus::SRAM_BASE, RISCV_BUSY);
+}
+
 /// An observer of rounds, which holds esp32sim's idle steps at `Soc::IDLE_CHUNK`: the same run
 /// without the skip.
 struct EveryRound;

@@ -19,7 +19,7 @@ from esp32tl.link.protocol import (
     Wait,
 )
 
-HELLO = RunnerHello(2, "esp32", "emulated-fifo-write", "60e94fc398c7435fa393fff00d0f5fc1f31202f5")
+HELLO = RunnerHello(2, "esp32", "emulated-fifo-write", "b198e6ee32924bc052026513141861bb2e470c58")
 ROUTE = SdCardRoute(sclk=14, mosi=15, miso=2, cs=13)
 MS = 1_000_000
 

@@ -3477,6 +3477,17 @@ What the firmware shows on the ESP32-S3's RGB panel (`board.display`, protocol 5
   `runner/src/chip/tests.rs::an_idle_c6_skips_under_the_harness_s_board_and_its_inputs_keep_their_cycles`,
   `runner/src/chip/tests.rs::the_card_s_board_lets_them_skip_too`
 
+## Native code
+
+- **350.** On AArch64 and x86-64 Linux and macOS esp32sim compiles the guest's code to native code on
+  every chip the runner runs: a busy loop leaves the end line's `blocks compiled` above 0.
+  `runner/src/chip/tests.rs::native_code::on_the_esp32`,
+  `runner/src/chip/tests.rs::native_code::on_the_s3`,
+  `runner/src/chip/tests.rs::native_code::on_the_c3`,
+  `runner/src/chip/tests.rs::native_code::on_the_c6`,
+  `runner/src/chip/tests.rs::native_code::on_the_p4`,
+  `runner/src/chip/tests.rs::native_code::on_the_s31`
+
 ## The first event ends its slice
 
 - **349.** While no event is unacknowledged, the guest's first event, a UART byte on a watched pin or a

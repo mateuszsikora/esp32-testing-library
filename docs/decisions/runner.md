@@ -3,9 +3,63 @@
 Why the `esp32tl-runner` crate in `runner/`, its esp32sim pin and the link protocol it speaks
 with the harness ([`docs/protocol.md`](../protocol.md)) are the way they are.
 
+## esp32sim is pinned past native RISC-V code on x86-64
+
+Status: decided (#433)
+
+`runner/Cargo.toml` takes every esp32sim crate from `b198e6ee32924bc052026513141861bb2e470c58`,
+the merge of mikroverk/esp32sim#544 on 2026-12-30, upstream's newest merge when the pin moved.
+`60e94fc..b198e6e` has twelve first-parent merges:
+
+- **Native code for the RISC-V chips on x86-64 (#543).** The C3, the C6, the P4 and the S31 ran decoded
+  blocks through the interpreter on x86-64 Linux and macOS, where CI and the `linux-x86_64` runtime
+  run; their code is now compiled there as on AArch64, a block after 32 runs
+  ([native code](../features/runner-technical.md#native-code)). #229 had it under P6 as not pursued,
+  from a measurement taken before #526 let an idle C3 or C6 skip its idle time, when guest code was a
+  small part of a run.
+- **More native code for the classic ESP32 and the S3 on x86-64 (#537).** Calls, `entry`, `loop`,
+  single-precision floating point and most of the S3's PIE no longer go through the interpreter. On
+  AArch64 too, a block is now cut only at the exact addresses of stubs, hooks and probes, where it was
+  cut at every address that shared a bit with one in a 64-bit filter; so a run with `--bt` compiles
+  fewer blocks.
+- **Consecutive blocks in one call on the classic ESP32 and the S3 (#544).** A core went back to
+  `Machine::step_blocks` after every block, of 2.4 to 5.5 instructions on average. Now
+  `block::run_blocks` goes on to the next one until a trap, an interrupt line that may have moved, a
+  deferred device access, a sleeping core, or a stub or hook address. It is #229's entry P9, on both
+  architectures, and changes nothing the guest sees.
+- **The S3's HMAC peripheral and eFuse (#533).** The key and the user data come from esp32sim's command
+  line alone, so in the runner no key is burnt. On the S3, the C3, the C6 and the P4 the eFuse's RD_*
+  registers are read-only to the guest, as on the chips; the MAC and the chip revision in them are
+  written when the machine is made, as before.
+- **I2S input (#535).** TDM slots, and a slave receiver that shares its transmitter's clock, on the S3,
+  the C3 and the C6. No validation image and no example uses I2S.
+
+The others: #534 is `--uart1-link` of esp32sim's command line, whose bytes wait in a queue of their
+own in each `Uart`, empty under the runner; #536 and #545 add panels to esp32sim's `--board custom`,
+which the runner does not use, and #548 a Si5351 to its I2C devices; #539 and #547 are documents,
+and #541 a web demo.
+
+What it did to the runner's user CPU per emulated second (stage 0 findings, "Native code on x86-64,
+on the RISC-V chips too"): on CI's x86-64 runner −12 to −22 % on the C3 and the C6, −31 % on the
+classic ESP32 and −17 % on the S3 with `bt`, and −9 to −12 % on their other workloads, busy or
+mostly idle. On an AArch64 Mac −3 to −22 % on the classic ESP32 and the S3, and nothing on the C3
+and the C6, whose native code there is older. The guest's instructions, end time, slices and console
+were the same with either pin on each host.
+
+The runner needed no change. It leaves `RV32_JIT_HOT` at esp32sim's 32, as it does `XTENSA_JIT_HOT`.
+`runner/src/chip/tests.rs::native_code` checks that a busy loop is compiled on every chip, since a
+runner without native code would say nothing and only be slower.
+
+The esp32sim lines the current documentation cites in files that changed were moved to where that
+code is at `b198e6e`. The entries below about earlier pins keep the line numbers of the revisions
+they describe.
+
 ## esp32sim is pinned past the C3's and the C6's idle skip
 
-Status: decided (#423)
+Status: superseded (#433)
+
+Replaced by [the pin past native RISC-V code on x86-64](#esp32sim-is-pinned-past-native-risc-v-code-on-x86-64).
+The following records the earlier pin.
 
 `runner/Cargo.toml` takes every esp32sim crate from `60e94fc398c7435fa393fff00d0f5fc1f31202f5`,
 the merge of mikroverk/esp32sim#507 on 2026-12-25, upstream's newest merge when the pin moved.

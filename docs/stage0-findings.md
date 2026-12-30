@@ -718,6 +718,97 @@ for one read 100 ms late that way, a transaction of the driver's and a fixed pie
 
 The decision is in [`docs/decisions/runner.md`](decisions/runner.md#a-guest-that-polls-a-slow-sd-card-may-be-stalled-when-the-test-asks-for-it).
 
+## Native code on x86-64, on the RISC-V chips too
+
+On 2026-12-30, `tools/idle_skip/measure.py` compared two builds of the same runner source (#433), one
+against esp32sim `60e94fc` and one against `b198e6e`, which has three changes to how esp32sim runs
+the guest's code ([runner](features/runner-technical.md#native-code)):
+
+- mikroverk/esp32sim#543: the RISC-V chips' code compiled to x86-64, a block after 32 runs;
+- #537: on x86-64, calls, `entry`, `loop`, single-precision floating point and most of the S3's PIE
+  compiled on the Xtensa chips; on both architectures, their blocks cut only at the exact addresses of
+  stubs and hooks;
+- #544: on both architectures, consecutive blocks of the Xtensa chips run in one call.
+
+The thirteen workloads are those of #411, #415 and #423. Each ran in alternating pairs, and
+every run of a workload on a host had the same guest instructions, end time, slices and console with
+either runner. The tables give the median of the runner's user CPU seconds over the emulated seconds,
+and the blocks each compiled in its first run. The P4 and the S31, which #543 compiles on x86-64 too,
+were not measured.
+
+On CI's x86-64 runner, `ubuntu-24.04` (4 vCPUs), in a temporary push-triggered workflow, seven pairs,
+the C3 and the C6 on an Intel Xeon 6975P-C, the classic ESP32 on an AMD EPYC 9V45 and the S3 on an AMD
+EPYC 9V74. On the C3 and the C6 the change is #543's, on the classic ESP32 and the S3 #537's and #544's together:
+
+| Workload | Emulated s | Guest instructions | Slices | CPU s per emulated s, `60e94fc` | `b198e6e` | Change | Blocks compiled, `60e94fc` | `b198e6e` |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `idle_c3` | 60 | 20 746 987 | 60 005 | 0.0047 | 0.0040 | −14.3 % | 0 | 3 043 |
+| `bt_c3` | 60 | 16 472 233 | 63 032 | 0.0063 | 0.0055 | −13.2 % | 0 | 2 139 |
+| `wifi_c3` | 60 | 35 433 504 | 60 002 | 0.0087 | 0.0075 | −13.5 % | 0 | 3 370 |
+| `idle_c6` | 60 | 20 280 993 | 60 005 | 0.0045 | 0.0035 | −22.2 % | 0 | 2 927 |
+| `bt_c6` | 60 | 19 749 548 | 63 044 | 0.0068 | 0.0060 | −12.2 % | 0 | 2 560 |
+| `wifi_c6` | 60 | 54 586 480 | 60 002 | 0.0115 | 0.0092 | −20.3 % | 0 | 4 011 |
+| `idle` | 300 | 203 236 156 | 300 027 | 0.0064 | 0.0058 | −9.4 % | 24 526 | 24 526 |
+| `modem` | 120 | 59 066 272 | 121 225 | 0.0058 | 0.0053 | −8.6 % | 2 853 | 2 853 |
+| `bt` | 60 | 37 969 538 | 60 061 | 0.0092 | 0.0063 | −30.9 % | 3 415 | 2 493 |
+| `wifi` | 60 | 96 027 755 | 60 004 | 0.0195 | 0.0175 | −10.3 % | 7 368 | 7 368 |
+| `crypto` | 20 | 3 198 795 317 | 20 000 | 0.8425 | 0.7415 | −12.0 % | 2 643 | 2 643 |
+| `s3` | 20 | 4 803 100 120 | 20 000 | 1.3265 | 1.2115 | −8.7 % | 2 853 | 2 853 |
+| `bt_s3` | 60 | 36 743 625 | 63 032 | 0.0210 | 0.0173 | −17.5 % | 3 804 | 2 815 |
+
+On an Apple M2 Pro laptop (AArch64, macOS) under other work (load average 7 to 39, 12 cores), the images
+from a local ESP-IDF v5.5.5, in 21 pairs, `crypto` and `s3` in nine. The RISC-V chips had native code
+there already and #543 is for x86-64, so their rows are the control. On the Xtensa chips #537's added
+instructions are for x86-64 only, but its cutting of blocks changed on both architectures:
+
+| Workload | Emulated s | Guest instructions | Slices | CPU s per emulated s, `60e94fc` | `b198e6e` | Change | Blocks compiled, `60e94fc` | `b198e6e` |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `idle` | 300 | 150 538 715 | 300 027 | 0.0059 | 0.0054 | −8.0 % | 138 588 | 138 588 |
+| `modem` | 120 | 59 728 189 | 121 225 | 0.0054 | 0.0049 | −9.2 % | 15 070 | 15 070 |
+| `bt` | 60 | 35 824 769 | 60 061 | 0.0090 | 0.0070 | −22.2 % | 17 655 | 12 739 |
+| `wifi` | 60 | 93 347 261 | 60 004 | 0.0163 | 0.0158 | −3.1 % | 24 774 | 24 774 |
+| `crypto` | 20 | 3 198 788 627 | 20 000 | 0.6935 | 0.6095 | −12.1 % | 9 693 | 9 693 |
+| `s3` | 20 | 4 803 122 529 | 20 000 | 0.5645 | 0.5325 | −5.7 % | 10 401 | 10 401 |
+| `bt_s3` | 60 | 33 856 752 | 63 033 | 0.0153 | 0.0135 | −12.0 % | 16 690 | 12 391 |
+| `idle_c3` | 60 | 19 229 527 | 60 005 | 0.0033 | 0.0033 | 0.0 % | 2 550 | 2 550 |
+| `bt_c3` | 60 | 16 215 491 | 63 032 | 0.0052 | 0.0052 | 0.0 % | 2 102 | 2 102 |
+| `wifi_c3` | 60 | 35 352 465 | 60 002 | 0.0065 | 0.0068 | +5.1 % | 3 403 | 3 403 |
+| `idle_c6` | 60 | 20 366 284 | 60 005 | 0.0033 | 0.0030 | −10.0 % | 2 958 | 2 958 |
+| `bt_c6` | 60 | 17 889 326 | 63 031 | 0.0045 | 0.0045 | 0.0 % | 1 982 | 1 982 |
+| `wifi_c6` | 60 | 53 390 359 | 60 002 | 0.0073 | 0.0073 | 0.0 % | 4 061 | 4 061 |
+
+- **The C3 and the C6 gain 12 to 22 % on x86-64.** The seven runs before and the seven after overlap on
+  `bt_c3` alone, at 0.35 s of user CPU. These images sleep most of their time, which costs little since
+  #423; what is left is mostly the guest's code and the slices.
+- **The classic ESP32 and the S3 gain 9 to 31 % there**, with no overlap on any workload. A run of the
+  same workflow against `1cf68a6`, two merges earlier, with #537 and #543 but not #544, says roughly
+  which change did it. `crypto` and `s3` read −2.4 % and +0.5 % then, so their gain is nearly all
+  #544's: mbedTLS in software is integer arithmetic, loads and stores, which #502 compiled already.
+  `idle`, `modem` and `wifi` read −9.0, −10.7 and −7.9 %, so theirs is mostly #537's. `bt` read −26.5 %
+  and `bt_s3` −11.5 %: most of the gain is #537's there too, its added instructions and its exact cuts
+  together. The classic chip's workloads ran on another CPU in that run, an Intel Xeon 6973P-C, so for
+  them this is an indication and not a split.
+- **Exact cuts make fewer blocks with `--bt`.** `bt` and `bt_s3` compiled about a quarter fewer blocks
+  than at `60e94fc` on both hosts, while every workload without `--bt` compiled as many, within three
+  blocks: only with `--bt` does esp32sim have hooks to cut blocks at.
+- **The Xtensa chips gain 3 to 22 % on AArch64.** The ranges of the runs before and after overlap on
+  every workload, but the new runner took less in 18 to 20 of the 21 pairs, and in eight of the nine of
+  `crypto` and `s3`. `wifi` gained least.
+- **On AArch64 the cuts are most of `bt`'s gain.** `1cf68a6` against `60e94fc` on the same Mac, 21 pairs,
+  differs on these chips by the cuts and nothing else that is meant for speed: `bt` −18 %, `bt_s3`
+  −15 %, no less than with all of the bump, as the two series differ by a few per cent. Without `--bt` it was a little slower, `wifi` by 5 % (in 19 of 21 pairs) and `modem` by 1.5 %
+  (in 15), which #544 more than makes up for.
+- **The control did not move.** Four of the six RISC-V medians are equal; `wifi_c3` and `idle_c6` differ
+  by 0.02 s of user CPU, one up and one down, and the new runner took less in 6 to 11 of the 21 pairs. A
+  first series of seven pairs of every workload, at a load average of up to 40, is not in the table: its
+  control read −3 % to +17 %, and `bt` −34 %.
+
+`scripts/check-determinism.py` with the new runner found its two runs identical everywhere it ran. On
+CI's x86-64 runner: the whole of `tests/test_determinism.py` on the classic ESP32, and on the C3 and the
+C6 the tests of `hello_world`, `gpio_echo`, `nmea_reader`, `console_repl`, `http_request` and
+`gatt_server`. On an M2 Pro: the same six on the C6, `hello_world`, `http_request` and `gatt_server` on
+the C3, and the MQTT, Wi-Fi and two SPP tests of `tests/test_determinism.py` on the classic ESP32.
+
 ## Reproducing
 
 Build in the ESP-IDF v5.3.6 container from the table above. For an example, copy it out of
@@ -1007,6 +1098,31 @@ how far apart the polls were, stalls left out, and how often and how long it sta
 stall off. The time of the driver's timeout is `timeout.at - first.at` of
 `test_a_read_slower_than_the_driver_s_timeout_fails_the_mount_on_the_board_s_clock` in
 `tests/test_sdspi.py`.
+
+### Native code on x86-64, on the RISC-V chips too (#433)
+
+With the images of #415 and #423 and the "before" build from the runner at `9e59ed72`, the commit
+before #433 moved the pin:
+
+```sh
+(cd runner && cargo build --release --locked) && cp runner/target/release/esp32tl-runner /tmp/after
+mkdir /tmp/before-src && git archive 9e59ed72 runner | tar -x -C /tmp/before-src
+(cd /tmp/before-src/runner && cargo build --release --locked) &&
+  cp /tmp/before-src/runner/target/release/esp32tl-runner /tmp/before
+.venv/bin/python tools/idle_skip/measure.py /tmp/before /tmp/after --pairs 7
+for chip in ESP32C3 ESP32C6; do
+  ESP32TL_RUNNER=/tmp/after .venv/bin/python scripts/check-determinism.py --out build/det-$chip \
+    tests/test_chips.py tests/test_ble.py \
+    -k "$chip and (hello_world or gpio or nmea or console or http or gatt_server)"
+done
+ESP32TL_RUNNER=/tmp/after .venv/bin/python scripts/check-determinism.py
+```
+
+On CI's runner the same commands ran in a workflow on `push` to a temporary branch, the workloads of
+the RISC-V chips, the classic ESP32 and the S3 in a job each, whose logs were read and the branch
+deleted. On the M2 Pro the images were built with a local ESP-IDF v5.5.5 (`IDF_LOCAL=1`), and the
+workloads ran with `--pairs 21`, `crypto` and `s3` with `--pairs 9`; the cuts alone were measured there
+with a runner built against `1cf68a6` as `/tmp/after`.
 
 ### CASIC probe (#333)
 
