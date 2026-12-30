@@ -29,7 +29,7 @@ HEADER = {
     "clock": "emulated-fifo-write",
     "end": "hold",
     "app_sha256": "ab" * 32,
-    "tools": {"esp32tl": "0.1.0", "esp32sim": "b198e6ee32924bc052026513141861bb2e470c58"},
+    "tools": {"esp32tl": "0.1.0", "esp32sim": "cb4bdb4c330947bb7d68f6d929421a9193b331b0"},
     "created": "2026-10-29T18:00:00Z",
 }
 

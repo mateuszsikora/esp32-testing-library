@@ -26,7 +26,7 @@ from esp32tl.link.protocol import (
 from esp32tl.report import RunLog
 from esp32tl.units import Duration, ms, seconds
 
-HELLO = RunnerHello(2, "esp32", "emulated-fifo-write", "b198e6ee32924bc052026513141861bb2e470c58")
+HELLO = RunnerHello(2, "esp32", "emulated-fifo-write", "cb4bdb4c330947bb7d68f6d929421a9193b331b0")
 ROUTE = SdCardRoute(sclk=14, mosi=15, miso=2, cs=13)
 MS = 1_000_000
 

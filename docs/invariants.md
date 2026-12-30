@@ -513,14 +513,16 @@ that references to its number keep their meaning.
 - **342.** A byte the runner puts in a UART's RX FIFO starts its receive timeout on the classic
     ESP32, the S3, the C3, the C6 and the P4: `UART_RXFIFO_TOUT_INT_RAW` rises once the line has been
     idle for the threshold the firmware set since the last byte, not at the byte and not never, also
-    on a bus an idle core runs from deadline to deadline; each byte starts the count again, and an
-    empty FIFO never times out.
+    on a bus an idle core runs from deadline to deadline, and, on the classic ESP32, under a busy core
+    that runs over many scheduling rounds in one go, at the cycle it does in single rounds; each byte
+    starts the count again, and an empty FIFO never times out.
     `runner/src/chip/tests.rs::a_byte_starts_the_classic_uart_receive_timeout`,
     `runner/src/chip/tests.rs::a_byte_starts_the_s3_uart_receive_timeout`,
     `runner/src/chip/tests.rs::a_byte_starts_the_c3_uart_receive_timeout`,
     `runner/src/chip/tests.rs::a_byte_starts_the_c6_uart_receive_timeout`,
     `runner/src/chip/tests.rs::a_byte_starts_the_p4_uart_receive_timeout`,
-    `runner/src/chip/tests.rs::a_console_byte_starts_the_p4_uart_receive_timeout`
+    `runner/src/chip/tests.rs::a_console_byte_starts_the_p4_uart_receive_timeout`,
+    `runner/src/chip/tests.rs::long_runs::a_byte_s_receive_timeout_interrupts_one_when_it_is_due_on_the_esp32`
 
 ## Recordings and replay
 
@@ -3493,7 +3495,8 @@ What the firmware shows on the ESP32-S3's RGB panel (`board.display`, protocol 5
 - **349.** While no event is unacknowledged, the guest's first event, a UART byte on a watched pin or a
   new route, a change of a watched GPIO or an HCI packet, ends the slice it happens in within 384 bus
   cycles, on the classic ESP32, the S3, the C3 and the C6, and the run it ends goes on as one that was not stopped: the same
-  events at the same cycles, and the same instructions. `latency` makes no other slice shorter,
+  events at the same cycles, and the same instructions. On the classic ESP32 it ends at the same cycle
+  whether a lone busy core runs over many scheduling rounds in one go or not. `latency` makes no other slice shorter,
   except where that stop cannot keep the guest short of `t + latency`: a `latency` of 384 bus cycles
   or less, the P4 and the S31, which have GPIO changes the board hears of only after esp32sim's `run`,
   `--wifi` and `--wifi-sta`. There a slice is at most `latency` long.
@@ -3504,6 +3507,7 @@ What the firmware shows on the ESP32-S3's RGB panel (`board.display`, protocol 5
   `runner/src/socket_board/tests.rs::only_the_first_event_of_a_slice_asks_esp32sim_to_stop`,
   `runner/src/hci/tests.rs::a_packet_from_the_host_asks_esp32sim_to_stop_the_slice`,
   `runner/src/chip/tests.rs::a_watched_gpio_ends_the_run_on_the_esp32`,
+  `runner/src/chip/tests.rs::long_runs::a_board_event_ends_one_within_a_round_on_the_esp32`,
   `runner/src/chip/tests.rs::a_watched_gpio_ends_the_run_on_the_s3`,
   `runner/src/chip/tests.rs::a_watched_gpio_ends_the_run_on_the_c3`,
   `runner/src/chip/tests.rs::a_watched_gpio_ends_the_run_on_the_c6`,

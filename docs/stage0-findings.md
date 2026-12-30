@@ -809,6 +809,88 @@ C6 the tests of `hello_world`, `gpio_echo`, `nmea_reader`, `console_repl`, `http
 `gatt_server`. On an M2 Pro: the same six on the C6, `hello_world`, `http_request` and `gatt_server` on
 the C3, and the MQTT, Wi-Fi and two SPP tests of `tests/test_determinism.py` on the classic ESP32.
 
+## Long runs of a lone core on the classic ESP32
+
+On 2026-12-30, `tools/idle_skip/measure.py` compared two builds of the same runner source (#435), one
+against esp32sim `b198e6e` and one against `cb4bdb4`. Of the four merges between them, #542 is the one
+meant for speed: while the classic ESP32's other core sleeps, the busy one runs over up to 1024
+scheduling rounds in one go ([runner](features/runner-technical.md#long-runs-of-a-lone-core-on-the-classic-esp32)).
+The S3's rows are the control. Every run of a workload on a host had the same guest instructions, end
+time, slices and console with either runner. The tables give the median of the runner's user CPU
+seconds over the emulated seconds; the blocks compiled were the same with both, within 1 %.
+
+On CI's x86-64 runner, `ubuntu-24.04` (4 vCPUs), in a temporary push-triggered workflow, seven pairs,
+the classic ESP32 on an AMD EPYC 9V74 and the S3 on an Intel Xeon Platinum 8573C, then the S3 again on
+an Intel Xeon 6975P-C:
+
+| Workload | Emulated s | Guest instructions | Slices | CPU s per emulated s, `b198e6e` | `cb4bdb4` | Change | Pairs in which `cb4bdb4` took less |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `idle` | 300 | 203 236 156 | 300 027 | 0.0076 | 0.0073 | −3.5 % | 7 of 7 |
+| `modem` | 120 | 59 066 272 | 121 225 | 0.0063 | 0.0061 | −3.9 % | 7 of 7 |
+| `bt` | 60 | 37 969 538 | 60 061 | 0.0080 | 0.0075 | −6.2 % | 6 of 7, 1 equal |
+| `wifi` | 60 | 96 027 755 | 60 004 | 0.0205 | 0.0193 | −5.7 % | 7 of 7 |
+| `crypto` | 20 | 3 198 795 317 | 20 000 | 0.9400 | 0.6375 | −32.2 % | 7 of 7 |
+| `s3` | 20 | 4 803 100 048 | 20 000 | 1.3690 | 1.3775 | +0.6 % | 0 of 7 |
+| `bt_s3` | 60 | 36 743 625 | 63 032 | 0.0207 | 0.0223 | +8.1 % | 0 of 7 |
+| `s3`, again | 20 | 4 803 100 120 | 20 000 | 0.9950 | 0.9880 | −0.7 % | 7 of 7 |
+| `bt_s3`, again | 60 | 36 743 625 | 63 032 | 0.0152 | 0.0158 | +4.4 % | 0 of 7 |
+
+On an Apple M2 Pro laptop (AArch64, macOS) with little else running (load average 1.6 to 3.6), the images
+from a local ESP-IDF v5.5.5, in 21 pairs, `crypto` and `s3` in nine:
+
+| Workload | Emulated s | Guest instructions | Slices | CPU s per emulated s, `b198e6e` | `cb4bdb4` | Change | Pairs in which `cb4bdb4` took less |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `idle` | 300 | 150 538 803 | 300 027 | 0.0050 | 0.0049 | −2.0 % | 20 of 21 |
+| `modem` | 120 | 59 701 489 | 121 225 | 0.0043 | 0.0043 | −1.9 % | 16 of 21, 4 equal |
+| `bt` | 60 | 35 824 546 | 60 061 | 0.0058 | 0.0057 | −2.9 % | 16 of 21, 5 equal |
+| `wifi` | 60 | 93 347 523 | 60 004 | 0.0137 | 0.0130 | −4.9 % | 21 of 21 |
+| `crypto` | 20 | 3 198 788 627 | 20 000 | 0.5780 | 0.4035 | −30.2 % | 9 of 9 |
+| `s3` | 20 | 4 803 122 547 | 20 000 | 0.4965 | 0.5035 | +1.4 % | 0 of 9 |
+| `bt_s3` | 60 | 33 856 752 | 63 033 | 0.0123 | 0.0123 | 0.0 % | 4 of 21, 15 equal |
+
+How much of each workload ran in long runs, from esp32sim's own counters (`Machine::vq_stats`),
+which a runner patched for this printed at its end, and what they save alone: the new runner against
+itself with `ESP32SIM_VQ=1`, which gives single rounds back, in seven pairs on CI's runner and nine
+on the M2 Pro, again with the same guest:
+
+| Workload | Rounds per long run, CI's images | Share of the guest's instructions | CPU against single rounds, x86-64 | Rounds per long run, M2 Pro's images | Share | CPU against single rounds, M2 Pro |
+|---|---:|---:|---:|---:|---:|---:|
+| `idle` | 11 | 56 % | −3.4 % | 7 | 46 % | −4.1 % |
+| `modem` | 9 | 73 % | −8.8 % | 12 | 34 % | −3.8 % |
+| `bt` | 8 | 63 % | −4.1 % | 6 | 55 % | −5.7 % |
+| `wifi` | 18 | 58 % | −6.9 % | 16 | 61 % | −8.3 % |
+| `crypto` | 753 | 99.7 % | −31.9 % | 753 | 99.7 % | −31.5 % |
+
+- **The classic ESP32 gains on both hosts:** 32 and 30 % on `crypto`, 3.5 to 6.2 % on CI's runner
+  and 2 to 5 % on the M2 Pro on the others. On `idle`, `wifi` and `crypto` the runs before and after
+  do not overlap on CI's runner.
+- **A core that computes gains most.** `crypto` never leaves the CPU, and its runs are 753 rounds
+  long on average. The other workloads sleep most of the time, and awake they stop at a peripheral
+  register every few rounds, so 34 to 73 % of their instructions are in long runs, of 6 to 18
+  rounds. The two hosts' images come from two versions of ESP-IDF, and `modem` differs most between
+  them.
+- **`wifi` gets long runs too,** with a request every 10 s or so. An open NAT flow would keep single
+  rounds, but the runner's Wi-Fi is esp32sim's relay mode, in which the harness is the network and
+  esp32sim has no flow.
+- **An S3 with `--bt` costs 4 to 8 % more on x86-64.** `bt_s3` took more in all 14 pairs, on two CPUs,
+  and did not move on the M2 Pro. That is under 0.002 CPU seconds per emulated second. #542 gives the S3
+  no long runs, but changes the run loop all chips share, and #551 and #553 change the S3's own code;
+  which of them costs it on x86-64 was not measured.
+- **A busy S3 costs 1 to 2 % more on the M2 Pro,** and on x86-64 `s3` moved by less than 1 %, once up and
+  once down. In nine more pairs each on the M2 Pro, `s3` took 1.8 % more from `b198e6e` to `7c246e0`,
+  #542's merge, slower in all nine, and 0.4 % less from there to `cb4bdb4`. So the cost there is #542's.
+  What in it costs that was not looked into.
+- **A firmware that keeps reading registers may pay a little.** None of these workloads is one. Upstream
+  measured 2.3 % more user CPU on x86-64 for an Arduino `loop()` that reads a register in 78 % of its
+  rounds, slower in 8 of 9 pairs, and 1.6 % less on an M2 Pro (esp32sim's EX285).
+- **The images read no LEDC.** No validation image or example drives a PWM output, so the changed end of
+  a run at a duty's wrap is esp32sim's own tests' to hold.
+
+`scripts/check-determinism.py` with the new runner found its two runs identical on the classic ESP32: on
+CI's x86-64 runner the whole of `tests/test_determinism.py` (40 files, and the link of 15 tests), on the
+M2 Pro the tests of it and of `tests/test_timer_wake.py` whose images were built there (25 files, 12
+tests).
+
 ## Reproducing
 
 Build in the ESP-IDF v5.3.6 container from the table above. For an example, copy it out of
@@ -1123,6 +1205,30 @@ the RISC-V chips, the classic ESP32 and the S3 in a job each, whose logs were re
 deleted. On the M2 Pro the images were built with a local ESP-IDF v5.5.5 (`IDF_LOCAL=1`), and the
 workloads ran with `--pairs 21`, `crypto` and `s3` with `--pairs 9`; the cuts alone were measured there
 with a runner built against `1cf68a6` as `/tmp/after`.
+
+### Long runs of a lone core on the classic ESP32 (#435)
+
+With the images of #415 and `bt_s3`'s of #423, and the "before" build from the runner at `74a1d1e3`, the
+commit before #435 moved the pin:
+
+```sh
+(cd runner && cargo build --release --locked) && cp runner/target/release/esp32tl-runner /tmp/after
+mkdir /tmp/before-src && git archive 74a1d1e3 runner | tar -x -C /tmp/before-src
+(cd /tmp/before-src/runner && cargo build --release --locked) &&
+  cp /tmp/before-src/runner/target/release/esp32tl-runner /tmp/before
+.venv/bin/python tools/idle_skip/measure.py /tmp/before /tmp/after --pairs 7 \
+  idle modem bt wifi crypto s3 bt_s3
+printf '#!/bin/sh\nESP32SIM_VQ=1 exec /tmp/after "$@"\n' >/tmp/single && chmod +x /tmp/single
+.venv/bin/python tools/idle_skip/measure.py /tmp/single /tmp/after --pairs 7 \
+  idle modem bt wifi crypto
+ESP32TL_RUNNER=/tmp/after .venv/bin/python scripts/check-determinism.py
+```
+
+For the share of long runs, a build of the runner that prints `m.machine_ref().vq_stats` beside the end
+line in `runner/src/main.rs`: its second number is the rounds run in long runs, each of 64 instructions,
+and its first the runs. On CI's runner the same commands ran in a workflow on `push` to a temporary
+branch, whose logs were read and the branch deleted. On the M2 Pro the images were built with a local
+ESP-IDF v5.5.5 (`IDF_LOCAL=1`), and the pairs were 21, nine for `crypto`, `s3` and `/tmp/single`.
 
 ### CASIC probe (#333)
 

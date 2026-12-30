@@ -402,7 +402,8 @@ guide](../guides/documentation.md#decisions-docsdecisionsdomainmd) says how to a
 
 | Decision | File | Status |
 |---|---|---|
-| [esp32sim is pinned past native RISC-V code on x86-64](runner.md#esp32sim-is-pinned-past-native-risc-v-code-on-x86-64) | `runner.md` | decided (#433) |
+| [esp32sim is pinned past long runs of a lone core on the classic ESP32](runner.md#esp32sim-is-pinned-past-long-runs-of-a-lone-core-on-the-classic-esp32) | `runner.md` | decided (#435) |
+| [esp32sim is pinned past native RISC-V code on x86-64](runner.md#esp32sim-is-pinned-past-native-risc-v-code-on-x86-64) | `runner.md` | superseded (#435) |
 | [esp32sim is pinned past the C3's and the C6's idle skip](runner.md#esp32sim-is-pinned-past-the-c3s-and-the-c6s-idle-skip) | `runner.md` | superseded (#433) |
 | [The harness's board names a deadline that never comes](runner.md#the-harnesss-board-names-a-deadline-that-never-comes) | `runner.md` | decided (#423) |
 | [The board takes its clock from uart_rx as well as advance_to](runner.md#the-board-takes-its-clock-from-uart_rx-as-well-as-advance_to) | `runner.md` | decided (#425) |

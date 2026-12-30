@@ -957,6 +957,15 @@ tracks each gap.
   clocked, a firmware's I2S stream, MCPWM or RTC watchdog while it runs. What runs get which, and
   what the slices cost:
   [the technical document](runner-technical.md#where-the-host-time-goes-on-the-classic-esp32).
+- **A lone busy core on the classic ESP32.** From the pin `cb4bdb4` (mikroverk/esp32sim#542), while
+  one core works and the other waits, the busy one runs over up to 1024 rounds of 64 instructions in
+  one go, instead of ending each round as if both were busy. A firmware that computes without a
+  pause, mbedTLS in software, takes 30 to 32 % less host CPU, and one that sleeps most of the time 2
+  to 6 % less. One that reads peripheral registers all the time gains nothing: esp32sim's own
+  measurement of such an Arduino `loop()` gave 2.3 % more on x86-64. The guest runs the same
+  instructions at the same times. `ESP32SIM_VQ=1` in the environment turns it off, and `--realtime`
+  does too. What ends such a run: [the technical
+  document](runner-technical.md#long-runs-of-a-lone-core-on-the-classic-esp32).
 - **A run with `--bt`.** The peer's 100 µs `latency` no longer cuts the run into slices that short, so an
   idle image with `--bt` and without `--wifi` or `--wifi-sta` takes less host CPU: on CI's x86-64
   runner 30 % less on the classic ESP32, 18 % on the S3 and 35 % on the C3 and the C6; on an M2 Pro 36,
