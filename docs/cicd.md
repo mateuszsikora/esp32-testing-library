@@ -512,6 +512,34 @@ direction, not the size. The macOS jobs moved by as much with no change of nativ
 `determinism` 2m01s against its 10, so neither came near its limit before or after, and nothing
 was split for time.
 
+## Native code for the RISC-V chips on x86-64 (#433)
+
+From the esp32sim pin `b198e6e` the C3's, C6's, P4's and S31's code runs as native code on the Linux
+jobs' x86-64 runners too, and more of the classic ESP32's and the S3's does
+([runner](features/runner-technical.md#native-code)). Job times, from a job's start to its end, of the
+PR's run against the two runs on `main` before it; all three passed:
+
+| Job | [`246fc91`](https://github.com/mateuszsikora/esp32-testing-library/actions/runs/52123235253) | [`9e59ed7`](https://github.com/mateuszsikora/esp32-testing-library/actions/runs/52153798527) | [#434 at `1c6dbaf`](https://github.com/mateuszsikora/esp32-testing-library/actions/runs/52703465588) |
+|---|---:|---:|---:|
+| Linux test jobs, sum of six | 38m47s | 34m44s | 34m38s |
+| Longest Linux test job | 7m38s | 7m22s | 6m32s |
+| Shortest Linux test job | 5m37s | 4m55s | 5m20s |
+| macOS test jobs, sum of six | 39m58s | 35m22s | 43m39s |
+| Longest macOS test job | 7m56s | 7m09s | 8m06s |
+| `determinism` | 1m46s | 1m18s | 1m22s |
+| `runner-linux` | 2m21s | 0m07s (cached) | 2m53s |
+
+The Linux test jobs took no less than the faster of the two runs on `main`, which are 4m03s apart
+themselves, so the job times show no gain. The C3's and the C6's tests have no jobs of their own: each
+shard runs some of them, and most are too short for pytest's list of its 30 slowest. The two that are in
+it with each of the three Python versions in all three runs are the flash size test on each chip
+(`tests/test_flash_size.py::test_an_8_mb_build_boots_on_8_and_16_mb_and_is_refused_on_4`): in sum over
+the three versions 9.5, 7.5 and 6.7 s on the C6 and 6.2, 6.2 and 6.5 s on the C3. What the native code
+saves is in the runner's CPU time, measured apart ([stage 0
+findings](stage0-findings.md#native-code-on-x86-64-on-the-risc-v-chips-too)). The whole runs are not
+compared, as each ended after further attempts: the fifth on `main` twice, the second here. No timeout
+changes: the longest test job took 8m06s of its 15 minutes.
+
 ## Prepare a version pull request
 
 Run **Prepare release** (`prepare-release.yml`) from Actions on `main`, with `version` such as

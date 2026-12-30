@@ -213,7 +213,7 @@ pub(crate) fn ap_leave(link: &mut esp_soc::wifi::StationLink, now_us: u64) -> bo
 }
 
 /// How esp32sim's `[ble]` lines begin when it could not start the guest's Bluetooth controller,
-/// at the pin, `60e94fc`: a line that begins with one of these ends a run under `--bt`
+/// at the pin, `b198e6e`: a line that begins with one of these ends a run under `--bt`
 /// (`Guest::take_bt_line`, protocol §9). The guest's `esp_bt_controller_init` has had an error
 /// then, and goes on with no controller.
 ///

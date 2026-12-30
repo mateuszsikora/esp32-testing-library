@@ -314,7 +314,7 @@ def test_the_real_link_routes_uart_and_gpio_without_duplicate_owners(tmp_path: P
     modem.power_on()
     link = BoardLink(LILYGO.name, [modem, lines])
     link.receive(
-        RunnerHello(2, "esp32", "emulated-fifo-write", "60e94fc398c7435fa393fff00d0f5fc1f31202f5")
+        RunnerHello(2, "esp32", "emulated-fifo-write", "b198e6ee32924bc052026513141861bb2e470c58")
     )
     assert link.receive(Sync(0))[-1] == Wait(0, None, LATENCY_NS)
     link.receive(UartCfg(1, 0, 1, (26,), 27, 115200))

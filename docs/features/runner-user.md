@@ -670,10 +670,12 @@ ESP32-C6, where `gatt_server` built with ESP-IDF v5.5.4 ends it at 0.049 s. A gu
 calls the function runs as it would without the flag, and an ELF without the symbol gets no stub
 and the line `esp32tl-runner: --no-bt: ELF has no esp_bt_controller_init, nothing to stop`.
 
-A stub ends a block at every address of its bucket of esp32sim's 64-bit bloom of hooked PCs: on
-`bt_spp_initiator`'s boot loop without `--bt`, a stub at an address the guest never runs took the
-median of six free runs of 15 emulated s from 13.95 to 14.85 wall seconds on an M2 Pro. A guest
-that calls the function pays it until the call.
+On the ESP32-C3 and the ESP32-C6 a stub ends a block at every address of its bucket of esp32sim's
+64-bit bloom of hooked PCs, which costs the host a little time; a guest that calls the function pays
+it until the call. On the classic ESP32 and the ESP32-S3 a stub ends a block at its own address only,
+from the pin `b198e6e` (mikroverk/esp32sim#537). Before it, on `bt_spp_initiator`'s boot loop without
+`--bt`, a stub at an address the guest never runs took the median of six free runs of 15 emulated s
+from 13.95 to 14.85 wall seconds on an M2 Pro.
 
 The `esp32sim` backend passes `--no-bt` with the application's ELF whenever the test has not
 looked at `board.bluetooth`, on every chip but the ESP32-P4 and the ESP32-S31 ([esp32sim
@@ -938,11 +940,12 @@ tracks each gap.
   (`idf.py --preview set-target esp32s31`): the validation images are built with v5.5.4 and v6.1
   ([validation firmware](validation-firmware-user.md)).
 - **Native code per host.** esp32sim compiles the guest's code to the host's machine code on
-  AArch64 Linux and macOS for every chip, and, from the pin `cbbc7a7` (mikroverk/esp32sim#502), on
-  x86-64 Linux and macOS for the classic ESP32 and the S3; the C3, C6, P4 and S31 run on the
-  block interpreter there. The guest runs the same instructions
+  AArch64 and x86-64 Linux and macOS for every chip: on x86-64 from the pin `cbbc7a7`
+  (mikroverk/esp32sim#502) for the classic ESP32 and the S3, and from the pin `b198e6e`
+  (mikroverk/esp32sim#543) for the C3, C6, P4 and S31. The guest runs the same instructions
   either way; only the host's CPU differs. On CI's x86-64 runner a busy S3 image takes 61 % less
-  host CPU than without it, the classic chip's mostly idle runs 11 to 15 % less. The end line's
+  host CPU than without it, the classic chip's mostly idle runs 11 to 15 % less, the C3's and the
+  C6's 12 to 22 % less. The end line's
   `B blocks compiled` says whether esp32sim compiled any code for a run (not how much of the guest
   ran through it):
   [the technical document](runner-technical.md#native-code).

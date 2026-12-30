@@ -14,7 +14,7 @@ pub const PROFILE: Profile = Profile {
     cpu_hz: esp32::periph::CPU_HZ,
     // 0 to 39 but 24 and 28 to 31, as the board profiles have them (`esp32tl/boards`, `GPIOS`).
     // esp32sim's `gpio_state` also leaves out GPIO 20, which only some packages bond
-    // (`esp32/src/soc.rs:259`), but its `set_input` takes a level there; it ignores one on 40
+    // (`esp32/src/soc.rs:260`), but its `set_input` takes a level there; it ignores one on 40
     // and above (`esp32/src/periph.rs:413-416`).
     gpios: ((1 << 40) - 1) & !(1 << 24 | 0xf << 28),
     // GPIO 34 to 39
@@ -125,7 +125,7 @@ pub(crate) mod rtc {
     };
     /// WDTCONFIG0: the RTC watchdog, enabled with bit 31, and WDT_PAUSE_IN_SLP, bit 7, which
     /// holds it in deep sleep (ESP-IDF v5.5.5 `rtc_cntl_reg.h:1694`; esp32sim's `ClassicRtc::tick`,
-    /// `esp32/src/periph.rs:772-776`, from mikroverk/esp32sim#491 on). ESP-IDF's `wdt_hal_init`
+    /// `esp32/src/periph.rs:778-782`, from mikroverk/esp32sim#491 on). ESP-IDF's `wdt_hal_init`
     /// sets it.
     pub const WDTCONFIG0: u32 = 0x8c;
     pub const WDT_EN: u32 = 1 << 31;
@@ -251,7 +251,7 @@ impl Guest for esp32::Machine {
     }
     fn uart_receive(&mut self, port: usize, byte: u8) {
         // the shared `Uart` that `ClassicUart` wraps, which drops what does not fit and raises
-        // RXFIFO_OVF (`esp-periph/src/uart.rs:110-120`), and queues nothing; `ClassicUart::host_input`
+        // RXFIFO_OVF (`esp-periph/src/uart.rs:113-123`), and queues nothing; `ClassicUart::host_input`
         // would queue it and release it at the baud rate, and count it as an autobaud edge
         // (`esp32/src/periph.rs:634-639`). The receive timeout counts from here with nothing more
         // to do: the classic bus asks every UART at each tick whether it needs time

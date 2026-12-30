@@ -63,9 +63,9 @@ from esp32tl.link.protocol import (
     encode,
 )
 
-HELLO = RunnerHello(2, "esp32", "emulated-fifo-write", "60e94fc398c7435fa393fff00d0f5fc1f31202f5")
+HELLO = RunnerHello(2, "esp32", "emulated-fifo-write", "b198e6ee32924bc052026513141861bb2e470c58")
 HELLO_S3 = RunnerHello(
-    2, "esp32s3", "emulated-fifo-write", "60e94fc398c7435fa393fff00d0f5fc1f31202f5"
+    2, "esp32s3", "emulated-fifo-write", "b198e6ee32924bc052026513141861bb2e470c58"
 )
 GNSS = Wire(tx=4, rx=5, baud=9600)
 MODEM = Wire(tx=26, rx=27, baud=115200)
