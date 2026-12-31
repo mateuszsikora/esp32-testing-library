@@ -445,16 +445,20 @@ pub(crate) fn stall_until<S: Soc>(
 
 /// `Guest::stall_until` on the two Xtensa chips, whose cores keep an interrupt that waits in
 /// INTERRUPT whatever PS.INTLEVEL masks, and raise one of their own at each CCOMPARE enabled in
-/// INTENABLE. A macro, as the two crates do not name the core's type for another.
+/// INTENABLE. An NMI needs no bit of INTENABLE and is taken whatever masks the others, which
+/// `irq_pending` tells. `$done` ends the stall, as the end of the chip's `run_until` does a slice. A
+/// macro, as the two crates do not name the core's type for another.
 macro_rules! stall_xtensa {
-    () => {
+    ($done:expr) => {
         fn stall_until(&mut self, cycle: u64) {
             super::stall_until(
                 self,
                 cycle,
-                |_, core| core.interrupt & core.intenable != 0,
+                |_, core| emu_core::Core::irq_pending(core) || core.interrupt & core.intenable != 0,
                 |core| super::ccompare_left(core.ccount, core.intenable, &core.ccompare),
             );
+            let done: fn(&mut Self) = $done;
+            done(self);
         }
     };
 }

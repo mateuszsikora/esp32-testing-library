@@ -1524,7 +1524,7 @@ firmware sees the same card, the delay is as long as before, the millisecond bef
 their times. With ESP-IDF's `sdspi` example it saved 98 to 99 % of the instructions a delay adds
 ([measurements](../stage0-findings.md#stalling-a-guest-that-polls-a-slow-sd-card)). What moves:
 
-- a console line or an `sd_card.hits` time after a delayed operation, by up to a poll of the driver's per operation,
+- a console line, or the time of a rule's hit (`CardFault.hits`), after a delayed operation, by up to a poll of the driver's per operation,
   5 to 15 µs each;
 - a timeout of the driver's own, by up to 1 ms: ESP-IDF's 1 s read timeout came between 1.0004 and 1.0011 s;
 - the number of times the firmware polls, and `guest_instructions`, which is the point.

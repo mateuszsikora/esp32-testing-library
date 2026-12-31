@@ -428,8 +428,11 @@ Four parts do it:
 2. **`CardWait` decides.** `SocketBoard::spi_transfer_pins` hands `CardWait::poll` the transaction's time and that
    cycle. A poll of the same wait as the last one, at most `LIMIT`, 2400 CPU cycles, after it, the stalls since
    left out, asks for a stall, and the board for the end of the slice (`EventStop::stop`), which comes with the round.
-   The cycle the card answers at is what tells one wait from another. `Session` sets `CardWait::limit`
-   before each slice, `LIMIT` in bus cycles by `Guest::bus_cycles`: six, three, one and a half or one bus cycle per CPU
+   The cycle the card answers at is what tells one wait from another. After a transaction that was no poll the
+   board tells `CardWait::card_answers_at` where the card's delay ends (`SdCard::delayed_until`), so a stall asked for in the
+   same round comes to nothing when a command has ended the read since. `Session` sets the limit
+   before each slice (`CardWait::set_limit`), and a change of it, which is one of the CPU's clock, starts the wait
+   over. It is `LIMIT` in bus cycles by `Guest::bus_cycles`: six, three, one and a half or one bus cycle per CPU
    cycle on the classic ESP32, whose CPU runs at 40, 80, 160 or 240 MHz on a bus counted at 240, one on the others.
 3. **The run loop stalls the guest.** After the boundary, where what the poll's slice brought goes out and the
    peer may take its turn, `Session::stall_for_card` calls `Guest::stall_until` with the card's answer or the
@@ -459,6 +462,15 @@ Four parts do it:
 A poll asks for its stall before anything knows whether the chip will allow it, so a stall that is refused, as beside a
 second core that runs, still ends the slice at the poll. That costs up to 4 % of the CPU time while the card
 delays ([measured](../stage0-findings.md#stalling-a-guest-that-polls-a-slow-sd-card)).
+
+On the S3, whose bus gathers its devices' ticks, a stall ends with `flush_ticks` as `run_until` does, so that the
+boundary after it reads SYSTIMER, and from it the firmware's uptime, at the bus's time. On the Xtensa chips an NMI ends a
+stall whatever INTENABLE has (`Core::irq_pending`).
+
+The runner does not know which core polled: `BoardModel::spi_transfer_pins` does not say. A core that went to sleep in
+the 64 instructions after its poll, while the other one ran, would have the other stalled instead, once and up to the
+slice's end. A driver that polls does not sleep between its polls, and FreeRTOS takes longer than that to
+switch to its idle task.
 
 `CardWait::forget` drops the wait at a reset of the chip and when the peer changes the card. `CardWait::stats`
 counts the stalls and their cycles for the line at the end of the run.
@@ -2109,7 +2121,9 @@ and in `tests/test_runner_link.py` against the real binary. The rest:
   and `the_esp32sim_revision_is_the_one_cargo_builds`, which checks that the revision `hello`
   reports is the one in `runner/Cargo.toml`.
 - A guest that polls a delayed card: `runner/src/card_wait/tests.rs` has the limit, one wait and the next, a
-  stall left out of the distance, the limit in bus cycles, a reset or another card, and the option off.
+  stall left out of the distance, the limit in bus cycles, a change of the CPU's clock, a stall asked for in a wait
+  that is over, a reset or another card, and the option off. `runner/src/socket_board/tests.rs` has
+  `a_command_that_ends_a_delayed_read_takes_back_the_stall_its_polls_asked_for`.
   In `runner/src/sd_card/tests.rs`, `a_transaction_that_only_waited_says_when_the_card_answers` and
   `a_command_to_a_card_that_waits_is_no_poll_unless_the_card_is_deaf`. In `runner/src/session/tests.rs`, with
   a scripted guest: `a_guest_that_polls_a_delayed_card_is_stalled_to_its_answer` (the first stall from the end
@@ -2119,7 +2133,8 @@ and in `tests/test_runner_link.py` against the real binary. The rest:
   clocks, with the slices of a run without the option) and `a_paced_run_stalls_no_guest`. In
   `runner/src/chip/tests.rs`, on the four machines, `a_classic_guest_is_stalled_to_what_comes_first` and the S3's,
   C3's and C6's: to the cycle asked for with no instruction run, to a CCOMPARE or a SYSTIMER alarm, and not at all
-  with a masked interrupt waiting or the core asleep;
+  with a masked interrupt waiting or the core asleep; `an_nmi_ends_the_stall_of_an_xtensa_guest_that_enabled_no_interrupt`;
+  `an_s3_stall_ends_with_the_devices_at_the_buss_time`;
   `a_classic_guest_whose_other_core_runs_is_not_stalled` and the S3's, whose other core, asleep, keeps its counter and
   its own CCOMPARE; and `the_classic_cpu_clock_scales_the_limit_of_a_stall`. On the emulator,
   `tests/test_sdspi.py` runs ESP-IDF's example with the marker and without on each of the four.

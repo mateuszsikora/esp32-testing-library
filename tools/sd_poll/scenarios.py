@@ -18,7 +18,8 @@ from esp32tl.interfaces.uart import Uart
 from esp32tl.sources.model import Model, Timed
 from esp32tl.units import Duration, ms
 
-# Each build: its directory, and the board profile its pins are of.
+# Each build: its directory, and the board profile its pins are of. The last two are of the Arduino
+# sketch alone, which takes its own directory (`test_arduino`).
 DEVKIT = "esp32-devkitc"
 BUILDS = {
     "esp32": ("build", DEVKIT),
@@ -26,9 +27,11 @@ BUILDS = {
     "esp32s3": ("build-esp32s3", "esp32-s3.toml"),
     "esp32c3": ("build-esp32c3", "esp32-c3.toml"),
     "esp32c6": ("build-esp32c6", "esp32-c6.toml"),
+    "esp32_160": ("build-esp32_160", DEVKIT),
+    "esp32_240": ("build-esp32_240", DEVKIT),
 }
 BUILD = os.environ.get("ESP32TL_SDPOLL_BUILD", "esp32")
-directory, profile = BUILDS.get(BUILD, BUILDS["esp32c3" if BUILD.endswith("c3") else "esp32"])
+directory, profile = BUILDS[BUILD]
 pytestmark = [
     pytest.mark.app_path(".", build_dir=directory),
     pytest.mark.board_profile(profile)

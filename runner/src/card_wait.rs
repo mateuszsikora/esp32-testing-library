@@ -16,8 +16,8 @@ pub const LIMIT: u64 = 2_400;
 #[derive(Debug, Default)]
 pub struct CardWait {
     on: bool,
-    /// [`LIMIT`] in bus cycles, at the CPU's clock now: the run loop sets it before each slice.
-    pub limit: u64,
+    /// [`LIMIT`] in bus cycles, at the CPU's clock (`set_limit`).
+    limit: u64,
     /// The cycle the card answers at, and where the last poll of that wait came, moved on by the
     /// stalls since.
     last: Option<(u64, u64)>,
@@ -41,6 +41,16 @@ impl CardWait {
         }
     }
 
+    /// [`LIMIT`] in bus cycles at the CPU's clock now, which the run loop gives before each slice.
+    /// After a change of the clock the wait starts over: the polls before it were held to the limit
+    /// of another clock.
+    pub fn set_limit(&mut self, limit: u64) {
+        if self.limit != limit {
+            self.limit = limit;
+            self.forget();
+        }
+    }
+
     /// The guest polled the card at `now`, and the card has no answer before `until`. Whether the
     /// guest is to be stalled: the slice should end.
     pub fn poll(&mut self, now: u64, until: u64) -> bool {
@@ -50,10 +60,14 @@ impl CardWait {
         let last = self.last.replace((until, now));
         let close =
             last.is_some_and(|(wait, at)| wait == until && now.saturating_sub(at) <= self.limit);
-        if close {
-            self.asked = Some(until);
-        }
+        self.asked = close.then_some(until);
         close
+    }
+
+    /// The card answers at `until`, or waits for nothing: a stall asked for in another wait, which a
+    /// command has ended since, is not to come. The polls stay, as this is none.
+    pub fn card_answers_at(&mut self, until: Option<u64>) {
+        self.asked = self.asked.filter(|&asked| Some(asked) == until);
     }
 
     /// The cycle to stall the guest until, once per stall asked for.
@@ -73,7 +87,7 @@ impl CardWait {
         }
     }
 
-    /// The chip was reset, or the slot's card changed: whoever polled no longer waits.
+    /// The chip was reset, the slot's card changed or the CPU's clock did: the wait starts over.
     pub fn forget(&mut self) {
         self.last = None;
         self.asked = None;

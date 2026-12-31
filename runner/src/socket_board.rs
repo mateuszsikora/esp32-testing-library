@@ -317,12 +317,15 @@ impl BoardModel for SocketBoard {
         };
         let mut slot = slot.borrow_mut();
         let rx = slot.transfer(pins, tx, rx_len);
+        let mut shared = self.shared.borrow_mut();
         if let Some(until) = slot.waiting_until() {
-            let mut shared = self.shared.borrow_mut();
             if shared.card_wait.poll(self.now, until) {
                 shared.events.stop();
             }
+        } else {
+            shared.card_wait.card_answers_at(slot.delayed_until());
         }
+        drop(shared);
         let faulted = slot.take_faulted();
         if !faulted.is_empty() {
             let log = &mut self.shared.borrow_mut().log;

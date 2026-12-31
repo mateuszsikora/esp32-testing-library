@@ -136,7 +136,8 @@ fn cores_parked(m: &esp32s3::Machine) -> bool {
 
 impl Guest for esp32s3::Machine {
     super::follow_app!();
-    super::stall_xtensa!();
+    // the bus defers its devices' time, which the run loop reads next, as in `run_until`
+    super::stall_xtensa!(|m| m.bus.flush_ticks());
     fn cycles(&self) -> u64 {
         self.bus.cycles
     }

@@ -1200,9 +1200,12 @@ fn a_command_to_a_card_that_waits_is_no_poll_unless_the_card_is_deaf() {
     card.install(rule(1, Op::Read, Action::Delay(2_000_000), None, None));
     card.install(rule(2, Op::Write, Action::Delay(3_000_000), None, None));
     command(&mut card, 17, 5, 10);
+    let now = card.now;
+    assert_eq!(card.delayed_until(), Some(now + 2 * MS));
     // it ends the read
     xfer(&mut card, &frame(13, 0));
     assert_eq!(card.waiting_until(), None);
+    assert_eq!(card.delayed_until(), None);
     xfer(&mut card, &[0xff; 8]);
     let data = [0x77; BLOCK];
     command(&mut card, 24, 2, 10);
@@ -1211,4 +1214,10 @@ fn a_command_to_a_card_that_waits_is_no_poll_unless_the_card_is_deaf() {
     // a busy card hears none
     xfer(&mut card, &frame(13, 0));
     assert_eq!(card.waiting_until(), Some(now + 3 * MS));
+    // another device's transaction polls nothing, and the card is as busy as before
+    card.transfer(pins(false), &[0xff; 8], 8);
+    assert_eq!(card.waiting_until(), None);
+    assert_eq!(card.delayed_until(), Some(now + 3 * MS));
+    card.advance(now + 3 * MS);
+    assert_eq!(card.delayed_until(), None);
 }

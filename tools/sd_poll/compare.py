@@ -38,6 +38,11 @@ SCENARIOS = {
     **{f"loop {units}": "test_alone" for units in (0, 1, 3, 10, 30, 100, 300)},
 }
 ARDUINO = {f"arduino {op}": "test_arduino" for op in ("plain", "read", "write")}
+# The builds of the firmware, and those of the sketch (tools/sd_poll/arduino/platformio.ini).
+BUILDS = ("esp32", "esp32_80", "esp32s3", "esp32c3", "esp32c6")
+ARDUINO_BUILDS = ("esp32_240", "esp32_160", "esp32_80", "esp32c3")
+# The RISC-V chips have no other core to keep busy.
+ONE_CORE = ("esp32c3", "esp32c6")
 END = re.compile(r"esp32tl-runner: end: .* (\d+) instructions, (\d+) slices, ([\d.]+) s user CPU")
 
 
@@ -85,9 +90,14 @@ def main() -> int:
     unknown = sorted(set(args.scenarios) - {*SCENARIOS, *ARDUINO})
     if unknown:
         parser.error(f"unknown scenario {unknown[0]}: not one of {', '.join(SCENARIOS | ARDUINO)}")
-    # the RISC-V chips have no other core to keep busy
-    one_core = args.build in ("esp32c3", "esp32c6")
+    one_core = args.build in ONE_CORE
     scenarios = args.scenarios or [s for s in SCENARIOS if not (one_core and s == "busy")]
+    for name in scenarios:
+        builds = ARDUINO_BUILDS if name in ARDUINO else BUILDS
+        if args.build not in builds:
+            parser.error(f"no build {args.build} for {name}: one of {', '.join(builds)}")
+        if one_core and name == "busy":
+            parser.error(f"busy needs a second core, which {args.build} has not")
     runners = {"before": args.before.resolve(), "after": args.after.resolve()}
     status = 0
     with ThreadPoolExecutor(args.jobs) as pool:

@@ -837,7 +837,7 @@ impl<'a, G: Guest, L: Link> Session<'a, G, L> {
         let limit = self.guest.bus_cycles(card_wait::LIMIT);
         let asked = {
             let wait = &mut self.shared.borrow_mut().card_wait;
-            wait.limit = limit;
+            wait.set_limit(limit);
             wait.take()
         };
         let Some(until) = asked else { return false };

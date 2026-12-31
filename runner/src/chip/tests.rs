@@ -2168,6 +2168,7 @@ macro_rules! stall_test {
             let to = Guest::cycles(&m);
             // the classic bus ticks in CPU cycles, up to 6 bus cycles each
             assert!((from + 3 * ms..from + 3 * ms + 6).contains(&to), "{to}");
+            assert_eq!(Guest::instructions(&m), ran, "no instruction");
             // a cycle that has passed moves nothing, nor does anything once a stop is asked for
             Guest::stall_until(&mut m, from);
             assert_eq!(Guest::cycles(&m), to);
@@ -2201,7 +2202,6 @@ macro_rules! stall_test {
             let from = Guest::cycles(&m);
             Guest::stall_until(&mut m, from + 3 * ms);
             assert_eq!(Guest::cycles(&m), from, "no core runs");
-            assert_eq!(Guest::instructions(&m), ran);
         }
     };
 }
@@ -2283,6 +2283,38 @@ stall_test!(
         m.bus.periph.intc.lines.edge_pending = 1 << 3;
     }
 );
+
+/// An NMI waits whatever INTENABLE has, and the guest takes it before its next instruction.
+#[test]
+fn an_nmi_ends_the_stall_of_an_xtensa_guest_that_enabled_no_interrupt() {
+    fn check<M: Target + Guest>(mut m: M, raise: fn(&mut M)) {
+        raise(&mut m);
+        let from = Guest::cycles(&m);
+        Guest::stall_until(&mut m, from + 100_000);
+        assert_eq!(Guest::cycles(&m), from);
+    }
+    const NMI: u32 = 1 << 14;
+    let classic = <::esp32::Machine as Target>::new(4 << 20);
+    check(classic, |m| {
+        (m.cores[0].interrupt, m.cores[0].intenable) = (NMI, 0);
+    });
+    let s3 = <::esp32s3::Machine as Target>::new(4 << 20);
+    check(s3, |m| {
+        (m.cores[0].interrupt, m.cores[0].intenable) = (NMI, 0);
+    });
+}
+
+/// The S3's bus gathers its ticks. A stall that ends with some left would hand the run loop a
+/// SYSTIMER behind the clock, and so an uptime whose zero moved.
+#[test]
+fn an_s3_stall_ends_with_the_devices_at_the_buss_time() {
+    let mut m = <::esp32s3::Machine as Target>::new(4 << 20);
+    let from = (Guest::cycles(&m), m.bus.periph.systimer.unit[0]);
+    Guest::stall_until(&mut m, from.0 + 15 * 1_000);
+    assert_eq!(Guest::cycles(&m), from.0 + 15 * 1_000);
+    // 16 MHz on a bus of 240 MHz
+    assert_eq!(m.bus.periph.systimer.unit[0] - from.1, 1_000);
+}
 
 /// `$start` lets the second core out of reset, its clock on.
 macro_rules! second_core_test {

@@ -3528,7 +3528,9 @@ What the firmware shows on the ESP32-S3's RGB panel (`board.display`, protocol 5
   runner gets no `--sd-stall` and runs what it ran.
   `runner/src/card_wait/tests.rs::a_stall_follows_a_poll_at_most_the_limit_after_the_last_of_its_wait`,
   `runner/src/card_wait/tests.rs::a_stall_is_no_time_between_two_polls`,
+  `runner/src/card_wait/tests.rs::a_change_of_the_cpu_clock_ends_the_wait_and_the_stall_asked_for`,
   `runner/src/card_wait/tests.rs::without_the_option_no_poll_asks_for_a_stall`,
+  `runner/src/socket_board/tests.rs::a_command_that_ends_a_delayed_read_takes_back_the_stall_its_polls_asked_for`,
   `runner/src/sd_card/tests.rs::a_transaction_that_only_waited_says_when_the_card_answers`,
   `runner/src/session/tests.rs::a_guest_that_polls_a_delayed_card_is_stalled_to_its_answer`,
   `runner/src/session/tests.rs::a_guest_with_other_work_between_two_polls_is_not_stalled`,
@@ -3538,6 +3540,8 @@ What the firmware shows on the ESP32-S3's RGB panel (`board.display`, protocol 5
   `runner/src/chip/tests.rs::an_s3_guest_is_stalled_to_what_comes_first`,
   `runner/src/chip/tests.rs::a_c3_guest_is_stalled_to_what_comes_first`,
   `runner/src/chip/tests.rs::a_c6_guest_is_stalled_to_what_comes_first`,
+  `runner/src/chip/tests.rs::an_nmi_ends_the_stall_of_an_xtensa_guest_that_enabled_no_interrupt`,
+  `runner/src/chip/tests.rs::an_s3_stall_ends_with_the_devices_at_the_buss_time`,
   `runner/src/chip/tests.rs::a_classic_guest_whose_other_core_runs_is_not_stalled`,
   `runner/src/chip/tests.rs::an_s3_guest_whose_other_core_runs_is_not_stalled`,
   `runner/src/chip/tests.rs::the_classic_cpu_clock_scales_the_limit_of_a_stall`,

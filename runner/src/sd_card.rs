@@ -437,6 +437,14 @@ impl SdCard {
         self.waiting
     }
 
+    /// The cycle a delay under way ends at, a write's, an erase's or a read's, whether the last
+    /// transaction polled for it or not.
+    pub fn delayed_until(&self) -> Option<u64> {
+        let read = self.access.map(|(at, _)| at);
+        let over = |&at: &u64| self.now < at;
+        self.busy_until.filter(over).or(read.filter(over))
+    }
+
     /// One byte each way: what the card sends while `mosi` comes in.
     fn exchange(&mut self, mosi: u8) -> u8 {
         if self.out.is_empty() {
@@ -1004,6 +1012,11 @@ impl Slot {
     /// `SdCard::waiting_until`; `None` for an empty slot.
     pub fn waiting_until(&self) -> Option<u64> {
         self.card.as_ref().and_then(SdCard::waiting_until)
+    }
+
+    /// `SdCard::delayed_until`; `None` for an empty slot.
+    pub fn delayed_until(&self) -> Option<u64> {
+        self.card.as_ref().and_then(SdCard::delayed_until)
     }
 
     /// One SPI transaction (`SdCard::transfer`); all 0xff back from an empty slot.
