@@ -21,8 +21,9 @@ from esp32tl.boards.capabilities import Request
 from esp32tl.build import ESP_IDF, Build
 from esp32tl.interfaces import SourceError
 from esp32tl.interfaces.wifi import EMULATED_MACS, Wifi, emulated_macs
-from esp32tl.link.protocol import WifiAp
+from esp32tl.link.protocol import WifiAp, WifiSta
 from esp32tl.net.ntp import DEFAULT_UTC, NTP_EPOCH
+from esp32tl.net.presence import CARRIES
 from esp32tl.net.station import DEFAULT_MAC
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -165,21 +166,112 @@ def test_station_flags_properties_and_exclusions(wifi: Wifi, asked: list[Request
     assert properties["station"] == {"ssid": "setup", "mac": "02:53:54:41:00:01", "secure": True}
     calls: list[tuple[Callable[[], object], str]] = [
         (lambda: wifi.station("again"), "station already"),
-        (lambda: wifi.access_point("ap"), "exclusive"),
+        (lambda: wifi.access_point("ap"), r"give it before wifi\.station\(\)"),
         (lambda: wifi.nearby("near"), "requires a virtual access point"),
         (wifi.access_point_off, "no virtual access point"),
         (wifi.access_point_on, "no virtual access point"),
+        (wifi.station_off, r"only beside wifi\.access_point\(\)"),
+        (wifi.station_on, r"only beside wifi\.access_point\(\)"),
     ]
     for call, why in calls:
         with pytest.raises(SourceError, match=why):
             call()
-    other = Wifi(now=lambda: 0)
-    other.access_point("ap")
-    with pytest.raises(SourceError, match="exclusive"):
-        other.station("setup")
-    other.nearby("near")
-    with pytest.raises(SourceError, match="exclusive"):
-        other.station("setup")
+    # alone, the test is the host behind it
+    assert network.leases == [] and network.http is network.http
+
+
+def test_a_station_beside_the_access_point_joins_and_leaves(
+    wifi: Wifi, asked: list[Request], clock: Clock
+) -> None:
+    home = wifi.access_point("home")
+    with pytest.raises(SourceError, match=r"no station: give it with wifi\.station\(\)"):
+        wifi.station_off()
+    client = wifi.station("setup", password="password1")
+    wifi.nearby("cafe")
+    assert asked[1] == Request("wifi", source="model", role="station")
+    assert wifi.runner_args() == [
+        "--wifi",
+        "ssid=home,chan=6",
+        "--wifi-nearby",
+        "ssid=cafe,chan=1,rssi=-60,secure=1",
+        "--wifi-sta",
+        "ssid=setup,mac=02:53:54:41:00:01,psk=password1",
+    ]
+    assert wifi.network is home and wifi.on_air
+    assert wifi._networks() == [home, client]
+    with pytest.raises(SourceError, match="station already"):
+        wifi.station("again")
+    joined = client.next_link_up()
+    clock.now = MS
+    wifi._station_link(MS, True)
+    change = joined()
+    assert change is not None and change.cause == "station joined"
+    assert home.link_changes == [] and home.active
+    # its frames are the access point's network's alone
+    clock.now = 2 * MS
+    wifi.station_off()
+    wifi.station_off()  # already off: no switch
+    clock.now = 3 * MS
+    wifi.access_point_off()
+    wifi.station_on()
+    assert list(wifi.inputs(4 * MS)) == [
+        WifiSta(4 * MS, False),
+        WifiAp(4 * MS, False),
+        WifiSta(4 * MS, True),
+    ]
+    wifi._station_link(4 * MS, False)
+    wifi._station_link(5 * MS, True)
+    client.device_reset(6 * MS, "the device reset")
+    client.device_reset(7 * MS, "the device lost its power")  # not joined: no change
+    assert [(c.at.ns, c.up, c.cause) for c in client.link_changes] == [
+        (MS, True, "station joined"),
+        (4 * MS, False, "station left"),
+        (5 * MS, True, "station joined"),
+        (6 * MS, False, "device reset"),
+    ]
+    assert [e.on for e in wifi.events] == [False], "the access point's switches"
+    properties = wifi.properties()
+    assert properties is not None
+    assert properties["network"] == home.transcript()
+    assert properties["station"] == {
+        "ssid": "setup",
+        "mac": "02:53:54:41:00:01",
+        "secure": True,
+        "switches": [{"t_ns": 2 * MS, "on": False}, {"t_ns": 3 * MS, "on": True}],
+        "network": client.transcript(),
+    }
+    report = wifi.report()
+    assert report[0] == "wifi: access point 'home', channel 6, open"
+    assert "wifi: station 02:53:54:41:00:01 joining 'setup', WPA2-PSK" in report
+
+
+@pytest.mark.parametrize("member", sorted(CARRIES))
+def test_a_station_beside_the_access_point_refuses_traffic(wifi: Wifi, member: str) -> None:
+    home = wifi.access_point("home")
+    client = wifi.station("setup")
+    assert hasattr(type(home), member) or hasattr(home, member), "a member a network has"
+    with pytest.raises(SourceError, match=rf"^network\.{member}: wifi\.station\(\) beside"):
+        getattr(client, member)
+
+
+def test_every_public_member_of_a_network_is_told_apart_behind_a_presence(wifi: Wifi) -> None:
+    """A member added to `Internet` is put among those that carry traffic, or here."""
+    home = wifi.access_point("home")
+    public = {name for name in dir(home) if not name.startswith("_")}
+    there = {"link_changes", "next_link_down", "next_link_up", "events", "transcript", "report"}
+    # what the backend calls, the empty `connections` and `bridges`, the link's own objects, and
+    # `ppp` and `ethernet`, which refuse on their own
+    rest = {"active", "arrive", "bridges", "close", "connections", "device_reset", "ethernet"}
+    rest |= {"ip", "latency", "link", "log", "negotiation_failed", "now", "poll", "ppp"}
+    rest |= {"quiet_until", "receive", "start", "stop", "terminate"}
+    assert public == CARRIES | there | rest
+
+
+@pytest.mark.parametrize("bssid", [None, "02:00:00:00:00:0A"])
+def test_the_station_s_mac_is_not_the_access_point_s_bssid(wifi: Wifi, bssid: str | None) -> None:
+    wifi.access_point("home", bssid=bssid)
+    with pytest.raises(ValueError, match=r"is the access point's BSSID$"):
+        wifi.station("setup", mac=bssid or "02:53:49:4d:00:01")
 
 
 @pytest.mark.parametrize(

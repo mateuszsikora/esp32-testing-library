@@ -398,7 +398,8 @@ and `board_input` would stamp a switch at the last turn, before the one it goes 
 `write_flash`, call `refuse_wait("the board's clock")`, so that a wait that names itself nowhere
 above raises too rather than hang. The interfaces that stamp the test's input with the last held
 turn refuse it the same way: `Console.write` and `sendline`, `Wifi._switch`
-(`wifi.access_point_off`, `wifi.access_point_on`) and `Lines.drive` and `release` call
+(`wifi.access_point_off`, `wifi.access_point_on`), `Wifi._switch_station` (`wifi.station_off`,
+`wifi.station_on`) and `Lines.drive` and `release` call
 `refuse_board`. `Esp32Sim` gives `HeldClock.fail` to `Wifi` and to each `Modem` as `test_error`,
 which goes to every network they make. `wait_until` describes its condition as `the condition
 {condition.__qualname__}`, or by its `repr` when it has no qualified name; `wait_on_clock(condition,
@@ -559,8 +560,9 @@ same per `SdCard.refused` and `SdCard.not_reached` entry, and `faults`, `SdCard.
 rule `id`, `call`, `t_ns`, `cleared_t_ns` and `operations` (`t_ns`, `op`, `blocks`, `action`,
 `delay_ns`, `written` each); and `wifi`:
 `None` without an access point, else `Wifi.properties()`, `access_point` (`ssid`, `channel`,
-`secure`), `nearby` (`ssid`, `channel`, `rssi`, `secure` each), `switches` (`t_ns`, `on` each) and
-`network`, the network's `esp32tl_network: 1` transcript; and `bluetooth`, `Bluetooth.properties()`,
+`secure`), `nearby` (`ssid`, `channel`, `rssi`, `secure` each), `switches` (`t_ns`, `on` each),
+`network`, the network's `esp32tl_network: 1` transcript, and with a station beside the access point
+`station` (`ssid`, `mac`, `secure`, its own `switches` and `network`); and `bluetooth`, `Bluetooth.properties()`,
 `None` until the test used it ([bluetooth-peer-technical.md](bluetooth-peer-technical.md#data-flow),
 item 12). With `bt`, `report` has `Bluetooth.report()` after the Wi-Fi's lines and before the
 run. With an access point `report` has
@@ -707,7 +709,7 @@ repository makes.
 | `Esp32Sim.sd_card` | The `SdCard` of the profile's slot; `BackendError` when the profile has none |
 | `Esp32Sim.i2c(bus)` | The `I2cBus` of the profile's `[i2c.<bus>]`, on the link from construction; `BackendError` when the profile has no such bus, `the board profile {name} has no i2c.{bus}; its interfaces are ...`. `power_off` and `power_on` call each bus's `power_off(now)` and `power_on(now)`, and each `reset` of the link its `chip_reset(t, cause)`; `report` adds each bus with devices, `i2c.{bus}: SDA GPIO N, SCL GPIO N`, and its devices' lines, and `properties` its `properties()` under `i2c`, by the bus's name |
 | `Esp32Sim._get_display()`, `Esp32Sim._display_image()` | `board.display`: the `Display` made at construction over `History(link.frames.__len__, _frame_at)`, after `_declared(Request("display", source="model"))`, which skips on every chip but the S3. `image()` is `_display_image()`: `refuse_board`; `BoardOff` before the first power-on, `board.display.image(): the board has not been on: power it on first`; `RunEnded` once the run is over; `BoardOff` with the supply off, `the board is off, and the panel with it: power it on first`; `LookupError` when `link.frames` is empty or its last frame's `t` is not after the latest reset, the link's last `reset` or the one the test asked for last, `_asked_reset`, which `reset()` and `_switch(True)` set to the board's time and their call, whichever is later: `the panel has had no complete frame since power-on`, `since boot N began, at T`, `since board.reset() at T` or `since board.power_on() at T`, read with the link held, so that neither list moves; then `HeldClock.read_display(<socket's directory>/lcd.bin)`, `RunEnded` when the run ended meanwhile, `BackendError` on the runner's `error`; then the file read and removed, `board.display.image()` into the `RunLog`, and a `DisplayImage` of the acknowledgement's size and digest, `BackendError` for bytes that are not two a pixel |
-| `Esp32Sim.set_up()` | What the test gave that only a run uses: `the replay of uart.gnss` or `the model of uart.gnss` per route with a source, `the tap of uart.gnss` per tapped route, `the level of modem.ri` per line the test drove, `a card in sd_card`, `the devices on i2c.main` per bus with devices, `the access point of wifi`, `the devices on the Bluetooth air`, `the tap of console`, `the tap of bluetooth`, `the NVS partition 'nvs'` |
+| `Esp32Sim.set_up()` | What the test gave that only a run uses: `the replay of uart.gnss` or `the model of uart.gnss` per route with a source, `the tap of uart.gnss` per tapped route, `the level of modem.ri` per line the test drove, `a card in sd_card`, `the devices on i2c.main` per bus with devices, `the access point of wifi`, `the station of wifi`, `the devices on the Bluetooth air`, `the tap of console`, `the tap of bluetooth`, `the NVS partition 'nvs'` |
 | `Esp32Sim.tap_console(path)` | The console `Tap`; before power-on only, shares file collision checks with UARTs and the SD card |
 | `Esp32Sim.close()` | Ends the run and writes the taps; raises `BackendError` for a tap that cannot be written, a failing exit code, a killed runner or a link error |
 | `Esp32Sim.report(run=False)`, `Esp32Sim.properties()` | The `esp32sim link` report section, with the run on the board's clock when `run`; the `esp32sim_link` user property's data |
@@ -1106,7 +1108,8 @@ line `console without pins: {n} bytes of console_rx lost with the board's supply
 
 ## Virtual station networks
 
-`Wifi.configuration` is present for either virtual radio role. `_networks()` therefore discovers
+`Wifi.configuration` is present for either virtual radio role, and `Wifi._networks()` gives the
+network of each role the test gave, two for a test with both. `_networks()` therefore discovers
 station networks for clock selection and device-reset invalidation, and the report includes
 `Wifi.report()` for them. The runner now emits the Wi-Fi lines from `StationLink::report()` at teardown: `[emu] wifi:`
 and, in station mode, `[emu] wifi-sta:`. Previously it did not call that upstream report. Both
@@ -1116,5 +1119,5 @@ verbatim in the teardown report. Each diagnostic starts at the first `[emu] wifi
 line, even if the guest's final console fragment has no trailing newline. An unreadable log
 leaves this optional diagnostic list empty without interrupting cleanup or tap recording. This keeps final radio diagnostics even
 when asynchronous capture has not caught up; it does not depend on a fixed-size log tail.
-`_world_given()` describes `the station of wifi` when
-`runner_args()` includes `--wifi-sta`.
+`set_up()` lists `the access point of wifi` when `runner_args()` has `--wifi` and `the station of wifi`
+when it has `--wifi-sta`, both when it has both.

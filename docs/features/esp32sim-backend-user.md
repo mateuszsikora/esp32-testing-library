@@ -73,8 +73,8 @@ handler for 'session/reports': a handler must not wait`: the link that would run
 thread that waits. So do `board.flash`, `board.nvs`, `board.write_partition`, `board.reset`,
 `board.power_on` and `board.power_off`, which the link carries to the runner: `… a handler must not
 call the board`, and `console.write`, `console.sendline`, `wifi.access_point_off()`,
-`wifi.access_point_on()`, `lines.drive` and `lines.release`, whose input would be stamped with a
-turn the run is past. The HTTP server's handler ([the HTTP
+`wifi.access_point_on()`, `wifi.station_off()`, `wifi.station_on()`, `lines.drive` and
+`lines.release`, whose input would be stamped with a turn the run is past. The HTTP server's handler ([the HTTP
 server](network-user.md#a-handler-computes-the-response)) follows the same rules.
 
 While the test watches resets ([failing a wait at an unexpected
@@ -686,6 +686,8 @@ Unknown commands alone do not fail the test; their protocol supplies a fallback 
 
 `wifi.station(...)` configures `--wifi-sta` before power-on. The backend includes its network in
 reset notifications, recording properties and the run report, like `wifi.access_point(...)`.
+With `wifi.access_point(...)` before it, the runner gets `--wifi` too, and the test has
+[both roles](pytest-plugin-user.md#both-roles-in-one-test).
 The prepared-world description calls it `the station of wifi`. The runner's captured stderr
 includes esp32sim's `[emu] wifi-sta:` line with join diagnostics, including a wrong passphrase.
 See [joining the device's own access point](network-user.md#joining-the-devices-own-access-point)

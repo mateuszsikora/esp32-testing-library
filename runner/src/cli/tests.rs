@@ -228,7 +228,7 @@ fn wifi_takes_esp32sims_access_point_and_the_networks_around() {
     ))
     .unwrap();
     let wifi = opts.wifi.unwrap();
-    let ap = wifi.access_point();
+    let ap = wifi.access_point().unwrap();
     assert_eq!(
         (ap.ssid.as_str(), ap.psk.as_deref(), ap.channel),
         ("home", Some("password1"), 11)
@@ -241,7 +241,7 @@ fn wifi_takes_esp32sims_access_point_and_the_networks_around() {
     assert_eq!(nearby, [("cafe", 3, -70, false), ("office", 1, -60, true)]);
     // every key is optional, as in esp32sim
     let opts = parse_str(&format!("{MINIMAL} --board socket:s --wifi ssid=x")).unwrap();
-    assert_eq!(opts.wifi.unwrap().access_point().channel, 6);
+    assert_eq!(opts.wifi.unwrap().access_point().unwrap().channel, 6);
 }
 
 #[test]
@@ -362,13 +362,15 @@ fn wifi_station_parses_and_refuses_conflicting_modes() {
     assert_eq!(sta.mac, [2, 0, 0, 0, 0, 9]);
     for (args, why) in [
         ("--wifi-sta ssid=x", "needs --board"),
+        ("--wifi ssid=y --wifi-sta ssid=x", "needs --board"),
         (
-            "--board socket:s --wifi-sta ssid=x --wifi ssid=y",
-            "at once are not modelled",
+            "--board socket:s --wifi ssid=y --wifi-sta ssid=x,psk=short",
+            "--wifi-sta: invalid station passphrase",
         ),
         (
-            "--board socket:s --wifi ssid=y --wifi-sta ssid=x",
-            "at once are not modelled",
+            "--board socket:s --wifi ssid=y,bssid=02:00:00:00:00:01 \
+             --wifi-sta ssid=x,mac=02:00:00:00:00:01",
+            "its MAC 02:00:00:00:00:01 is the access point's BSSID",
         ),
         (
             "--board socket:s --wifi-sta ssid=x --wifi-nearby ssid=y",
@@ -386,19 +388,34 @@ fn wifi_station_parses_and_refuses_conflicting_modes() {
         let err = parse_str(&format!("{MINIMAL} {args}")).unwrap_err();
         assert!(format!("{err:?}").contains(why), "{err:?}");
     }
-    // the virtual access point and station at once, on every chip
+}
+
+#[test]
+fn the_access_point_and_the_station_are_taken_together_where_the_chip_has_both() {
     for chip in crate::chip::ALL {
-        let args = format!(
-            "--chip {} --flash-at 0x1000=b.bin --max-seconds 3 --board socket:s --wifi-sta ssid=x \
-             --wifi ssid=y",
-            chip.name
-        );
-        let err = parse_str(&args).unwrap_err();
-        assert!(
-            format!("{err:?}").contains("at once are not modelled"),
-            "{}: {err:?}",
-            chip.name
-        );
+        for roles in [
+            "--wifi ssid=home,chan=11 --wifi-nearby ssid=cafe --wifi-sta ssid=setup",
+            "--wifi-sta ssid=setup --wifi-nearby ssid=cafe --wifi ssid=home,chan=11",
+        ] {
+            let parsed = parse_str(&format!(
+                "--chip {} --flash-at 0x1000=b.bin --max-seconds 3 --board socket:s {roles}",
+                chip.name
+            ));
+            if !chip.wifi_station {
+                let err = parsed.unwrap_err();
+                assert_eq!(
+                    err,
+                    Error::Usage(format!("--wifi: {} {}", chip.name, chip.no_wifi))
+                );
+                continue;
+            }
+            let wifi = parsed.unwrap().wifi.unwrap();
+            assert!(matches!(wifi, Wifi::Both { .. }), "{}", chip.name);
+            let ap = wifi.access_point().unwrap();
+            assert_eq!((ap.ssid.as_str(), ap.channel), ("home", 11));
+            assert_eq!(wifi.nearby()[0].ssid, "cafe");
+            assert_eq!(wifi.station().unwrap().ssid, "setup");
+        }
     }
 }
 

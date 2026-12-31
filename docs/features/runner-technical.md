@@ -1088,7 +1088,7 @@ peer's ([protocol, 5.15 and 5.16](../protocol.md#515-eth_tx-and-eth_rx-ext-m7)).
 `StationLink` (`esp-soc/src/wifi.rs:597-651`) holds the access points, up to eight, of which the
 runner attaches one, the network behind them and the relay mode. It can also hold a virtual station
 for a guest SoftAP, which the runner attaches instead of the access point under `--wifi-sta`
-([below](#virtual-station-relay)); what follows is the access point's path. `setup` attaches a fresh
+([below](#virtual-station-relay)), or beside it with both ([below](#both-virtual-roles)); what follows is the access point's path. `setup` attaches a fresh
 access point through `Guest::wifi_access_point`, which calls `StationLink::attach_new(cfg, None,
 debug)` (`:695-701`: the access point, and esp32sim's `VirtualNet` behind it without NAT) and then
 sets the networks around with `set_beacons` (`:855-866`), and turns the relay on
@@ -2419,10 +2419,10 @@ overflow and the ESP-IDF UART driver.
 
 ## Virtual station relay
 
-`cli::Wifi` distinguishes `AccessPoint { spec, nearby }` from `Station { spec }`.
-The latter uses `StaConfig::parse` and `SocBus::attach_wifi_station`; both modes enable
+`cli::Wifi` distinguishes `AccessPoint { spec, nearby }` from `Station { spec }`, and `Both { spec, nearby,
+station }` for the two at once ([below](#both-virtual-roles)). `Station` uses `StaConfig::parse` and `SocBus::attach_wifi_station`; both modes enable
 `set_ethernet_relay(true)`. The session reuses Ethernet collection, queue backpressure and the
-five Wi-Fi counters. `wifi_ap` is allowed only for the access-point variant. Power-on reset
+five Wi-Fi counters. `wifi_ap` is not allowed for `Station`, and `wifi_sta` only for `Both`. Power-on reset
 reattaches the selected radio role, and power-off clears it.
 
 The classic ESP32, the S3, the C3 and the C6 have the station (`Profile::wifi_station`). Each
@@ -2440,6 +2440,46 @@ insertion. This bounds pending DHCP retransmissions without an association event
 DHCP implementation in Rust. Ordinary Ethernet traffic is not coalesced. `relay_lost` is kept in
 upstream's stderr diagnostic rather than conflated with socket/ring counters; see the
 [decision](../decisions/runner.md#virtual-station-mode-shares-the-ethernet-relay-but-has-no-access-point-switch).
+
+## Both virtual roles
+
+`cli::Wifi::Both` is `--wifi` with `--wifi-sta`. Each chip's `Guest::wifi_access_point` attaches the
+access point (`chip::ap_on_air`) and then the station (`SocBus::attach_wifi_station`), in that order,
+because `StationLink::attach` replaces everything in the link and `attach_station` beside an access
+point (`esp-soc/src/wifi.rs:759-773`) keeps it, its network and its relay, and sets `station.host`.
+The runner never calls `set_nat`, which with a station attached would put the NAT behind the station.
+The relay carries the frames of the guest's station interface only, so in this mode the session:
+
+- does not empty the queues or call `Guest::clear_station_relay` when `Guest::station_state` changes,
+  and sends `wifi_link` all the same;
+- does not drop an `eth_rx` because the virtual station is not joined (`deliver_eth`).
+
+**The access point leaves and comes back.** `StationLink` removes an access point only by `attach`,
+which would take the station with it. So `chip::ap_leave`, once the deauthentication is on its way,
+puts another in its place (`chip::ap_silent`): BSSID `00:00:00:00:00:00`, an empty SSID, no beacon, no
+network around. It still answers a probe request, 1500 µs later (`VirtualAp::on_station_tx`): any of
+them, since esp32sim reads the 4 zero bytes of the frame's FCS slot as an empty SSID element.
+`Guest::wifi_hush` (`chip::ap_hush`), called at every slice boundary, takes those answers out of its
+queue; a slice of a guest that is awake lasts 1 ms at most, so none is delivered. `Guest::wifi_back`
+(`chip::ap_back`) replaces the silent one with a fresh access point in place. The link's drop counts go
+on, as the link does, so `leave` adds them to `stats.wifi` in the other modes only.
+
+**The station leaves and comes back.** `Input::WifiSta` goes to `switch_station`. Off calls
+`Guest::station_leaves` (`chip::station_leaves`): a deauthentication from the station to the guest's
+BSSID, reason 3, pushed into the access point's queue, whose frames reach the same radio.
+`StationLink::rx_match` marks a frame by its addresses, so the guest's MAC takes this one on its access
+point interface. A station still `Listening` has nobody to tell. `Guest::station_off`
+(`chip::station_gone`), asked at once and at every slice boundary while `sta_leaving`, waits until the
+frame has left the queue, and then replaces the station with one that never joins (`chip::absent`:
+esp32sim replaces a station but does not remove one, and an SSID over 32 bytes is no beacon's). On
+attaches a fresh station (`Guest::station_on`). `ap_leave` and `ap_back` keep the station's frame when
+they clear the access point's queue.
+
+`power_on_reset` attaches both and takes off what the peer had off; the reset of a powered chip leaves
+the link's roles as they are.
+
+`runner/src/session/tests.rs` checks the session's part on a fake guest and
+`on_the_emulator_each_chip_switches_the_two_roles_apart` the four chips' links.
 
 ## Distribution identity
 

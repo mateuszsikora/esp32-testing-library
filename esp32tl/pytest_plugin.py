@@ -1018,7 +1018,8 @@ def wifi(board: Board) -> Wifi:
     """The chip's Wi-Fi station: `wifi.access_point(ssid, password=...)`, before
     `board.power_on()`, puts an access point on the air and returns the simulated network behind
     it; `wifi.access_point_off()` and `wifi.access_point_on()` switch it at the board's current
-    instant."""
+    instant. `wifi.station(ssid, password=...)` joins the device's own SoftAP; after
+    `wifi.access_point`, as a client that only joins and leaves."""
     return board.wifi
 
 

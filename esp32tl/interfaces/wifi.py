@@ -1,5 +1,6 @@
-"""The chip's Wi-Fi air: a virtual access point for device station mode, or a virtual station
-joining the device's own SoftAP. Both carry Ethernet to the harness network on the board's clock.
+"""The chip's Wi-Fi air: a virtual access point for device station mode, a virtual station joining
+the device's own SoftAP, or both for a device in AP+STA. Either alone carries Ethernet to the
+harness network on the board's clock; together, the access point does.
 """
 
 import threading
@@ -13,14 +14,17 @@ from esp32tl.boards.capabilities import Request
 from esp32tl.interfaces import SourceError
 from esp32tl.interfaces.history import History
 from esp32tl.link.boardlink import Direction, Interface, Output
-from esp32tl.link.protocol import Input, WifiAp
+from esp32tl.link.protocol import Input, WifiAp, WifiSta
 from esp32tl.net import LATENCY_NS, Internet
 from esp32tl.net.handlers import refuse_board, reraise
 from esp32tl.net.ntp import DEFAULT_UTC
+from esp32tl.net.presence import Presence
 from esp32tl.net.station import DEFAULT_MAC
 from esp32tl.report import RunLog
 
 NAME = "wifi"
+# esp32sim's access point's, without `bssid=` (`ApConfig`'s default).
+DEFAULT_BSSID = "02:53:49:4d:00:01"
 
 
 @dataclass(frozen=True)
@@ -128,7 +132,9 @@ class Wifi(Interface):
     """The chip's Wi-Fi air. `station(...)` joins the device's SoftAP.
     `access_point(...)` puts an access point on the air for the device to join; `nearby(...)`
     adds networks around that AP. Either role is configured before power-on and returns the
-    network behind it. Without a configured role there is no virtual peer on the air.
+    network behind it. For a device in AP+STA a test gives both, the access point first: the
+    network is the access point's, and the station is a client of the device's SoftAP that only
+    joins and leaves. Without a configured role there is no virtual peer on the air.
     `now` is the board's clock, `world` the world's time at power-on, which the network's NTP
     tells. `chip` is the emulated board's chip, whose `EMULATED_MACS` the virtual station may not
     take as its own (a `KeyError` for a chip it does not name); `None` on a physical board, whose
@@ -160,11 +166,15 @@ class Wifi(Interface):
         self._access_point: AccessPoint | None = None
         self._station: StationConfig | None = None
         self._network: Internet | None = None
+        # The station's, beside an access point: its joins and leaves, and no traffic.
+        self._presence: Presence | None = None
         self._nearby: list[Nearby] = []
         self._on = False
         # The switches the test asked for and the link has not sent.
-        self._pending: list[AirEvent] = []
+        self._pending: list[tuple[type[WifiAp | WifiSta], AirEvent]] = []
         self._events: list[AirEvent] = []
+        self._station_on = False
+        self._station_events: list[AirEvent] = []
 
     @property
     def events(self) -> Sequence[AirEvent]:
@@ -187,10 +197,12 @@ class Wifi(Interface):
         """Puts an access point on the air from power-on: open, or WPA2-PSK with `password` (8
         to 63 bytes), on `channel` (1 to 14), at `bssid` (`02:53:49:4d:00:01` unless
         given). Returns the simulated network behind it, which gives the station its address by
-        DHCP. Once per test, before `board.power_on()`."""
+        DHCP. Once per test, before `board.power_on()`, and before `station` in a test that gives
+        both."""
         if self._station is not None:
             raise SourceError(
-                "wifi.access_point and wifi.station are exclusive: one virtual Wi-Fi role per test"
+                "wifi.access_point: give it before wifi.station(), whose network carries no"
+                " traffic beside an access point"
             )
         _ssid(ssid, "wifi.access_point")
         if password is not None:
@@ -227,7 +239,15 @@ class Wifi(Interface):
     def station(
         self, ssid: str, *, password: str | None = None, mac: str | None = None
     ) -> Internet:
-        """Join the device's SoftAP, open or WPA2-PSK, before power-on, once per test."""
+        """Join the device's SoftAP, open or WPA2-PSK, from the moment it is on the air. Before
+        `board.power_on()`, once per test. Returns the network with the harness as the host behind
+        the station.
+
+        After `access_point`, for a device in AP+STA, the station is there only to join and leave:
+        the host behind it is esp32sim's own, which takes a lease from the device and answers ARP,
+        and none of its traffic reaches the test. The network returned then has `link_changes`,
+        `next_link_up()` and `next_link_down()`, and raises `SourceError` for what carries traffic,
+        as `connect`, `http_client` or `is_leased`. `station_off()` and `station_on()` switch it."""
         _ssid(ssid, "wifi.station")
         if password is not None:
             _text(password, "wifi.station: password")
@@ -244,27 +264,29 @@ class Wifi(Interface):
                 f"wifi.station: mac must differ from the device's station and SoftAP MACs,"
                 f" {own.station} and {own.softap}"
             )
+        ap = self._access_point
+        if ap is not None and mac == (ap.bssid or DEFAULT_BSSID).lower():
+            raise ValueError(f"wifi.station: mac {mac} is the access point's BSSID")
         self.asked(Request(NAME, source="model", role="station"))
         with self._lock:
             if self._station is not None:
                 raise SourceError("wifi has its station already: one per test")
-            if self._access_point is not None or self._nearby:
-                raise SourceError(
-                    "wifi.station and wifi.access_point or wifi.nearby are exclusive: "
-                    "one virtual Wi-Fi role per test"
+            network: Internet
+            if self._access_point is not None:
+                network = self._presence = Presence(self._now, self._world, mac=mac)
+            else:
+                network = self._network = Internet(
+                    self._now,
+                    self._world,
+                    link="station",
+                    mac=mac,
+                    bridging=self._bridging,
+                    test_error=self._test_error,
                 )
-            network = Internet(
-                self._now,
-                self._world,
-                link="station",
-                mac=mac,
-                bridging=self._bridging,
-                test_error=self._test_error,
-            )
+                self._on = True
+                network.start(0)
             self._station = StationConfig(ssid, password, mac)
-            self._network = network
-            self._on = True
-        network.start(0)
+            self._station_on = True
         network.log(f"wifi: station {mac} joining {ssid!r}")
         if self.log is not None:
             self.log.test(0, f"wifi.station({ssid!r}, mac={mac!r})")
@@ -282,7 +304,7 @@ class Wifi(Interface):
         """A network around the station, which a scan lists on `channel` at `rssi` dBm, WPA2-PSK
         when `secure`, and which nothing can join. Before `board.power_on()`, and after
         `access_point`: the networks around are on its air."""
-        if self._station is not None:
+        if self._station is not None and self._access_point is None:
             raise SourceError("wifi.nearby requires a virtual access point, not wifi.station")
         _ssid(ssid, "wifi.nearby")
         _channel(channel, "wifi.nearby")
@@ -315,21 +337,35 @@ class Wifi(Interface):
         one: the station must join it again."""
         self._switch(True, "wifi.access_point_on()")
 
+    def station_off(self) -> None:
+        """The virtual station beside `access_point` leaves the device's SoftAP and goes off the
+        air from the board's current instant on, telling the device so, as a phone whose Wi-Fi is
+        switched off does. `next_link_down()` of its network waits until it has left."""
+        self._switch_station(False, "wifi.station_off()")
+
+    def station_on(self) -> None:
+        """The virtual station beside `access_point` comes back on the air from the board's current
+        instant on, and joins the device's SoftAP again once it hears it."""
+        self._switch_station(True, "wifi.station_on()")
+
     @property
     def network(self) -> Internet:
-        """The network behind the configured virtual access point or station."""
+        """The network behind the configured virtual access point or station; with both, the
+        access point's."""
         if self._network is None:
             raise SourceError("wifi has no access point: give it with wifi.access_point()")
         return self._network
 
     @property
     def on_air(self) -> bool:
-        """Whether the configured virtual radio role is enabled (not an association indicator)."""
+        """Whether the configured virtual radio role is enabled (not an association indicator);
+        with both, the access point."""
         return self._on
 
     @property
     def configuration(self) -> AccessPoint | StationConfig | None:
-        """The virtual access point or station the test gave, if any."""
+        """The virtual access point or station the test gave, if any; with both, the access
+        point."""
         return self._access_point or self._station
 
     @property
@@ -339,18 +375,18 @@ class Wifi(Interface):
 
     def runner_args(self) -> list[str]:
         """The runner's radio flags, or none before a role is configured."""
-        if self._station is not None:
-            return ["--wifi-sta", self._station.spec()]
-        if self._access_point is None:
-            return []
-        args = ["--wifi", self._access_point.spec()]
+        args = []
+        if self._access_point is not None:
+            args += ["--wifi", self._access_point.spec()]
         for nearby in self._nearby:
             args += ["--wifi-nearby", nearby.spec()]
+        if self._station is not None:
+            args += ["--wifi-sta", self._station.spec()]
         return args
 
     def _switch(self, on: bool, step: str) -> None:
         refuse_board(step.removesuffix("()"))
-        if self._station is not None:
+        if self._station is not None and self._access_point is None:
             raise SourceError(f"{step}: wifi.station has no virtual access point to switch")
         network = self.network
         now = self._now()
@@ -361,7 +397,7 @@ class Wifi(Interface):
                 return
             self._on = on
             event = AirEvent(now, on)
-            self._pending.append(event)
+            self._pending.append((WifiAp, event))
             self._events.append(event)
         if on:
             network.start(now)
@@ -370,11 +406,45 @@ class Wifi(Interface):
             network.stop(now)
             network.log("wifi: access point off the air")
 
+    def _switch_station(self, on: bool, step: str) -> None:
+        refuse_board(step.removesuffix("()"))
+        network = self._presence
+        if network is None:
+            raise SourceError(
+                f"{step}: "
+                + (
+                    "wifi has no station: give it with wifi.station()"
+                    if self._station is None
+                    else "esp32sim switches a virtual station only beside wifi.access_point();"
+                    " alone it is on the air for the whole run"
+                )
+            )
+        now = self._now()
+        if self.log is not None:
+            self.log.test(now, step)
+        with self._lock:
+            if self._station_on == on:
+                return
+            self._station_on = on
+            event = AirEvent(now, on)
+            self._pending.append((WifiSta, event))
+            self._station_events.append(event)
+        network.log(f"wifi: station {'back on' if on else 'off'} the air")
+
     # The link's side.
 
-    def _station_link(self, t: int, ready: bool) -> None:
+    def _networks(self) -> list[Internet]:
+        """The networks behind the roles the test gave, which a reset of the device reaches."""
+        return [network for network in (self._network, self._presence) if network is not None]
+
+    def _station_link(self, t: int, ready: bool) -> bool:
+        if self._presence is not None:
+            # the frames are the access point's network's, for the device's own station
+            self._presence._station_link(t, ready)
+            return False
         if self._station is not None and self._network is not None:
             self._network._station_link(t, ready)
+        return True
 
     def receive(self, t: int, direction: Direction, data: bytes) -> Iterable[Output]:
         network = self._network
@@ -395,7 +465,7 @@ class Wifi(Interface):
     def inputs(self, now: int) -> Iterable[Input]:
         with self._lock:
             pending, self._pending = self._pending, []
-        return [WifiAp(max(event.t, now), event.on) for event in pending]
+        return [message(max(event.t, now), event.on) for message, event in pending]
 
     def quiet_until(self) -> int | None:
         network = self._network
@@ -405,17 +475,20 @@ class Wifi(Interface):
         return None if self._network is None else LATENCY_NS
 
     def report(self) -> list[str]:
-        """The access point, the networks around, the switches and the network's events."""
+        """The access point, the networks around, the switches and the network's events; then the
+        station and its own."""
+        station = []
         if self._station is not None:
             sta = self._station
             security = "WPA2-PSK" if sta.password is not None else "open"
-            return [
+            network = self._presence or self.network
+            station = [
                 f"wifi: station {sta.mac} joining {sta.ssid!r}, {security}",
-                *self.network.report(),
+                *network.report(),
             ]
         ap = self._access_point
         if ap is None:
-            return ["wifi: no access point"]
+            return station or ["wifi: no access point"]
         security = "WPA2-PSK" if ap.password is not None else "open"
         lines = [f"wifi: access point {ap.ssid!r}, channel {ap.channel}, {security}"]
         lines += [
@@ -423,19 +496,20 @@ class Wifi(Interface):
             f" {'WPA2-PSK' if n.secure else 'open'}"
             for n in self._nearby
         ]
-        return lines + self.network.report()
+        return lines + self.network.report() + station
 
     def properties(self) -> dict[str, object] | None:
+        station: dict[str, object] = {}
         if self._station is not None:
             sta = self._station
-            return {
-                "station": {"ssid": sta.ssid, "mac": sta.mac, "secure": sta.password is not None},
-                "network": self.network.transcript(),
-            }
+            station = {"ssid": sta.ssid, "mac": sta.mac, "secure": sta.password is not None}
         ap = self._access_point
         if ap is None:
-            return None
-        return {
+            return {"station": station, "network": self.network.transcript()} if station else None
+        if self._presence is not None:
+            station["switches"] = [{"t_ns": e.t, "on": e.on} for e in self._station_events]
+            station["network"] = self._presence.transcript()
+        properties: dict[str, object] = {
             "access_point": {
                 "ssid": ap.ssid,
                 "channel": ap.channel,
@@ -448,6 +522,7 @@ class Wifi(Interface):
             "switches": [{"t_ns": e.t, "on": e.on} for e in self.events],
             "network": self.network.transcript(),
         }
+        return {**properties, "station": station} if station else properties
 
 
 def _text(value: object, what: str) -> None:

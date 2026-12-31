@@ -154,6 +154,11 @@ pub enum Incoming {
         t: u64,
         on: bool,
     },
+    /// The virtual station of `--wifi-sta`, beside `--wifi`, on the air or off it (5.29).
+    WifiSta {
+        t: u64,
+        on: bool,
+    },
     /// The board's supply switched off or on (5.17).
     Power {
         t: u64,
@@ -289,6 +294,10 @@ pub fn parse(line: &str) -> Result<Incoming, String> {
             }
         }
         "wifi_ap" => Incoming::WifiAp {
+            t: field("t").time()?,
+            on: field("on").boolean()?,
+        },
+        "wifi_sta" => Incoming::WifiSta {
             t: field("t").time()?,
             on: field("on").boolean()?,
         },

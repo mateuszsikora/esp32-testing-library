@@ -4175,10 +4175,11 @@ answer for other machines on the device's subnet.
 **Not yet:** T1 renewal, pending a DHCP renewal/rebinding state machine and tests for long runs.
 At lease expiry the host drops its connections and ARP cache and starts DHCP again; it never
 continues sending from an expired address. Device reset invalidates the lease immediately and waits for Wi-Fi readiness before restarting DHCP. No explicit
-station leave/rejoin command, pending a radio control protocol and upstream support. No keep-alive
+station leave/rejoin command, pending a radio control protocol and upstream support (beside an access
+point there is one, `wifi.station_off()` and `station_on()`). No keep-alive
 frames, pending esp32sim support: an ESP-IDF AP may disassociate an idle host after about 300 s
 and the virtual station rejoins. No virtual AP and virtual station together, pending esp32sim's
-AP+STA model ([the case and when to come back](#a-virtual-access-point-and-a-virtual-station-together-wait-for-esp32sims-apsta)); no other chips, pending their station attachment. WPA3-SAE, required PMF and hidden
+AP+STA model ([since then a test has both, the station with esp32sim's own host](#one-test-has-a-virtual-access-point-and-a-virtual-station-whose-host-is-esp32sims)); no other chips, pending their station attachment. WPA3-SAE, required PMF and hidden
 SSIDs wait for upstream authentication and probe support.
 
 Amended at #374: from the pin `cecd69c` the virtual station sends a keep-alive after 8 s without
@@ -4693,41 +4694,60 @@ second request to another service for a message; trying the previous version or 
 which would install a runtime that the version match exists to refuse
 ([runtime preparation](#runtime-preparation-is-explicit-and-version-matched)).
 
-## A virtual access point and a virtual station together wait for esp32sim's AP+STA
+## One test has a virtual access point and a virtual station whose host is esp32sim's
 
-Status: postponed (#237)
+Status: decided (postponed at #237)
 
-`wifi.access_point` and `wifi.station` stay exclusive in one test, with
-`wifi.access_point and wifi.station are exclusive: one virtual Wi-Fi role per test`, and the
-runner keeps refusing `--wifi-sta with --wifi: a virtual access point and station at once are not
-modelled`. Until `357b0e5` esp32sim refused the combination itself (`StationLink::attach_station`
-returned `a virtual station needs no access point attached: AP+STA is not modelled yet`). From
-mikroverk/esp32sim#389, in the pin `cecd69c` (#374), it takes both: `attach_station` beside access
-points keeps them, their network and their relay, and makes the virtual station a host of its own
-on the guest's network (`station.host = true`, `esp-soc/src/wifi.rs`), which takes its lease from
-the guest's DHCP server and answers ARP itself. The relay stays the access points': it carries the
-device's station's frames, and nothing marks a frame as one interface's or the other's, so the
-harness cannot be the host behind the virtual station while it is the network behind the access
-point. That does not meet the condition below.
-[The decision on joining the device's access point](#a-test-joins-the-devices-access-point-through-esp32sims-virtual-station-with-the-harness-as-the-host-behind-it)
-already postponed it; this records a case that needs it and when to come back.
+A test may give both `wifi.access_point(...)` and `wifi.station(...)`, the access point first, on the
+classic ESP32, the S3, the C3 and the C6. The access point keeps its network and its API. The
+station joins the device's SoftAP and leaves it (`wifi.station_off()`, `wifi.station_on()`), and the
+host behind it is esp32sim's own: it takes a lease from the device's DHCP server and answers ARP, and
+none of its traffic reaches the test.
 
 The case: a firmware in `WIFI_AP_STA` that, without its configured network, starts a fallback
 SoftAP, and retries the configured network only while no client is on that SoftAP. A test of that
 rule needs, in one run: the device's fallback SoftAP up, a virtual client joined to it, the
 configured network appearing later as a virtual access point (off the air with `access_point_off()`,
 then on with `access_point_on()`), and the device's station not trying it, or trying it, by whether
-the client is still there. Neither role alone can show the rule.
+the client is still there. Neither role alone can show the rule. `firmware/softap_fallback` is such
+a firmware, and `tests/test_softap_fallback.py` the test.
 
-What is missing upstream: one esp32sim radio that carries a virtual access point for the guest's
-station interface and a virtual station on the guest's SoftAP at once, on one channel as the chip
-has, with each relayed Ethernet frame marked by the interface it belongs to, and the attachment
-calls that allow both. The runner then needs `--wifi` with `--wifi-sta` and per-interface frames
-on the link, and the harness two networks in one `Wifi`.
+At #237 this was postponed until esp32sim relayed the two interfaces' frames apart. The case does not
+need that: it needs the client's presence, not its traffic. Since mikroverk/esp32sim#389, in the pin
+since #374, `StationLink::attach_station` beside access points keeps them, their network and their
+relay, and makes the virtual station a host of its own (`station.host = true`,
+`esp-soc/src/wifi.rs`). Measured at the pin `cb4bdb4` on the four chips, with the client on the
+SoftAP: the client leased `192.168.4.2` from the device, and the device's station got its address, its
+DNS answer and its HTTP response from the harness's network, with every data frame it sent received
+and none dropped. esp32sim's NAT behind the station (`--hostfwd`) is not used.
 
-Come back when an esp32sim revision accepts both attachments on the classic ESP32 and relays the
-two interfaces' frames apart, so that the station's go to the harness too; then bump the pin, lift
-the exclusivity check, and test the case above. No upstream issue has been opened for it.
+- **The station's traffic is refused by name.** `wifi.station()` beside an access point returns a
+  `Presence`, an `Internet` with the link's changes (`link_changes`, `next_link_up()`,
+  `next_link_down()`) whose every member that carries or serves traffic raises `SourceError`, which
+  says why. **Rejected:** the plain `Internet`, whose `is_leased` would never hold and whose
+  `connect` would time out without a word of the reason; and a new method beside `wifi.station()`,
+  for the same station with the same arguments.
+- **The access point is given first**, as `wifi.nearby()` needs it first: what `wifi.station()`
+  returns depends on it, and a network handed out already cannot lose its traffic afterwards.
+- **The station is switched, the leaving told to the device.** The case needs the client gone, and
+  a client that vanishes without a deauthentication stays in ESP-IDF's SoftAP until its inactivity
+  timeout, 300 s by default. esp32sim's station has no call to leave, so the runner sends the frame
+  through the access point's queue ([runner internals](../features/runner-technical.md#both-virtual-roles)).
+  A station alone still has no switch: nothing asked for one, and with no access point beside it
+  there is no queue the frame could take.
+- **The access point off the air stays in esp32sim's link, silent.** `StationLink::attach`, which
+  takes an access point off, drops the virtual station too, and the device would see its client go
+  at each `access_point_off()`. The runner puts one in its place that sends no beacon and whose
+  answers to probes it takes back before the guest hears them. No upstream change was needed.
+
+**Still waits for esp32sim:** the harness as the host behind the station while it is the network
+behind the access point, so a test can speak HTTP to the device's SoftAP address in AP+STA. That
+needs each relayed Ethernet frame marked with the interface it belongs to, both ways:
+`StationLink::take_relay_frames` and `receive_relay_frame` (`esp-soc/src/wifi.rs`) carry bare frames of
+the access points' network, and `attach_station` always makes the station beside them its own host.
+Come back when an esp32sim revision relays the two apart; then `eth_tx` and `eth_rx` name the
+interface, and `wifi.station()` returns the same `Internet` in both cases. No upstream issue has been
+opened for it.
 
 ## The runner's flash is the profile's flash_mb, else the build's headers, refused at setup when too small
 

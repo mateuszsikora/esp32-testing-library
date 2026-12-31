@@ -1049,7 +1049,8 @@ and the output's times are those of the runner's slices, at most 1 ms late ([esp
   `console.expect: called from the broker's on_publish handler for 'dev/+/req': a handler must not
   wait` (`console.expect_exact: …` for the other). `console.write` and `console.sendline` from one
   raise `RuntimeError` too, ending `a handler must not call the board`, and so do `lines.drive`,
-  `lines.release`, `wifi.access_point_off()` and `wifi.access_point_on()`.
+  `lines.release`, `wifi.access_point_off()`, `wifi.access_point_on()`, `wifi.station_off()` and
+  `wifi.station_on()`.
 - `console.line(pattern)` is a condition for `board.wait_until`: the first console line that
   ends from now on and matches `pattern`, a regular expression on the line's text, as a string or
   compiled. `board.wait_until(console.line(r"^fix lat=(?P<lat>\S+)"), within=seconds(2))` returns
@@ -2805,10 +2806,13 @@ C3 and the C6 have a virtual station to join their SoftAP; on the S31 `wifi.stat
 `mac` against the chip's MACs and then skips with the chip's `wifi` gap, and on the P4 it only skips
 ([chips other than the classic ESP32](esp32sim-backend-user.md#chips-other-than-the-classic-esp32)).
 
-This is exclusive with `wifi.access_point(...)` and `wifi.nearby(...)`. A second call raises
-`wifi has its station already: one per test`. `access_point_off()` and `access_point_on()` raise
-`wifi.access_point_off(): wifi.station has no virtual access point to switch` and the corresponding
-`wifi.access_point_on()` message. Explicit station departure and rejoining are not implemented.
+A second call raises `wifi has its station already: one per test`. Without an access point,
+`wifi.nearby(...)` raises `wifi.nearby requires a virtual access point, not wifi.station`,
+`access_point_off()` and `access_point_on()` raise `wifi.access_point_off(): wifi.station has no
+virtual access point to switch` and the corresponding `wifi.access_point_on()` message, and the
+station cannot be switched either: `wifi.station_off(): esp32sim switches a virtual station only
+beside wifi.access_point(); alone it is on the air for the whole run`. With an access point,
+[below](#both-roles-in-one-test), what follows about traffic does not hold.
 
 Wait for `network.is_leased` after power-on, then use `network.connect(80)` or
 `network.http_client.get("/status")`. The lease and host-side services are described in
@@ -2816,14 +2820,45 @@ Wait for `network.is_leased` after power-on, then use `network.connect(80)` or
 the ESP32-S3, the ESP32-C3 and the ESP32-C6 have the virtual station; on the ESP32-P4 and the
 ESP32-S31, which have no `wifi` in esp32sim's backend, `wifi.station(...)` skips the test as
 every `wifi` request does there ([what is not modelled](esp32sim-backend-user.md#the-esp32-p4-and-the-esp32-s31)).
-Open and WPA2-PSK are supported; there is no virtual
-AP+STA combination
-([postponed until esp32sim models it](../decisions/harness.md#a-virtual-access-point-and-a-virtual-station-together-wait-for-esp32sims-apsta)),
-WPA3-SAE, required PMF or hidden SSID probing. esp32sim's station sends the access point a keep-alive, a null data frame, once it has sent nothing for 8 s, so an idle station is not disassociated as inactive (ESP-IDF's SoftAP takes 10 s as its shortest inactive time). Lease renewal is not implemented:
+Open and WPA2-PSK are supported; there is no WPA3-SAE, required PMF or hidden SSID probing. esp32sim's station sends the access point a keep-alive, a null data frame, once it has sent nothing for 8 s, so an idle station is not disassociated as inactive (ESP-IDF's SoftAP takes 10 s as its shortest inactive time). Lease renewal is not implemented:
 expiry clears the address and connections and starts DHCP again. Radio extensions await upstream
 support, and renewal awaits a DHCP client extension.
 
 `board.wifi.station(...)` may be configured before power-on, including for a device that starts its SoftAP much later. DHCP begins when the emulator reports the data link ready, after the WPA2 key exchange where applicable. `network.is_leased` remains a current-state condition and becomes false after link loss; `network.leases` keeps every lease the host got, and `network.next_lease()` waits for the next one.
+
+#### Both roles in one test
+
+For a device in AP+STA a test gives the access point its station joins, and then the station that
+joins its SoftAP:
+
+```python
+home = wifi.access_point("home", password="homepassword")
+client = wifi.station("setup", password="setuppassword")
+```
+
+- `wifi.access_point(...)` comes first: after `wifi.station(...)` it raises `wifi.access_point: give
+  it before wifi.station(), whose network carries no traffic beside an access point`.
+- `home` is the network of a test with the access point alone, and so are `wifi.network`,
+  `wifi.on_air`, `wifi.configuration`, `wifi.events` and the access point's switches.
+- `client` only joins and leaves. The host behind it is esp32sim's own, which takes a lease from the
+  device and answers ARP; no traffic goes between it and the test. It has `link_changes`,
+  `next_link_up()` and `next_link_down()`, and raises `SourceError` with the reason for whatever
+  carries traffic, as `connect`, `http_client` or `is_leased`
+  ([the network](network-user.md#a-devices-station-beside-a-client-of-its-softap)).
+- `wifi.station_off()` takes the station off the air from the board's current instant, as a phone
+  whose Wi-Fi is switched off: the device gets a deauthentication with reason 3, and
+  `client.next_link_down()` holds once the station has left. `wifi.station_on()` puts it back, and it
+  joins again once it hears the SoftAP. A switch to the state it is in does nothing. Both also before
+  `board.power_on()`, and what was switched last holds through `board.reset()` and a power cycle.
+  Without a station they raise `wifi.station_off(): wifi has no station: give it with wifi.station()`.
+- The station stays on the device's SoftAP while the access point goes off the air and comes back. When
+  the device's station joins an access point on another channel, the SoftAP moves there, as ESP-IDF
+  does it, and esp32sim's station stays joined.
+- `mac` may not be the access point's BSSID either: `ValueError: wifi.station: mac 02:53:49:4d:00:01
+  is the access point's BSSID`.
+
+It works on the chips that have each role. Why the station has no traffic, and what it waits for:
+[the decision](../decisions/harness.md#one-test-has-a-virtual-access-point-and-a-virtual-station-whose-host-is-esp32sims).
 
 ## Parallel execution
 

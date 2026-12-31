@@ -57,7 +57,9 @@ usage: esp32tl-runner --chip CHIP --flash-at OFFSET=FILE... --max-seconds S [opt
                         optional; the network behind it is the peer's, over the
                         socket (eth_tx, eth_rx): needs --board
   --wifi-sta ssid=…[,psk=…][,mac=…]   a virtual station joining the guest's
-                        access point; needs --board; exclusive with --wifi and --wifi-nearby
+                        access point, the peer the host behind it; needs --board. With --wifi
+                        both are on the air: the network stays the access point's, and the
+                        station is esp32sim's own host, which the peer switches (wifi_sta)
   --wifi-nearby ssid=…,chan=…,rssi=…,secure=0|1,bssid=…   a network around the
                         station that a scan lists and nothing can join; repeatable,
                         needs --wifi
@@ -153,34 +155,50 @@ pub struct Opts {
     pub no_bt: Option<PathBuf>,
 }
 
-/// One virtual radio role: an access point with nearby beacons, or a station joining the guest.
-/// Specs are checked by esp32sim at parse time and retained for reset-time reattachment.
+/// The virtual radio roles: an access point with nearby beacons, a station joining the guest, or
+/// both at once for a guest in AP+STA, whose Ethernet is the access point's. Specs are checked by
+/// esp32sim at parse time and retained for reset-time reattachment.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Wifi {
-    AccessPoint { spec: String, nearby: Vec<BeaconAp> },
-    Station { spec: String },
+    AccessPoint {
+        spec: String,
+        nearby: Vec<BeaconAp>,
+    },
+    Station {
+        spec: String,
+    },
+    Both {
+        spec: String,
+        nearby: Vec<BeaconAp>,
+        station: String,
+    },
 }
 
 impl Wifi {
     pub fn station(&self) -> Option<StaConfig> {
         match self {
-            Self::Station { spec } => Some(StaConfig::parse(spec).expect("checked by cli::parse")),
+            Self::Station { spec } | Self::Both { station: spec, .. } => {
+                Some(StaConfig::parse(spec).expect("checked by cli::parse"))
+            }
             Self::AccessPoint { .. } => None,
         }
     }
 
     pub fn nearby(&self) -> &[BeaconAp] {
         match self {
-            Self::AccessPoint { nearby, .. } => nearby,
+            Self::AccessPoint { nearby, .. } | Self::Both { nearby, .. } => nearby,
             Self::Station { .. } => &[],
         }
     }
+
     /// The access point's configuration; the spec was checked when it was parsed.
-    pub fn access_point(&self) -> ApConfig {
-        let Self::AccessPoint { spec, .. } = self else {
-            panic!("station is not an access point")
-        };
-        ApConfig::parse(spec).expect("checked by cli::parse")
+    pub fn access_point(&self) -> Option<ApConfig> {
+        match self {
+            Self::AccessPoint { spec, .. } | Self::Both { spec, .. } => {
+                Some(ApConfig::parse(spec).expect("checked by cli::parse"))
+            }
+            Self::Station { .. } => None,
+        }
     }
 }
 
@@ -401,12 +419,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Opts, Error> {
         ));
     }
     if station.is_some() {
-        if wifi.is_some() {
-            return Err(usage(
-                "--wifi-sta with --wifi: a virtual access point and station at once are not modelled",
-            ));
-        }
-        if !nearby.is_empty() {
+        if wifi.is_none() && !nearby.is_empty() {
             return Err(usage(
                 "--wifi-sta with --wifi-nearby: nearby networks need a virtual access point",
             ));
@@ -440,7 +453,23 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Opts, Error> {
                     if b.ssid == ap.ssid { "SSID" } else { "BSSID" }
                 )));
             }
-            Some(Wifi::AccessPoint { spec, nearby })
+            match station {
+                Some(station) => {
+                    let sta = StaConfig::parse(&station).expect("checked above");
+                    if sta.mac == ap.bssid {
+                        return Err(usage(format!(
+                            "--wifi-sta: its MAC {} is the access point's BSSID",
+                            esp_soc::wifi::mac_str(&sta.mac)
+                        )));
+                    }
+                    Some(Wifi::Both {
+                        spec,
+                        nearby,
+                        station,
+                    })
+                }
+                None => Some(Wifi::AccessPoint { spec, nearby }),
+            }
         }
         None if !nearby.is_empty() => {
             return Err(usage("--wifi-nearby needs the access point of --wifi"));
@@ -512,12 +541,16 @@ fn unsupported(opts: &Opts) -> Result<(), Error> {
     let asked = [
         (
             "--wifi",
-            matches!(opts.wifi, Some(Wifi::AccessPoint { .. })) && !chip.wifi,
+            matches!(
+                opts.wifi,
+                Some(Wifi::AccessPoint { .. } | Wifi::Both { .. })
+            ) && !chip.wifi,
             chip.no_wifi,
         ),
         (
             "--wifi-sta",
-            matches!(opts.wifi, Some(Wifi::Station { .. })) && !chip.wifi_station,
+            matches!(opts.wifi, Some(Wifi::Station { .. } | Wifi::Both { .. }))
+                && !chip.wifi_station,
             // the chips without the station are the ones without `--wifi` (`chip::tests`)
             chip.no_wifi,
         ),

@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 from test_reset_reasons import REASONS, check_warm_resets, printed_reasons
+from test_softap_fallback import check_the_network_is_not_tried_while_a_client_is_there
 
 from esp32tl.backends.esp32sim import Esp32Sim
 from esp32tl.flash import Namespaces, i8, i16, i32, i64, u8, u16, u32, u64
@@ -240,6 +241,12 @@ def on_chip(chip: str, profile: str, banner: str) -> type:
             # the run goes on, and the firmware never saw the station join
             with pytest.raises(NeverHappened):
                 board.wait_until(joined, within=seconds(1))
+
+        @image("softap_fallback")
+        def test_the_network_is_not_tried_while_a_client_is_on_the_softap(
+            self, board: Esp32Sim, wifi: Wifi, console: Console
+        ) -> None:
+            check_the_network_is_not_tried_while_a_client_is_there(board, wifi, console)
 
         @image("gatt_server")
         def test_a_ble_host_gets_through_its_controller_on_the_air(

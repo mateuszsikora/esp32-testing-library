@@ -27,7 +27,8 @@ boot (5.5), and #278 `flash_write` and `flash_write_ack`, a write of the flash i
 board's supply off (5.25), and #308 `sleep`, when each boot went into deep sleep and what it armed
 to wake it (5.26). #378 adds `i2c_set`, `i2c_set_ack`, `i2c_write` and `i2c_read`, the register devices of
 `--i2c-device` on the chip's I2C buses (5.27). #379 adds `lcd_frame`, `lcd_read` and `lcd_read_ack`, the
-frames of the ESP32-S3's RGB panel and their pixels on request (5.28). `console_rx` and `stats.console_rx_lost` are the console on the chip's
+frames of the ESP32-S3's RGB panel and their pixels on request (5.28). `wifi_sta` switches the
+virtual station of `--wifi-sta` beside the access point of `--wifi` (5.29). `console_rx` and `stats.console_rx_lost` are the console on the chip's
 USB-Serial/JTAG controller, with `--console-port usb`, and since #233 on UART0 of the ESP32-P4 and
 the ESP32-S31, whose UARTs have no pins in esp32sim (5.23).
 
@@ -184,6 +185,7 @@ seen exactly the events up to the block point, however the emulator schedules it
 | harness → runner | `console_rx` *ext* | `t`, `data` | USB console; UART0 of the P4 and the S31 (#233) |
 | runner → harness | `wifi_link` | `seq`, `t`, `ready` | v2 |
 | harness → runner | `wifi_ap` *ext* | `t`, `on` | M7 |
+| harness → runner | `wifi_sta` *ext* | `t`, `on` | AP+STA |
 | harness → runner | `power` *ext* | `t`, `on` | #105 |
 | harness → runner | `chip_reset` *ext* | `t` | #105 |
 | harness → runner | `sd_card` *ext* | `t`, `image` | #106 |
@@ -203,8 +205,8 @@ until it has an issue of its own (5.12).
 
 The Wi-Fi Ethernet messages (`eth_tx`, `eth_rx`) and `stats.wifi` pass on runs started with
 `--wifi` or `--wifi-sta`. `wifi_ap` passes only with `--wifi`: a virtual station has no access
-point to switch. Without either radio option, `eth_rx` is a protocol error; `wifi_ap` is a protocol
-error without `--wifi`, including in station mode (section 9). These messages originally kept protocol version 1.
+point to switch. `wifi_sta` passes only with both (5.29). Without either radio option, `eth_rx` is a protocol error; `wifi_ap` is a protocol
+error without `--wifi`, `--wifi-sta` alone included (section 9). These messages originally kept protocol version 1.
 
 `power` and `chip_reset` (5.17, 5.18) originally left the version at 1. A peer that never sends them
 sees no difference: the runner sends no new message, and `reset` (5.5) keeps its fields. A runner
@@ -806,7 +808,7 @@ each output of it as one `eth_rx`.
 ```
 
 From `t` the access point of `--wifi` is off the air (`on: false`) or on it (`on: true`). `on` is
-JSON `true` or `false`; anything else is a protocol error, as is `wifi_ap` without `--wifi`, including with `--wifi-sta`. It
+JSON `true` or `false`; anything else is a protocol error, as is `wifi_ap` without `--wifi`, `--wifi-sta` alone included. It
 goes into the input queue (section 8) like any input. The access point is on the air from
 power-on; a switch to the state it is in already does nothing.
 
@@ -826,6 +828,10 @@ off or leaving; frames the station's link had taken are lost with it.
 The deauthentication is there because at the pin esp32sim's station does not notice beacons that
 stop coming: with the access point merely detached, ESP-IDF's `http_request` example kept its
 connection state for 60 emulated seconds, and only its TCP connects failed, with errno 113.
+
+With `--wifi-sta` beside `--wifi` the virtual station stays through both switches, joined if it was:
+`attach(None, None)` would take it off the air too, so the runner leaves an access point in the link
+that no guest hears (5.29).
 
 On: a fresh access point from the same `--wifi` spec, with the same networks around, as at
 power-on. The station must join it again: scan, authentication, association, the WPA2 handshake
@@ -1609,6 +1615,38 @@ link on an `lcd_read_ack` whose frame is not the last of them.
 **Rejected:** every frame on the socket, a frame's pixels in base64 on the socket, and the panels
 on SPI or i8080 ([decision](decisions/runner.md#the-rgb-panels-frames-cross-the-socket-as-changes-and-their-pixels-through-a-file)).
 
+### 5.29 `wifi_sta` *ext* (AP+STA)
+
+```json
+{"type": "wifi_sta", "t": 10000000000, "on": false}
+```
+
+On a run with both `--wifi` and `--wifi-sta`, from `t` the virtual station is off the air
+(`on: false`) or on it (`on: true`). `on` is JSON `true` or `false`; anything else is a protocol
+error, as is `wifi_sta` on a run without both (`wifi_sta without --wifi and --wifi-sta together`). It
+goes into the input queue (section 8) like any input. The station is on the air from power-on; a
+switch to the state it is in already does nothing.
+
+On such a run the two roles share one radio, and one relay, which stays the access point's: every
+`eth_tx` is a frame of the guest's station interface, and every `eth_rx` goes to it. The host behind
+the virtual station is esp32sim's own (`station.host`, `esp-soc/src/wifi.rs:759-773`): it takes its
+lease from the guest's DHCP server and answers ARP, and none of its frames reaches the socket. The
+peer sees the station's joins and leaves as `wifi_link`, which on such a run says nothing about the
+Ethernet frames: neither side drops one at it.
+
+Off: a station that has joined the guest's access point, or is joining it, sends it a
+deauthentication with reason 3, "the sending station is leaving" (IEEE 802.11-2020, 9.3.3.12 and
+Table 9-49), as a phone whose Wi-Fi is switched off does, and goes off the air at the first slice
+boundary at which that frame is on its way, with `wifi_link` `ready: false`. On: a fresh station
+from the same `--wifi-sta` spec, which joins once it hears the guest's access point. An `on` that
+comes while the old station is still leaving takes effect once it has left.
+
+Both states outlast a reset and a power cycle of the board: the power-on reset puts each role on the
+air, or leaves it off, as the peer last switched it, a switch while the supply is off included.
+
+**Rejected:** the harness as the host behind the station on such a run, and a second flag for a run
+with both roles ([decision](decisions/harness.md#one-test-has-a-virtual-access-point-and-a-virtual-station-whose-host-is-esp32sims)).
+
 ## 6. Rules
 
 1. **Block point.** After each `wait` the runner runs the guest until the block point
@@ -1805,7 +1843,7 @@ or, for a UART whose source is a `Model` (`esp32tl/sources/model/__init__.py`), 
 
 ## 8. Future-dated inputs
 
-Any input (`uart_rx`, `gpio_in`, `release`, `adc`, `eth_rx`, `hci_rx`, `console_rx`, `wifi_ap`, `sd_card`, `sd_fault`, `sd_clear`, `i2c_set`) may carry a `t`
+Any input (`uart_rx`, `gpio_in`, `release`, `adc`, `eth_rx`, `hci_rx`, `console_rx`, `wifi_ap`, `wifi_sta`, `sd_card`, `sd_fault`, `sd_clear`, `i2c_set`) may carry a `t`
 later than the turn's `sync`: the runner keeps it in a queue of its own, ordered by `t` and, at equal `t`, by arrival, and
 applies it at its time (section 6.1). This is how an interface's output that lies in the future, a
 replay's next sentence for one, reaches the guest.
@@ -1827,7 +1865,7 @@ the runner at or before its `t` (rule 1).
 | under `--no-bt`, the guest calls `esp_bt_controller_init`, which the runner's stub answers with `ESP_ERR_NOT_SUPPORTED` | ends the slice the call came in, sends events not yet sent, `stats` with `end: bt_controller`, closes | 5 |
 | under `--bt`, esp32sim notes that it could not start the guest's Bluetooth controller (5.22): `BLE controller init does not match the guest calling convention`, `BLE controller init crosses a noncontiguous flash mapping`, `BLE cannot read trampoline memory`, `load: address …` (the trampoline not written), `controller task creation failed: …`, and on the C6 `BLE init is not mapped to flash`, `BLE init crosses a noncontiguous flash mapping`, `native initialization step …`, `VHCI initialization …` | ends the slice the line came in, sends events not yet sent, `stats` with `end: bt_controller_failed` and the line as `detail`, closes | 6 |
 | usage error, or an image or ROM that cannot be loaded | nothing on the socket (it may not be connected yet) | 2 |
-| protocol error by the peer: malformed or oversized line, unknown `type`, version or chip mismatch, late `t`, wrong `ack`, `quiet_until` not after the `sync`, a `baud` of `0`, a `watch` with a pin the chip does not have, a message the runner does not implement yet, `eth_rx` without either Wi-Fi mode (`eth_rx without --wifi or --wifi-sta`), `wifi_ap` without `--wifi` (`wifi_ap without --wifi`), or `wifi_ap` in station mode (`wifi_ap with --wifi-sta: there is no virtual access point to switch`), an `eth_rx` frame outside 14 to 1518 bytes (`eth_rx: an Ethernet frame of N bytes; one without FCS has 14 to 1518`), `hci_rx` without `--bt` (`hci_rx without --bt`), an `hci_rx` packet outside 1 to 496 bytes (`hci_rx: an H4 packet of N bytes; esp32sim's VHCI carries 1 to 496`), an `on` that is not `true` or `false`, `sd_card` without `--sd-spi` (`sd_card without --sd-spi`), an `image` that is not a string, `sd_fault` or `sd_clear` without `--sd-spi` (`sd_fault without --sd-spi`, `sd_clear without --sd-spi`), an `sd_fault` that 5.20 does not allow (an `op` or `action` it does not list, an erase that fails, a `delay` missing, out of range or with `error`, a `count` out of range, `blocks` that are not `[first, last]`, an `id` in use already), `flash_dump` without `--flash-out` (`flash_dump without --flash-out`), `flash_write` with the board's supply on (`flash_write with the supply on`) | `stats` with `end: protocol_error`, closes | 3 |
+| protocol error by the peer: malformed or oversized line, unknown `type`, version or chip mismatch, late `t`, wrong `ack`, `quiet_until` not after the `sync`, a `baud` of `0`, a `watch` with a pin the chip does not have, a message the runner does not implement yet, `eth_rx` without either Wi-Fi mode (`eth_rx without --wifi or --wifi-sta`), `wifi_ap` without `--wifi` (`wifi_ap without --wifi`), `wifi_ap` with `--wifi-sta` alone (`wifi_ap with --wifi-sta: there is no virtual access point to switch`), `wifi_sta` without both (`wifi_sta without --wifi and --wifi-sta together`), an `eth_rx` frame outside 14 to 1518 bytes (`eth_rx: an Ethernet frame of N bytes; one without FCS has 14 to 1518`), `hci_rx` without `--bt` (`hci_rx without --bt`), an `hci_rx` packet outside 1 to 496 bytes (`hci_rx: an H4 packet of N bytes; esp32sim's VHCI carries 1 to 496`), an `on` that is not `true` or `false`, `sd_card` without `--sd-spi` (`sd_card without --sd-spi`), an `image` that is not a string, `sd_fault` or `sd_clear` without `--sd-spi` (`sd_fault without --sd-spi`, `sd_clear without --sd-spi`), an `sd_fault` that 5.20 does not allow (an `op` or `action` it does not list, an erase that fails, a `delay` missing, out of range or with `error`, a `count` out of range, `blocks` that are not `[first, last]`, an `id` in use already), `flash_dump` without `--flash-out` (`flash_dump without --flash-out`), `flash_write` with the board's supply on (`flash_write with the supply on`) | `stats` with `end: protocol_error`, closes | 3 |
 | the peer is gone: the connection failed, the socket closed, a read or write failed, the peer's turn took longer than `--peer-timeout`, or a write made no progress for that long (in or outside a turn) | nothing more | 4 |
 | the process that started the runner is gone: end of file on `--parent-fd` | ends the slice in progress, or a wait for the peer, as for `SIGTERM`; nothing more on the socket | 4 |
 | a second `SIGTERM` or `SIGINT` | ends the process at once | 128 + the signal's number |
@@ -1931,7 +1969,7 @@ have:
 | pacing at the `uart_rx` message's baud | #325 paces "at the route's baud"; here a baud mismatch reaches the UART as the frame error it is (`frm_err`), and bytes keep the peer's line rate (11.6) |
 | `console` | the console for the peer, opt-in: the `esp32sim` backend's console expects read it, in emulated-time order with the turns |
 | `reset` comes from the runner's run loop | #325 proposes a `guest_reset` trait method; the peer sees the same message either way (plan, finding 4) |
-| `eth_tx`, `eth_rx`, `wifi_ap` and `stats.wifi` (*ext*), with `--wifi` | #325 has nothing of Wi-Fi. They carry the Ethernet frames of esp32sim's station link in relay mode, and switch its access point, so that the network behind the access point is the peer's, in emulated time ([decision](decisions/harness.md#the-network-the-device-reaches-is-simulated-in-the-harness-in-emulated-time)) |
+| `eth_tx`, `eth_rx`, `wifi_ap`, `wifi_sta` and `stats.wifi` (*ext*), with `--wifi` | #325 has nothing of Wi-Fi. They carry the Ethernet frames of esp32sim's station link in relay mode, and switch its access point and the virtual station beside it, so that the network behind the access point is the peer's, in emulated time ([decision](decisions/harness.md#the-network-the-device-reaches-is-simulated-in-the-harness-in-emulated-time)) |
 | `hci_tx` and `hci_rx` (*ext*), with `--bt` | #325 has nothing of Bluetooth. They carry the guest's HCI, so that its controller is the peer's, in emulated time ([decision](decisions/runner.md#the-guests-hci-goes-over-the-board-socket-on-the-boards-clock)) |
 | `power` and `chip_reset` (*ext*) | #325's board has no supply and no EN pin of its own; a test resets or power-cycles the board it describes, and the runner does both in one run, on one clock (5.17, 5.18) |
 | The SD card slot of `--sd-spi` answers SPI on `SocketBoard`, in the runner; `sd_card` and `sd_card_ack` (*ext*) change the card in it, and `sd_fault`, `sd_clear` and `sd_op` (*ext*) make it fail or slow down | a card answers every byte of a transaction in the same transaction (`spi_transfer_pins`), which a peer a turn away could not; only the card going in and coming out, the peer's fault rules and what they did go on the socket (5.19, 5.20, [runner-technical.md](features/runner-technical.md#the-sd-card)) |
@@ -2252,7 +2290,9 @@ precedes Ethernet events collected at the same boundary. All times are emulated 
 WPA2 Joined means message 3 passed MIC validation and keys are installed; the queued message 4
 is sent before relay data by esp32sim's `StationLink::next_rx`.
 
-On transitions the runner clears pending Ethernet inputs, its backpressure queue and both
+Beside an access point (`--wifi` with `--wifi-sta`) the event only says that the station joined or
+left: the Ethernet frames are the access point's network's, and neither side drops any (5.29). With
+`--wifi-sta` alone, on transitions the runner clears pending Ethernet inputs, its backpressure queue and both
 emulator relay queues (`set_relay(false)` then `set_relay(true)`, without stepping the guest).
 The harness clears unsent Ethernet answers. Ethernet input while disconnected is dropped.
 Reset additionally invalidates the host immediately; the preserved host object keeps transaction

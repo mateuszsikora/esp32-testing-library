@@ -51,7 +51,8 @@ fn the_profiles_say_what_esp32sim_models() {
         assert!(p.wifi_station && p.wifi && p.bt, "{}", p.name);
     }
     const { assert!(esp32::PROFILE.wifi_station) };
-    // `cli::unsupported` refuses `--wifi` and `--wifi-sta` together, with `no_wifi`
+    // a chip has both of `--wifi` and `--wifi-sta` or neither: `cli::unsupported` gives one
+    // reason, `no_wifi`, for either and for the two together
     for p in ALL {
         assert_eq!(p.wifi_station, p.wifi, "{}", p.name);
         assert_eq!(p.no_wifi.is_empty(), p.wifi, "{}", p.name);

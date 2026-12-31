@@ -58,6 +58,8 @@ from esp32tl.link.protocol import (
     Wait,
     Warn,
     WifiAp,
+    WifiLink,
+    WifiSta,
     WifiStats,
     decode_harness,
     encode,
@@ -1088,16 +1090,27 @@ class Air(Interface):
     and switches the access point as `switches` says, each in the turn at its time."""
 
     def __init__(
-        self, name: str = "wifi", *, answer: bytes = bytes(14), switches: Iterable[WifiAp] = ()
+        self,
+        name: str = "wifi",
+        *,
+        answer: bytes = bytes(14),
+        switches: Iterable[WifiAp | WifiSta] = (),
+        station: bool = False,
     ) -> None:
         super().__init__(name, None)
         self.received: list[tuple[int, Direction, bytes]] = []
         self._answer = answer
         self.switches = list(switches)
+        self._station = station
+        self.links: list[tuple[int, bool]] = []
 
     @property
     def ethernet(self) -> bool:
         return True
+
+    def _station_link(self, t: int, ready: bool) -> bool:
+        self.links.append((t, ready))
+        return self._station
 
     def receive(self, t: int, direction: Direction, data: bytes) -> Iterable[Output]:
         self.received.append((t, direction, data))
@@ -1130,6 +1143,25 @@ def test_wifi_ap_goes_out_in_its_turn_from_the_network_only() -> None:
     link = started(air)
     assert feed(link, Sync(2 * MS)) == [WifiAp(2 * MS, False), Wait(0, None, MS)]
     assert feed(link, Sync(4 * MS)) == [WifiAp(4 * MS, True), Wait(0, None, MS)]
+
+
+def test_wifi_sta_goes_out_as_wifi_ap_does_and_from_the_network_only() -> None:
+    link = started(Air(answer=b"", switches=[WifiSta(2 * MS, False)]))
+    assert feed(link, Sync(2 * MS)) == [WifiSta(2 * MS, False), Wait(0, None, MS)]
+    link = started(Driver([WifiSta(MS, False)]))
+    assert feed(link, Sync(MS)) == [Stop()]
+    assert link.error == "lines sent wifi_sta, and is not the network behind the access point"
+
+
+@pytest.mark.parametrize("station", [True, False])
+def test_a_station_s_link_drops_the_frames_held_for_it_and_no_others(station: bool) -> None:
+    """Alone, the virtual station has not heard them; beside an access point they are for the
+    device's own station, which its client's join or leave does not touch."""
+    air = Air(answer=FRAME, station=station)
+    link = started(air)
+    out = feed(link, EthTx(1, 5 * MS, FRAME), WifiLink(2, 5 * MS, False), Sync(6 * MS))
+    assert air.links == [(5 * MS, False)]
+    assert [m for m in out if isinstance(m, EthRx)] == ([] if station else [EthRx(6 * MS, FRAME)])
 
 
 def test_eth_rx_from_an_interface_that_is_not_the_network_fails_the_link() -> None:

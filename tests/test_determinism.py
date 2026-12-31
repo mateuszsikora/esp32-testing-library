@@ -276,6 +276,30 @@ def test_device_softap(
     (tmp_path / "lease.txt").write_text(str(lease))
 
 
+@pytest.mark.app_path("../firmware/softap_fallback")
+def test_device_station_beside_a_softap_client(
+    board: Esp32Sim, wifi: Wifi, console: Console, tmp_path: Path
+) -> None:
+    home = wifi.access_point("home", password="homepassword")
+    home.http.serve("/", "hello\n")
+    client = wifi.station("setup", password="setuppassword")
+    wifi.access_point_off()
+    joined = client.next_link_up()
+    board.power_on()
+    board.wait_until(joined, within=seconds(10))
+    wifi.access_point_on()
+    left = client.next_link_down()
+    wifi.station_off()
+    board.wait_until(left, within=seconds(1))
+    leased = home.dhcp.next_lease()
+    board.wait_until(leased, within=seconds(10))
+    wifi.station_on()
+    board.wait_until(console.line(r": 200, 1 clients$"), within=seconds(10))
+    write_console(tmp_path, console)
+    write_link_changes(tmp_path, client)
+    (tmp_path / "network.json").write_text(json.dumps(home.transcript(), sort_keys=True))
+
+
 @pytest.mark.app_path("../firmware/arduino_shell", build_dir=".pio/build/esp32dev")
 def test_device_softap_left_and_joined_again(
     board: Esp32Sim, wifi: Wifi, console: Console, tmp_path: Path
