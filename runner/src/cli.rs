@@ -42,6 +42,11 @@ usage: esp32tl-runner --chip CHIP --flash-at OFFSET=FILE... --max-seconds S [opt
                         put one in or take it out while the guest runs
   --sd-rw IMAGE         an SD card holding IMAGE, a whole number of 512 KiB units, in the
                         slot of --sd-spi from power-on; the guest's writes go into the file
+  --sd-stall            a guest that polls the card while a delay of the peer's, or a read
+                        it fails, keeps it from answering is stalled until it can: that
+                        costs no instructions, and a loop that does other work between its
+                        polls gets less of it done; not under --realtime; needs --sd-spi
+                        and --board
   --i2c-device sda=N,scl=N,address=A,pointer=P[,contents=FILE]   a register device at the
                         7-bit address A (0x08 to 0x77, decimal or 0x hex) on the I2C bus
                         of these GPIOs, with a P-byte register pointer (0, 1 or 2: 256,
@@ -131,6 +136,8 @@ pub struct Opts {
     pub parent_fd: Option<i32>,
     /// `--sd-spi`, and the image of `--sd-rw`.
     pub sd_card: Option<(Option<PathBuf>, Wiring)>,
+    /// `--sd-stall`.
+    pub sd_stall: bool,
     /// `--i2c-device`, in the order given.
     pub i2c: Vec<i2c::Spec>,
     /// `--wifi` with `--wifi-nearby`, or `--wifi-sta`.
@@ -208,6 +215,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Opts, Error> {
         peer_timeout: Some(Duration::from_secs(60)),
         parent_fd: None,
         sd_card: None,
+        sd_stall: false,
         i2c: Vec::new(),
         wifi: None,
         realtime: false,
@@ -307,6 +315,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Opts, Error> {
                 };
             }
             "--sd-rw" => sd_image = Some(PathBuf::from(value()?)),
+            "--sd-stall" => opts.sd_stall = true,
             "--sd-spi" => sd_spec = Some(value()?),
             "--i2c-device" => i2c_specs.push(value()?),
             "--wifi" => {
@@ -367,6 +376,12 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Opts, Error> {
         (None, None) => None,
         (Some(_), None) => return Err(usage("--sd-rw needs --sd-spi: the card's pins")),
     };
+    if opts.sd_stall && (opts.sd_card.is_none() || opts.board.is_none()) {
+        return Err(usage(
+            "--sd-stall stalls a guest that polls a card the peer delays: it needs --sd-spi and \
+             --board",
+        ));
+    }
     for spec in &i2c_specs {
         let device = i2c_device(spec, opts.chip)?;
         if let Some(twin) = opts

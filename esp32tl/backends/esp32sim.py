@@ -395,6 +395,7 @@ def runner_command(
     flash_mb: int | None = None,
     psram_mb: int | None = None,
     sd_card: SdCard | None = None,
+    sd_card_stall: bool = False,
     i2c: Sequence[I2cBus] = (),
     extra_flash: tuple[tuple[int, Path], ...] = (),
     wifi: Wifi | None = None,
@@ -410,10 +411,12 @@ def runner_command(
     is the flash the runner gives the chip; `None` leaves the runner's default. `psram_mb`, the
     board profile's, is the PSRAM it gives the chip; `None`, a profile that does not say, leaves the
     runner's default. An `sd_card` puts the runner's card slot on its pins, and a card holding its
-    image in it when the test has inserted one. Each device declared on a bus of `i2c` goes on the
-    runner's board as an `--i2c-device`, with its declared bytes. `extra_flash` overrides the
-    build's flash contents at the supplied offsets, in order. A `wifi` with an access point puts it,
-    and the networks around, on the runner's air, with the network behind it on the link. A
+    image in it when the test has inserted one; with `sd_card_stall` the runner stalls a guest that
+    polls that card while a rule delays it (`--sd-stall`). Each device declared on a bus of `i2c`
+    goes on the runner's board as an `--i2c-device`, with its declared bytes. `extra_flash`
+    overrides the build's flash contents at the supplied offsets, in order. A `wifi` with an access
+    point puts it, and the networks around, on the runner's air, with the network behind it on the
+    link. A
     `bluetooth` the test uses makes the runner forward the guest's HCI on the link (`--bt`), with
     the symbols of the application's ELF, `app.elf`, then of each other ELF of `bluetooth.add_elf`;
     one it does not use gives the runner the ELF as `--no-bt`, on a chip esp32sim models Bluetooth
@@ -447,6 +450,8 @@ def runner_command(
         command += ["--sd-spi", f"sclk={r.sclk},mosi={r.mosi},miso={r.miso},cs={r.cs}"]
         if sd_card.image_path is not None:
             command += ["--sd-rw", str(sd_card.image_path)]
+        if sd_card_stall:
+            command.append("--sd-stall")
     for bus in i2c:
         command += bus.runner_args()
     if wifi is not None:
@@ -666,8 +671,9 @@ class Esp32Sim(Board):
     `profile`'s name and chip go into the harness's `hello`. `directory` is the test file's, which
     a relative recording path is taken from. `skip` is called with the reason when the test asks
     a route for a source this backend's capability declaration does not give, and raises; the
-    `board` fixture makes it pytest's skip. `link` is the `BoardLink`, whose warnings, stats and
-    error are complete once `close` returns; `log` the `RunLog` of the run.
+    `board` fixture makes it pytest's skip. `sd_card_stall` is the `sd_card_stall` marker's: the
+    firmware is stalled while it polls a card a rule delays. `link` is the `BoardLink`, whose
+    warnings, stats and error are complete once `close` returns; `log` the `RunLog` of the run.
     """
 
     name = "esp32sim"
@@ -685,6 +691,7 @@ class Esp32Sim(Board):
         skip: Callable[[str], NoReturn] | None = None,
         *,
         build_dir: str | Path | None = None,
+        sd_card_stall: bool = False,
     ) -> None:
         self.dut = dut
         self.profile = profile
@@ -692,6 +699,7 @@ class Esp32Sim(Board):
         self._msg_queue = msg_queue
         self._meta = meta
         self._skip = skip or refuse
+        self._sd_card_stall = sd_card_stall
         self.app = load_app(app_path, build_dir=build_dir, chip=profile.chip)
         # Hashed again as the runner starts, which reads the image then: a build directory built
         # again before power-on is reported as the image the runner flashed.
@@ -1506,6 +1514,7 @@ class Esp32Sim(Board):
                 flash_mb=self.flash_mb,
                 psram_mb=self.profile.psram_mb,
                 sd_card=self._sd_card,
+                sd_card_stall=self._sd_card_stall,
                 i2c=tuple(self._i2c.values()),
                 extra_flash=tuple((w.offset, w.path) for w in self._flash_writes),
                 wifi=self._wifi,

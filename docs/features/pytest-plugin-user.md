@@ -1429,7 +1429,8 @@ def test_a_failed_write_raises_the_error_pin(board: Board):
   about, with `count=` and `blocks=`, give the rule after the mount rather than before
   `board.power_on()` if the mount is not the point, and make the delay no longer than the behaviour
   under test needs. The firmware's own timeout bounds the wait: a read delayed by 2 s costs
-  ESP-IDF's driver the 1 s after which it gives up, for each time it tries.
+  ESP-IDF's driver the 1 s after which it gives up, for each time it tries. Or have the firmware
+  [stalled while it polls](#stalling-a-firmware-that-polls-a-slow-card), which saves nearly all of it.
 - `sd_card.observe(op, *, count=None, blocks=None)`, `op` `"read"`, `"write"` or `"erase"`:
   changes nothing. The firmware sees the same card, the same answers at the same times and the
   same image as without the rule, and the rule's `hits` list the operations it met, with their
@@ -1496,6 +1497,48 @@ def test_a_failed_write_raises_the_error_pin(board: Board):
   `3.0681844 s  write of block 541 observed, written`), and `fail`, `delay`, `observe`, `clear`
   and `clear_faults` are steps of the run. The `esp32sim_link` property's `sd_card` has `faults`,
   one entry per rule with its operations.
+
+#### Stalling a firmware that polls a slow card
+
+The marker `sd_card_stall` has the firmware stand still while it polls a card that `sd_card.delay` keeps from
+answering, so that the delay costs next to no host CPU:
+
+```python
+@pytest.mark.sd_card_stall
+def test_a_slow_card_is_reported(board, sd_card, console):
+    sd_card.insert(sd_card.image(size_mb=32).build())
+    sd_card.delay("read", seconds(2), count=1)
+    board.power_on()
+    console.expect_exact("sdmmc_read_blocks failed (0x107)")
+```
+
+It goes on a test, its class, its module (`pytestmark = pytest.mark.sd_card_stall`) or a `pytest.param`, and takes no
+argument. Without it nothing is stalled; there is no option that turns it on for a whole run, as it depends on the
+firmware a test runs.
+
+**Use it when the firmware waits for the card in a driver**: ESP-IDF's `sdspi` and Arduino-ESP32's `SD` both poll
+without a pause. The runner then lets the time pass from one poll to the card's answer without running
+an instruction, and stops for whatever else is due before that: a timer, a device, a byte the test sends. The
+firmware sees the same card, the delay is as long as before, the millisecond before the error of a read that
+`sd_card.fail` fails passes in the same way, and tasks and timers beside the driver keep
+their times. With ESP-IDF's `sdspi` example it saved 98 to 99 % of the instructions a delay adds
+([measurements](../stage0-findings.md#stalling-a-guest-that-polls-a-slow-sd-card)). What moves:
+
+- a console line, or the time of a rule's hit (`CardFault.hits`), after a delayed operation, by up to a poll of the driver's per operation,
+  5 to 15 µs each;
+- a timeout of the driver's own, by up to 1 ms: ESP-IDF's 1 s read timeout came between 1.0004 and 1.0011 s;
+- the number of times the firmware polls, and `guest_instructions`, which is the point.
+
+**Do not use it when the firmware does other work between its polls**, in a loop of its own that looks at
+the card once a turn. If its polls are at most 2400 CPU cycles apart, 15 µs at 160 MHz, such a loop is stalled at every
+turn and gets as little as 3 % of its work done during the delay. With more work a turn than that it is not
+stalled, and the marker does nothing. Nor does the runner stall a firmware while its other core has something to
+run, or a run paced by a [`real` source](real-source-user.md).
+
+The marker works on the ESP32, the ESP32-S3, the ESP32-C3 and the ESP32-C6. On a board without a card slot, those of
+the ESP32-P4 and the ESP32-S31 among them, and on the [serial backend](serial-backend-user.md), whose card is a real
+one, it does nothing, and the test runs all the same. A marker with an argument is a usage error,
+`ERROR: {test id}: sd_card_stall takes no argument, not (False,) {}`.
 
 `board.uart(role)` is the same for any `uart.<role>` route of the profile: `gnss` is
 `board.uart("gnss")`. It takes `replay(path)`, `real(port)` and `tap(path)` as `gnss` does, and
@@ -2388,7 +2431,8 @@ included, since the run keeps going through them. The time a core waits for an i
 FreeRTOS task does, adds nothing. A wait the firmware polls through counts in full, though, as any
 other code does: a driver that asks a slow SD card again and again runs about one instruction per
 CPU cycle for all of `sd_card.delay(...)`, 160 million a second at 160 MHz and 240 million at 240
-MHz ([how to keep that small](#making-the-card-fail-or-slow-down)). That count is what the test cost
+MHz ([how to keep that small](#making-the-card-fail-or-slow-down)), unless the test has
+[the `sd_card_stall` marker](#stalling-a-firmware-that-polls-a-slow-card). That count is what the test cost
 the emulator, and unlike wall time or CPU time it is the same on every run and every host for one
 image and one test, so it can be bounded in CI without allowing for a busy machine
 ([decision](../decisions/harness.md#a-tests-emulation-cost-is-bounded-in-guest-instructions-not-in-time)).
@@ -2614,7 +2658,7 @@ stable ([decision](../decisions/harness.md#filter-the-xml-attribute-warning-as-a
 - **`board`**: esp32tl parametrises every test that asks for a fixture of that name, matched by
   name. A project's own `board` fixture, in a session where esp32tl is installed, gets the
   backend's id (`test_mine[esp32sim]`) and the plugin's parameters as well.
-- **The `app_path`, `board_profile` and `instruction_budget` markers**: esp32tl registers them
+- **The `app_path`, `board_profile`, `instruction_budget` and `sd_card_stall` markers**: esp32tl registers them
   and reads them on every test that uses `board`. A project's own marker of one of these names
   means esp32tl's there.
 - **The `guest_instructions` user property**: esp32tl's, on every test whose run on esp32sim

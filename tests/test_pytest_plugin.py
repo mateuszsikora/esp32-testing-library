@@ -916,6 +916,22 @@ def test_runner_command_puts_a_card_in_the_slot_once_the_test_inserts_one(tmp_pa
     ]
 
 
+def test_runner_command_stalls_a_firmware_that_polls_only_where_there_is_a_slot(
+    tmp_path: Path,
+) -> None:
+    fake_build(tmp_path)
+    app = esp32sim.load_app(str(tmp_path))
+    args = (Path("/r/runner"), Path("/r/rom.elf"), app, 300, Path("/l.sock"))
+    slot = SdCard(SdCardRoute(sclk=14, mosi=15, miso=2, cs=13), directory=tmp_path)
+    command = esp32sim.runner_command(*args, sd_card=slot)
+    assert esp32sim.runner_command(*args, sd_card=slot, sd_card_stall=True) == [
+        *command,
+        "--sd-stall",
+    ]
+    # a board without a slot, the P4's and the S31's among them: nothing polls a card
+    assert "--sd-stall" not in esp32sim.runner_command(*args, sd_card_stall=True)
+
+
 def test_runner_command_puts_the_tests_access_point_on_the_air(tmp_path: Path) -> None:
     fake_build(tmp_path)
     app = esp32sim.load_app(str(tmp_path))
@@ -2053,7 +2069,8 @@ def test_release(board, console):
 # $FAKE_PSRAM is the --psram-mb the runner must be given: the default profile's 0.
 # $FAKE_INSTRUCTIONS is the guest instructions its stats carry: 0 by default.
 # $FAKE_SD is the --sd-spi and --sd-rw it must be given, one per line:
-# by default the default profile's empty slot, its --sd-spi alone.
+# by default the default profile's empty slot, its --sd-spi alone. $FAKE_STALL is 1 where it must
+# be given --sd-stall.
 LINK_RUNNER = """#!{python}
 import os
 import signal
@@ -2076,6 +2093,7 @@ args = sys.argv[1:]
 assert args[args.index("--psram-mb") + 1] == os.environ.get("FAKE_PSRAM", "0"), args
 sd = [args[args.index(flag) + 1] for flag in ("--sd-spi", "--sd-rw") if flag in args]
 assert "\\n".join(sd) == os.environ.get("FAKE_SD", "sclk=14,mosi=15,miso=2,cs=13"), args
+assert ("--sd-stall" in args) == (os.environ.get("FAKE_STALL") == "1"), args
 board = args[args.index("--board") + 1]
 conn = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
 conn.connect(board.removeprefix("socket:"))
@@ -2498,6 +2516,49 @@ import pytest
     result = link_runner.runpytest_subprocess("-p", "no:cacheprovider")
     assert result.ret == pytest.ExitCode.USAGE_ERROR
     result.stderr.fnmatch_lines([f"ERROR: {error}"])
+
+
+@pytest.mark.parametrize("where", ["none", "test", "param", "class", "module"])
+def test_the_sd_card_stall_marker_reaches_the_runner(
+    link_runner: pytest.Pytester, monkeypatch: pytest.MonkeyPatch, where: str
+) -> None:
+    monkeypatch.setenv("FAKE_STALL", "0" if where == "none" else "1")
+    mark = "pytest.mark.sd_card_stall"
+    link_runner.makepyfile(
+        test_fake=f"""
+import pytest
+
+{f"pytestmark = {mark}" if where == "module" else ""}
+
+{f"@{mark}" if where == "class" else ""}
+class TestCard:
+    @pytest.mark.parametrize("n", [pytest.param(1, marks=[{mark if where == "param" else ""}])])
+    {f"@{mark}" if where == "test" else ""}
+    def test_hello(self, board, console, n):
+        board.power_on()
+        console.expect("Hello world!")
+"""
+    )
+    link_runner.runpytest_subprocess("-p", "no:cacheprovider").assert_outcomes(passed=1)
+
+
+def test_an_sd_card_stall_marker_with_an_argument_is_a_usage_error(
+    link_runner: pytest.Pytester,
+) -> None:
+    link_runner.makepyfile(
+        test_fake="""
+import pytest
+
+@pytest.mark.sd_card_stall(False)
+def test_hello(board):
+    pass
+"""
+    )
+    result = link_runner.runpytest_subprocess("-p", "no:cacheprovider")
+    assert result.ret == pytest.ExitCode.USAGE_ERROR
+    result.stderr.fnmatch_lines(
+        ["ERROR: test_fake.py::test_hello*: sd_card_stall takes no argument, not (False,) {}"]
+    )
 
 
 # Runs every test twice on the same item, as pytest-rerunfailures runs a failed one again.

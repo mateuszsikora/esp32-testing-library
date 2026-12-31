@@ -12,8 +12,8 @@ Needs `make firmware` (hello_world, mqtt_session, bt_spp_initiator, http_request
 C3 and the C6) and, for `crypto` and `s3`, tools/cryptobench built with mbedTLS in software for the
 classic ESP32 into `tools/cryptobench/build-esp32` and for the S3 into
 `tools/cryptobench/build-esp32s3` (docs/stage0-findings.md, "Reproducing"). The `sd` ones need
-sdspi, also of the `--chips` images for the S3, the C3 and the C6, mtools and, for the `_240` ones,
-sdspi for a CPU at 240 MHz in `build/sdspi-240`.
+sdspi, also of the `--chips` images for the S3, the C3 and the C6, mtools and, for the `_240` and
+`_80` ones, sdspi for a CPU at 240 and 80 MHz in `build/sdspi-240` and `build/sdspi-80`.
 """
 
 import hashlib
@@ -210,6 +210,8 @@ test_sd_read200 = card("read", ms(200))
 test_sd_write120 = card("write", ms(120))
 card_240 = on_card(pytest.mark.board_profile("esp32-devkitc"), "../../build/sdspi-240")
 test_sd_240, test_sd_read20_240 = card_240(), card_240("read", ms(20))
+card_80 = on_card(pytest.mark.board_profile("esp32-devkitc"), "../../build/sdspi-80")
+test_sd_80, test_sd_read20_80 = card_80(), card_80("read", ms(20))
 card_s3 = sd_board("s3")
 test_sd_s3, test_sd_read20_s3 = card_s3(), card_s3("read", ms(20))
 card_c3 = sd_board("c3")

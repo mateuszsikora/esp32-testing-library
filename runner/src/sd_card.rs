@@ -230,6 +230,9 @@ pub struct SdCard {
     access: Option<(u64, ReadResponse)>,
     /// The cycle a delayed write or erase is done at: until then the card is busy.
     busy_until: Option<u64>,
+    /// The cycle the card can answer at, when all it sent in the last transaction was busy or idle
+    /// bytes because it could not (`waiting_until`).
+    waiting: Option<u64>,
     pub stats: Stats,
 }
 
@@ -270,6 +273,7 @@ impl SdCard {
             faulted: Vec::new(),
             access: None,
             busy_until: None,
+            waiting: None,
             stats: Stats::default(),
         })
     }
@@ -385,24 +389,60 @@ impl SdCard {
     pub fn transfer(&mut self, pins: SpiPins, tx: &[u8], rx_len: usize) -> Vec<u8> {
         let w = self.wiring;
         let mut rx = vec![0xff; rx_len];
+        self.waiting = None;
         if pins.sclk & 1 << w.sclk == 0 || pins.cs & 1 << w.cs == 0 {
             return rx;
         }
         // MOSI not routed to the card: its line idles high
         let mosi = pins.mosi & 1 << w.mosi != 0;
         let miso = pins.miso == Some(w.miso);
+        let mut waiting = None;
         for i in 0..tx.len().max(rx_len) {
             let byte = if mosi {
                 tx.get(i).copied().unwrap_or(0xff)
             } else {
                 0xff
             };
+            let held = self.held(byte);
+            waiting = if i == 0 { held } else { waiting.and(held) };
             let answer = self.exchange(byte);
             if let Some(slot) = rx.get_mut(i).filter(|_| miso) {
                 *slot = answer;
             }
         }
+        // a master that reads nothing back does not poll
+        self.waiting = waiting.filter(|_| miso && rx_len > 0);
         rx
+    }
+
+    /// The cycle the card answers at, when all it has for the byte `mosi` is busy or idle until
+    /// then: a delayed write or erase under way, or a read response not due yet.
+    fn held(&self, mosi: u8) -> Option<u64> {
+        if !self.out.is_empty() {
+            return None;
+        }
+        if let Some(until) = self.busy_until.filter(|&until| self.now < until) {
+            return Some(until);
+        }
+        // a command coming in is heard, and ends the read
+        let listening = self.command.is_empty() && mosi & 0xc0 != 0x40;
+        self.access
+            .map(|(at, _)| at)
+            .filter(|&at| listening && self.now < at)
+    }
+
+    /// The cycle the card can answer at, when the last transaction was a poll it had no answer to:
+    /// the master read nothing but busy or idle bytes, because of a delay not over yet.
+    pub fn waiting_until(&self) -> Option<u64> {
+        self.waiting
+    }
+
+    /// The cycle a delay under way ends at, a write's, an erase's or a read's, whether the last
+    /// transaction polled for it or not.
+    pub fn delayed_until(&self) -> Option<u64> {
+        let read = self.access.map(|(at, _)| at);
+        let over = |&at: &u64| self.now < at;
+        self.busy_until.filter(over).or(read.filter(over))
     }
 
     /// One byte each way: what the card sends while `mosi` comes in.
@@ -967,6 +1007,16 @@ impl Slot {
             Some(card) => card.take_faulted(),
             None => Vec::new(),
         }
+    }
+
+    /// `SdCard::waiting_until`; `None` for an empty slot.
+    pub fn waiting_until(&self) -> Option<u64> {
+        self.card.as_ref().and_then(SdCard::waiting_until)
+    }
+
+    /// `SdCard::delayed_until`; `None` for an empty slot.
+    pub fn delayed_until(&self) -> Option<u64> {
+        self.card.as_ref().and_then(SdCard::delayed_until)
     }
 
     /// One SPI transaction (`SdCard::transfer`); all 0xff back from an empty slot.

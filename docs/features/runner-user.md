@@ -101,6 +101,11 @@ usage: esp32tl-runner --chip CHIP --flash-at OFFSET=FILE... --max-seconds S [opt
                         put one in or take it out while the guest runs
   --sd-rw IMAGE         an SD card holding IMAGE, a whole number of 512 KiB units, in the
                         slot of --sd-spi from power-on; the guest's writes go into the file
+  --sd-stall            a guest that polls the card while a delay of the peer's, or a read
+                        it fails, keeps it from answering is stalled until it can: that
+                        costs no instructions, and a loop that does other work between its
+                        polls gets less of it done; not under --realtime; needs --sd-spi
+                        and --board
   --wifi ssid=…,psk=…,chan=…,bssid=…   esp32sim's virtual access point, every key
                         optional; the network behind it is the peer's, over the
                         socket (eth_tx, eth_rx): needs --board
@@ -142,6 +147,7 @@ usage: esp32tl-runner --chip CHIP --flash-at OFFSET=FILE... --max-seconds S [opt
 | `--console-port` | `uart0` | `uart0`, or `usb` on the ESP32-S3, ESP32-C3, ESP32-C6, ESP32-P4 and ESP32-S31: the console is the chip's USB-Serial/JTAG controller ([below](#a-console-on-usb-serialjtag)). On the classic ESP32, `--console-port usb: esp32 has no USB-Serial/JTAG controller` (exit 2); another value, `--console-port: expected uart0 or usb, got "uart1"` |
 | `--sd-rw IMAGE` | none: an empty slot | a path, valid UTF-8, to an image file of a whole number of 512 KiB units, from 512 KiB to 2 TiB; only with `--sd-spi` |
 | `--sd-spi sclk=N,mosi=N,miso=N,cs=N` | none: no slot | the four pins in any order, each once, four different GPIOs of the chip ([Chips](#chips)); `sclk`, `mosi` and `cs` not input-only (34 to 39 on the classic ESP32) |
+| `--sd-stall` | off: the guest polls through the peer's delays | Stalls a guest that polls a card the peer delays ([below](#a-guest-that-polls-a-delayed-card)). Only with `--sd-spi` and `--board`: `--sd-stall stalls a guest that polls a card the peer delays: it needs --sd-spi and --board` (exit 2) |
 | `--wifi SPEC` | none: no access point | esp32sim's `key=value,...`, every key optional, an empty `SPEC` included: `ssid` (default `esp32sim`), `psk` (also `password` or `pass`; WPA2-PSK with it, open without), `chan` (also `channel` or `ch`; 1 to 14, default 6), `bssid` (default `02:53:49:4d:00:01`). `epoch` is refused. Only with `--board` |
 | `--wifi-nearby SPEC` | none | esp32sim's `key=value,...`: `ssid` (1 to 32 bytes, required), `chan` (1 to 14, default 1), `rssi` in dBm (-128 to 127, default -60), `secure` (`0` or `1`, also `false`/`true` or `no`/`yes`; default `1`), `bssid` (default: one derived from the SSID, the same every run). Repeatable, at most 32, each on a BSSID of its own and not the access point's SSID or BSSID. Only with `--wifi` |
 | `--realtime` | off: the guest runs as fast as it can | Paces the run to wall time. Only with `--board`: `--realtime paces a run for the peer's real device: it needs --board` |
@@ -385,6 +391,32 @@ MTOOLS_SKIP_CHECK=1 mtype -i card.img ::foo.txt
 
 What the card does and does not model is in
 [the technical side](runner-technical.md#the-sd-card).
+
+### A guest that polls a delayed card
+
+A driver that asks the card again and again until a delay is over keeps a core busy for all of it: a
+second of delay is 160 million guest instructions at 160 MHz. With `--sd-stall` the runner lets that time pass
+with no instruction run: after a transaction in which the card could only answer "not yet", the clock and every
+core's cycle counter go on to the card's answer, or to what comes for the guest first: a timer, a device, an
+interrupt, the peer's input. The millisecond a read the peer fails takes to its error passes in the
+same way. The guest sees the same card, and time that passed between two of its polls. With
+ESP-IDF's `sdspi` example that saves 98 to 99 % of the instructions a delay adds, on every chip that has a card
+slot: the classic ESP32, the S3, the C3 and the C6
+([measurements](../stage0-findings.md#stalling-a-guest-that-polls-a-slow-sd-card)).
+
+What it changes for the guest:
+
+- It polls less often, at least once an emulated millisecond, and so notices the card's answer up to one poll
+  later or earlier, and its own timeout up to a millisecond later.
+- **A loop of the guest's that does other work between two polls gets less of it done** if its polls are at most
+  2400 CPU cycles apart, 15 µs at 160 MHz. One with more work than that in between is not stalled. Leave the
+  option off for such a guest.
+
+There is no stall while another core has instructions to run, while an interrupt waits, or under `--realtime`. At the
+end of the run the runner says how often it stalled the guest.
+
+The harness passes the option for a test with the `sd_card_stall` marker
+([pytest plugin](pytest-plugin-user.md#stalling-a-firmware-that-polls-a-slow-card)).
 
 ## I2C devices
 
@@ -743,6 +775,9 @@ instead. Everything the runner says goes to stderr, on lines that start with
   `; while it ran, cards put in: I, taken out: O` when the peer changed the card. Each such failure also prints
   `esp32tl-runner: SD card: reading block N: ERROR` (or `writing block N`, or
   `erasing blocks LO to HI`) when it happens, and the guest gets the error a card reports for it.
+- `esp32tl-runner: SD card: the guest stalled N times, for S s` after it, with `--sd-stall`; S in emulated
+  seconds with six decimals. `0 times` when nothing was delayed, the guest's polls were too far apart, or the run
+  was paced.
 
 esp32sim can print lines of its own on stderr; it does with its debug switches set
 ([technical side](runner-technical.md#configuration)).

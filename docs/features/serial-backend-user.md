@@ -242,7 +242,8 @@ skips the test because this backend cannot observe the chip's resets and deep sl
 
 The [capability table](board-profiles-user.md#saying-what-a-test-needs) decides source and tap skips
 at the call in the test. UART peripherals and the SD card are physical parts; the host cannot
-replace them. Only the console can be tapped. Merely requesting `modem` on a profile with that UART does not
+replace them. The `sd_card_stall` marker does nothing here: a real card is as slow as it is, and a test that
+has the marker runs without it. Only the console can be tapped. Merely requesting `modem` on a profile with that UART does not
 select a model or skip the test; requesting its model, replay or tap skips at that call.
 `board.nvs(...)` skips with `serial: NVS contents cannot be configured on this backend`, with or
 without `merge=True`; it does not generate or flash a replacement partition.

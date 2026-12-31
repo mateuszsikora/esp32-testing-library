@@ -84,8 +84,8 @@ fn command(board: &mut SocketBoard, index: u8, arg: u32, answer: usize) -> Vec<u
     board.spi_transfer_pins(2, pins, &tx, tx.len()).split_off(6)
 }
 
-#[test]
-fn the_card_hears_the_bus_cycle_and_its_reports_go_into_the_log() {
+/// A card that has been initialised, in the board's slot.
+fn board_with_card() -> (SocketBoard, sd_card::Shared, Shared) {
     let wiring = sd_card::Wiring {
         sclk: 14,
         mosi: 15,
@@ -105,6 +105,45 @@ fn the_card_hears_the_bus_cycle_and_its_reports_go_into_the_log() {
         command(&mut board, 55, 0, 2);
         command(&mut board, 41, 1 << 30, 2);
     }
+    (board, slot, shared)
+}
+
+#[test]
+fn a_command_that_ends_a_delayed_read_takes_back_the_stall_its_polls_asked_for() {
+    let (mut board, slot, shared) = board_with_card();
+    shared.borrow_mut().card_wait = CardWait::new(true);
+    shared.borrow_mut().card_wait.set_limit(1_000);
+    slot.borrow_mut().install(sd_card::Fault {
+        id: 1,
+        op: sd_card::Op::Read,
+        action: sd_card::Action::Delay(3_000_000),
+        blocks: None,
+        count: None,
+    });
+    let pins = |cs| SpiPins {
+        sclk: 1 << 14,
+        mosi: 1 << 15,
+        miso: Some(2),
+        cs,
+    };
+    let asked = |board: &mut SocketBoard| {
+        command(board, 17, 3, 4);
+        for _ in 0..2 {
+            board.spi_transfer_pins(2, pins(1 << 13), &[0xff], 1);
+        }
+    };
+    asked(&mut board);
+    // a transaction with another device leaves the card waiting
+    board.spi_transfer_pins(2, pins(1 << 5), &[0xff], 1);
+    assert!(shared.borrow_mut().card_wait.take().is_some());
+    asked(&mut board);
+    command(&mut board, 0, 0, 2);
+    assert_eq!(shared.borrow_mut().card_wait.take(), None);
+}
+
+#[test]
+fn the_card_hears_the_bus_cycle_and_its_reports_go_into_the_log() {
+    let (mut board, slot, shared) = board_with_card();
     slot.borrow_mut().install(sd_card::Fault {
         id: 1,
         op: sd_card::Op::Read,

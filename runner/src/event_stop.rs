@@ -34,12 +34,24 @@ impl EventStop {
         }
     }
 
-    /// Before a slice: whether the first event in it ends it. A request the last slice did not
-    /// return for, because it ended of itself in the same round, is withdrawn: the run loop has
-    /// taken what was recorded.
+    /// Before a slice, and before a stall: whether the first event in it ends it. A request the last
+    /// slice did not return for, because it ended of itself in the same round, is withdrawn: the run
+    /// loop has taken what was recorded.
     pub fn arm(&self, on: bool) {
         self.stop.clear();
         self.armed.set(on);
+    }
+
+    /// Ends the slice with its round for something that is no event: a poll of a card that cannot
+    /// answer yet (`card_wait`).
+    pub fn stop(&self) {
+        self.stop.request();
+    }
+
+    /// Whether an event, or `stop`, has asked for the slice's end and nothing has taken the request
+    /// yet: something the run loop has to see before the guest's time goes on.
+    pub fn requested(&self) -> bool {
+        self.stop.is_requested()
     }
 
     /// A callback recorded an event. Only the first of a slice asks for the stop: it alone sets

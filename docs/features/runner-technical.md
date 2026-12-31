@@ -11,6 +11,7 @@ The crate is `runner/`, package `esp32tl-runner`:
 | `runner/src/sd_card.rs` | `SdCard`, an SD card in SPI mode, with the peer's fault rules; `Slot`, the slot of `--sd-spi` and the card in it, which the peer's `sd_card` empties and fills; and `CardBoard`, the board that holds the slot alone without `--board` |
 | `runner/src/session.rs` | `Session`, the run loop with a peer: slices, turns, coalescing, pacing, warnings, the Wi-Fi station's Ethernet frames and access point with `--wifi`, the SD card going in and out with `--sd-spi`, `stats` |
 | `runner/src/event_stop.rs` | `EventStop`, the request the board's and the forwarder's callbacks make to end the slice at the guest's first event, and `STOP_WITHIN`, how far past the event `run` may go |
+| `runner/src/card_wait.rs` | `CardWait`, whether the guest polls a card that cannot answer yet closely enough to be stalled, with `--sd-stall` ([below](#a-guest-that-polls-a-delayed-card)) |
 | `runner/src/hci.rs` | `Forwarder`, the `HciController` of `--bt` in esp32sim's VHCI session: it keeps the guest's H4 packets with their bus cycle for the run loop and hands the guest the peer's; `Images`, the `--bt` ELFs, whose hooks follow the app the bootloader started; `sha256`, of each ELF file |
 | `runner/src/protocol.rs` | the wire format: time conversion, base64, parsing the peer's messages and writing the runner's |
 | `runner/src/transport.rs` | `SocketLink`, the Unix or TCP socket: buffered NDJSON writes, line reads, the signal flag and the time limits |
@@ -34,7 +35,8 @@ its pin, `cb4bdb4`.
    `usage_error`). Flags are read in order; the first bad one is reported. After the loop it
    checks, in this order, that `--chip` was given and names a chip of `chip::ALL`, that
    `--max-seconds` was given,
-   that there is at least one `--flash-at`, that `--sd-rw` comes with `--sd-spi`, that
+   that there is at least one `--flash-at`, that `--sd-rw` comes with `--sd-spi`, that `--sd-stall`
+   comes with `--sd-spi` and `--board`, that
    `--wifi` comes with `--board` and its `--wifi-nearby` specs parse and differ from the access
    point (`--wifi-nearby` without `--wifi` is refused there too), that `--bt` comes with
    `--board`, that `--bt` and `--no-bt` are not both given, that `--no-bt` comes with `--board`,
@@ -42,7 +44,7 @@ its pin, `cb4bdb4`.
    `--psram-mb` is a size of the chip's `Profile::psram_mb` or 0, and last (`unsupported`) that
    the chip has `--wifi`, `--wifi-sta`, `--bt`, `--no-bt`, `--sd-spi` and `--i2c-device` when
    they are given. The pins of `--sd-spi` are checked against the chip's `Profile::gpios` and
-   `Profile::input_only` once the chip is known. Right after the `--sd-rw` check come the
+   `Profile::input_only` once the chip is known. Right after the `--sd-stall` check come the
    `--i2c-device` specs, each against the same masks (`i2c_device`), then that no two devices
    share an address on one bus, and that `--i2c-device` comes with `--board`.
    A `--wifi` spec is checked as the flag is read (`access_point`: esp32sim's `ApConfig::parse`,
@@ -411,6 +413,67 @@ closes its file, and returns false for an empty slot. A card dropped mid-transfe
 `DATA_ACCEPTED` for was written before the answer. The next card is a fresh `SdCard::new`, in SD
 mode (`spi` false) and not `ready`. `stats()` adds the counts of the cards that left (`retired`)
 to the current card's; `inserted` and `removed` count the peer's changes.
+
+#### A guest that polls a delayed card
+
+With `--sd-stall`, and not under `--realtime`, the run loop lets the time of a delay pass for a guest that polls
+through it ([decision](../decisions/runner.md#a-guest-that-polls-a-slow-sd-card-may-be-stalled-when-the-test-asks-for-it)).
+Four parts do it:
+
+1. **The card says that it was only polled.** `SdCard::transfer` asks `held` of every byte: the cycle the card
+   answers at, if all it has for the byte is busy (`busy_until`) or idle (`access`, a read's data or error token not
+   due) and the byte is none it would hear as a command. When that is so of the whole transaction, MISO is routed and
+   the master reads, `waiting_until` gives the cycle until the next transaction. The 1 ms a failed read
+   takes to its token is a wait like a delay's.
+2. **`CardWait` decides.** `SocketBoard::spi_transfer_pins` hands `CardWait::poll` the transaction's time and that
+   cycle. A poll of the same wait as the last one, at most `LIMIT`, 2400 CPU cycles, after it, the stalls since
+   left out, asks for a stall, and the board for the end of the slice (`EventStop::stop`), which comes with the round.
+   The cycle the card answers at is what tells one wait from another. After a transaction that was no poll the
+   board tells `CardWait::card_answers_at` where the card's delay ends (`SdCard::delayed_until`), so a stall asked for in the
+   same round comes to nothing when a command has ended the read since. `Session` sets the limit
+   before each slice (`CardWait::set_limit`), and a change of it, which is one of the CPU's clock, starts the wait
+   over. It is `LIMIT` in bus cycles by `Guest::bus_cycles`: six, three, one and a half or one bus cycle per CPU
+   cycle on the classic ESP32, whose CPU runs at 40, 80, 160 or 240 MHz on a bus counted at 240, one on the others.
+3. **The run loop stalls the guest.** After the boundary, where what the poll's slice brought goes out and the
+   peer may take its turn, `Session::stall_for_card` calls `Guest::stall_until` with the card's answer or the
+   slice's end, whichever is first, and runs a slice only if the clock has not reached the slice's end. A stall that
+   ended there goes on with the guest's next poll, so the guest polls at least once a millisecond.
+   A device can change a watched pin meanwhile, an LEDC duty or an RMT level, with no instruction run. That is an
+   event like any other, so the stall is armed as a slice is ([below](#the-first-event-ends-its-slice)), and one
+   that an event ended goes back to the boundary, which sets the block point before the guest goes on.
+4. **The chip lets the time pass** (`chip::stall_until`): in steps, it moves the cycle counter of every core that
+   is on (`Core::advance_cycles`) and the bus (`Bus::tick`), and derives the interrupts again when the bus says so
+   (`sync_irq`). Before each step it checks that nothing has asked for a stop (`StopRequest::is_requested`, which
+   leaves the request for the run loop), that exactly one core has instructions to run and that no
+   interrupt waits, also one the guest masks for now, and otherwise returns. A step ends at the
+   first of:
+
+   | Bound | Classic ESP32, S3 | C3, C6 |
+   |---|---|---|
+   | the cycle asked for | yes | yes |
+   | the bus's next deadline (`SocBus::next_deadline`) | the timer groups, the UARTs, LEDC, RMT, the S3's SYSTIMER | the same, SYSTIMER among them: FreeRTOS's tick and `esp_timer` |
+   | a timer of a core's own | CCOMPARE0 to 2, those enabled in INTENABLE, of either core | none: esp32sim's RISC-V core has no timer of its own |
+   | `Machine::idle_chunk` | the longest step esp32sim takes with every core asleep; 512 cycles on the S3 | as the classic ESP32's |
+   | an interrupt that waits | INTERRUPT and INTENABLE, whatever PS.INTLEVEL masks | an enabled line of the interrupt controller with a priority above 0, whatever the threshold or `mstatus.MIE` masks |
+
+   These are the bounds of esp32sim's own idle rounds, so a device acts at the cycle it would act at with an idle
+   core. The P4 and the S31 have no card slot and keep the trait's default, which does nothing.
+
+A poll asks for its stall before anything knows whether the chip will allow it, so a stall that is refused, as beside a
+second core that runs, still ends the slice at the poll. That costs up to 4 % of the CPU time while the card
+delays ([measured](../stage0-findings.md#stalling-a-guest-that-polls-a-slow-sd-card)).
+
+On the S3, whose bus gathers its devices' ticks, a stall ends with `flush_ticks` as `run_until` does, so that the
+boundary after it reads SYSTIMER, and from it the firmware's uptime, at the bus's time. On the Xtensa chips an NMI ends a
+stall whatever INTENABLE has (`Core::irq_pending`).
+
+The runner does not know which core polled: `BoardModel::spi_transfer_pins` does not say. A core that went to sleep in
+the 64 instructions after its poll, while the other one ran, would have the other stalled instead, once and up to the
+slice's end. A driver that polls does not sleep between its polls, and FreeRTOS takes longer than that to
+switch to its idle task.
+
+`CardWait::forget` drops the wait at a reset of the chip and when the peer changes the card. `CardWait::stats`
+counts the stalls and their cycles for the line at the end of the run.
 
 ### I2C devices
 
@@ -947,6 +1010,8 @@ specifies it:
    runs the last ticks in esp32sim's idle rounds, which raise the wake's `Stop::SwReset`; when
    `sleep_until` has reached the slice's end, the loop goes to the next boundary without it
    ([decision](../decisions/runner.md#a-deep-sleep-runs-in-long-steps-of-the-rtc-to-just-short-of-its-alarm)).
+   With `--sd-stall`, `stall_for_card` comes next, in the same way
+   ([above](#a-guest-that-polls-a-delayed-card)).
 3. `finish` calls `Link::closing`, puts `Guest::instructions` in `Stats::instructions`, also for a
    run whose peer is gone and gets no `stats`, sends what is left where the end calls for it (after
    a last `collect` for `max_seconds`, a signal and an emulator stop), adds up the station link's
@@ -986,11 +1051,14 @@ without long runs (`chip::tests::long_runs::a_board_event_ends_one_within_a_roun
 The others come from the tick, when a device changes a watched pad of itself: an LEDC duty at its
 wrap, an RMT level (`sync_ledc_outputs`, `sync_rmt_outputs`, `esp32/src/periph.rs:1204-1205`). A
 long run ends with the round in which such a change is due, and `run` returns there; no test of the
-runner covers these two. Only a request from another host thread could wait for the end of a long
+runner drives a real LEDC or RMT through it. Only a request from another host thread could wait for the end of a long
 run, and the runner makes none: `EventStop` is an `Rc`, which stays on the run loop's thread.
 
 What the board records that is no event asks for no stop: a byte on the console alone, the SD card's
-`sd_op`, an I2C transfer, a frame of the RGB panel. `CardBoard` has no `EventStop`, as it runs without
+`sd_op`, an I2C transfer, a frame of the RGB panel. With `--sd-stall` a poll of a card that cannot answer yet asks
+for one that is not an event's, by `EventStop::stop`, which leaves the arming as it is
+([above](#a-guest-that-polls-a-delayed-card)), and the loop arms once more before the stall, which an event ends as
+it does a slice (`EventStop::requested`). `CardBoard` has no `EventStop`, as it runs without
 a peer.
 
 `Session::stopped_by_events` says whether that holds for a run; where it does not, `slice_end` also
@@ -1598,6 +1666,8 @@ The command line and the usage text: [runner-user.md](runner-user.md#run-an-imag
     observed` when a rule that observes met any (`Stats::observed`), and `; while it ran, cards put
     in: {inserted}, taken out: {removed}` when the peer changed the card, before the stop or end
     line
+  - `esp32tl-runner: SD card: the guest stalled {count} times, for {seconds:.6} s` after it, with
+    `--sd-stall` (`CardWait::stats`)
   - `esp32tl-runner: stop: {VARIANT} at {seconds:.6} s ({wall:.1} s wall, {reboots} resets)`
   - `esp32tl-runner: the emulator stopped before --max-seconds: {stop:?}`
   - with `--board`, instead of the last two: `esp32tl-runner: end: {cause} at {seconds:.6} s
@@ -1811,6 +1881,7 @@ Every message starts with `esp32tl-runner: `. Usage errors exit 2 and add a seco
 | `--board {spec}: expected socket:PATH or tcp:HOST:PORT` | neither prefix (`--board none`), an empty path, an empty host, or a port that is not a number from 0 to 65535 |
 | `--peer-timeout: expected a number of seconds, 0 for none, got {v:?}` | not a number, negative, `inf` or `NaN`, too large for a `Duration` (`1e20`), or above 0 but rounding to 0 ns (`1e-10`) |
 | `--sd-rw needs --sd-spi: the card's pins` | `--sd-rw` without `--sd-spi`; `--sd-spi` alone is an empty slot |
+| `--sd-stall stalls a guest that polls a card the peer delays: it needs --sd-spi and --board` | `--sd-stall` without one of them |
 | `--sd-spi {spec}: expected sclk=N,mosi=N,miso=N,cs=N` | a part without `=`, or one of the four missing |
 | `--sd-spi {spec}: {name:?} is not sclk, mosi, miso or cs` | another name |
 | `--sd-spi {spec}: {pin:?} is not a GPIO of {title}` | not a GPIO of the chip's `Profile::gpios` (on the classic ESP32: not 0 to 39, or 24, or 28 to 31) |
@@ -2002,7 +2073,8 @@ and in `tests/test_runner_link.py` against the real binary. The rest:
   `--console socket` with `--console-port usb`, mask 0, has no test of its own.
   `an_sd_card_slot_takes_its_pins_in_any_order_and_a_card_from_power_on` checks `--sd-rw` with
   `--sd-spi` in either order, `--sd-spi` alone, and an input-only MISO; `sd_card_usage_errors`
-  checks the text of each `--sd-rw` and `--sd-spi` usage error. `wifi_takes_esp32sims_access_point_and_the_networks_around` checks
+  checks the text of each `--sd-rw` and `--sd-spi` usage error, and `sd_stall_needs_a_slot_and_a_peer`
+  `--sd-stall` and its own. `wifi_takes_esp32sims_access_point_and_the_networks_around` checks
   `--wifi` with `ssid`, `psk` and `chan`, two `--wifi-nearby` with their values and defaults, and
   a spec with every other key left out (channel 6);
   `wifi_refuses_what_esp32sim_refuses_and_what_needs_another_flag` checks the text of the usage
@@ -2048,6 +2120,24 @@ and in `tests/test_runner_link.py` against the real binary. The rest:
   `hci_tx`, 1 and 496 bytes taken, 0 and 497 refused with their message),
   and `the_esp32sim_revision_is_the_one_cargo_builds`, which checks that the revision `hello`
   reports is the one in `runner/Cargo.toml`.
+- A guest that polls a delayed card: `runner/src/card_wait/tests.rs` has the limit, one wait and the next, a
+  stall left out of the distance, the limit in bus cycles, a change of the CPU's clock, a stall asked for in a wait
+  that is over, a reset or another card, and the option off. `runner/src/socket_board/tests.rs` has
+  `a_command_that_ends_a_delayed_read_takes_back_the_stall_its_polls_asked_for`.
+  In `runner/src/sd_card/tests.rs`, `a_transaction_that_only_waited_says_when_the_card_answers` and
+  `a_command_to_a_card_that_waits_is_no_poll_unless_the_card_is_deaf`. In `runner/src/session/tests.rs`, with
+  a scripted guest: `a_guest_that_polls_a_delayed_card_is_stalled_to_its_answer` (the first stall from the end
+  of the second poll's round, one per slice, and the token at the poll it comes to without a stall),
+  `a_stall_ends_where_something_comes_for_the_guest_and_the_next_poll_asks_again`,
+  `a_guest_with_other_work_between_two_polls_is_not_stalled` (at the limit and a cycle past it, at two CPU
+  clocks, with the slices of a run without the option) and `a_paced_run_stalls_no_guest`. In
+  `runner/src/chip/tests.rs`, on the four machines, `a_classic_guest_is_stalled_to_what_comes_first` and the S3's,
+  C3's and C6's: to the cycle asked for with no instruction run, to a CCOMPARE or a SYSTIMER alarm, and not at all
+  with a masked interrupt waiting or the core asleep; `an_nmi_ends_the_stall_of_an_xtensa_guest_that_enabled_no_interrupt`;
+  `an_s3_stall_ends_with_the_devices_at_the_buss_time`;
+  `a_classic_guest_whose_other_core_runs_is_not_stalled` and the S3's, whose other core, asleep, keeps its counter and
+  its own CCOMPARE; and `the_classic_cpu_clock_scales_the_limit_of_a_stall`. On the emulator,
+  `tests/test_sdspi.py` runs ESP-IDF's example with the marker and without on each of the four.
 - `runner/src/sd_card/tests.rs`: `SdCard` through `transfer`, against a host in the test that
   sends what ESP-IDF's `sdspi` sends: the image size rule, CRC7 and CRC16 against the SD
   specification's examples, a card not selected or not clocked, a MISO routed elsewhere, the

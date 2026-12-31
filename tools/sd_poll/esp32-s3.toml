@@ -1,0 +1,15 @@
+# The ESP32-S3 tools/sd_poll/main/main.c runs on: tests/boards/esp32-s3-sd.toml's slot, and UART1.
+name = "esp32-s3"
+chip = "esp32s3"
+
+[uart.gnss]
+port = 1
+tx = 17
+rx = 18
+baud = 9600
+
+[sd_card]
+sclk = 2
+mosi = 4
+miso = 5
+cs = 8

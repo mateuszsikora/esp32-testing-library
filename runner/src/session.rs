@@ -31,7 +31,9 @@
 //! turns and inputs keep their times.
 //!
 //! With `--sd-rw` the peer's fault rules go to the SD card when they come due (`sd_fault`,
-//! `sd_clear`), and what they did comes back through the board's log (`sd_op`).
+//! `sd_clear`), and what they did comes back through the board's log (`sd_op`). With `--sd-stall` a
+//! guest that polls a card one of them delays runs nothing until the card can answer
+//! (`Session::stall_for_card`).
 //!
 //! With `--sd-spi` the peer takes the card out of the slot and puts one in (`sd_card`) when its
 //! time comes, at a slice boundary, between two of the chip's SPI transactions; the runner says
@@ -57,6 +59,7 @@
 //!
 //! [`Guest`] and [`Link`] stand for the machine and the socket, so the tests run the loop
 //! against a scripted guest and a fake peer.
+use crate::card_wait::{self, CardWait};
 use crate::cli;
 use crate::display;
 use crate::event_stop::{EventStop, STOP_WITHIN};
@@ -257,6 +260,19 @@ pub trait Guest {
     /// in long steps, and stops short of the RTC timer's alarm, so that esp32sim's own rounds wake
     /// the chip at its tick. Does nothing otherwise.
     fn sleep_until(&mut self, _cycle: u64) {}
+    // `--sd-stall`: the default is a chip without an SD card slot.
+
+    /// The guest polls an SD card that has no answer before `cycle`: the cores' cycle counters and
+    /// the bus's clock move on towards it without an instruction run, and stop where something may
+    /// come for the guest: a core's timer, a device's deadline, an interrupt; and at the end of the
+    /// step in which `stop_request` is made. Does nothing while
+    /// more than one core, or none, has instructions to run, or an interrupt waits.
+    fn stall_until(&mut self, _cycle: u64) {}
+    /// How many bus cycles `cpu` cycles of the CPU take at its clock now. The default is a chip
+    /// whose CPU clock esp32sim does not vary, and whose bus counts it.
+    fn bus_cycles(&self, cpu: u64) -> u64 {
+        cpu
+    }
     /// What the chip armed to wake it, in ESP-IDF's words, while it is in a deep sleep, or has
     /// woken from one and the reset of its wake is still to be taken; `None` otherwise
     /// (protocol 5.26). Unlike `sleeps_through`, a sleep the RTC's watchdog counts through is a
@@ -393,6 +409,9 @@ pub struct Options<'a> {
     pub i2c: Option<i2c::Shared>,
     /// `--realtime`: the run is paced to wall time.
     pub realtime: bool,
+    /// `--sd-stall`: a guest that polls an SD card that cannot answer yet is stalled, but under
+    /// `realtime`.
+    pub sd_stall: bool,
     /// `--flash-out`: where `flash_dump` and the end of the run write the flash.
     pub flash_out: Option<&'a Path>,
     /// `--bt`: what the forwarder, the guest's Bluetooth controller, shares with the run loop.
@@ -665,6 +684,7 @@ impl<'a, G: Guest, L: Link> Session<'a, G, L> {
         let events_stop = request.is_some();
         let events = EventStop::new(request.unwrap_or_default());
         shared.borrow_mut().events = events.clone();
+        shared.borrow_mut().card_wait = CardWait::new(opts.sd_stall && !opts.realtime);
         if let Some(hci) = &opts.hci {
             hci.borrow_mut().events = events.clone();
         }
@@ -769,13 +789,13 @@ impl<'a, G: Guest, L: Link> Session<'a, G, L> {
                     continue;
                 }
             }
+            if self.stall_for_card(end) {
+                continue;
+            }
             if let Some(images) = &mut self.opts.bt_images {
                 images.follow(&mut *self.guest);
             }
-            // with an event unacknowledged the block point is known, and bounds the slice; without
-            // a `latency` no event sets one
-            self.events
-                .arm(self.first_unacked.is_none() && self.latency.is_some());
+            self.arm_events();
             let stop = self.guest.run_until(end);
             // the guest has had the error, and would go on without a controller
             if let Some(line) = self.bt_lines() {
@@ -802,6 +822,38 @@ impl<'a, G: Guest, L: Link> Session<'a, G, L> {
                 stop => return Err(End::Emulator(stop)),
             }
         }
+    }
+
+    /// With `--sd-stall`, when the guest has polled a card that cannot answer yet: its time passes
+    /// to the card's answer without it, or to `end`, the slice's, or to what comes for the guest
+    /// first. What the slice of the poll brought has gone out by then, and `end` counts with it.
+    /// A device can change a watched pin meanwhile, an LEDC duty or an RMT level, and that event ends
+    /// the stall as it ends a slice. Returns whether the boundary comes next: `end` is reached, or
+    /// there is an event to take.
+    fn stall_for_card(&mut self, end: u64) -> bool {
+        if !self.opts.sd_stall {
+            return false;
+        }
+        let limit = self.guest.bus_cycles(card_wait::LIMIT);
+        let asked = {
+            let wait = &mut self.shared.borrow_mut().card_wait;
+            wait.set_limit(limit);
+            wait.take()
+        };
+        let Some(until) = asked else { return false };
+        self.arm_events();
+        let from = self.guest.cycles();
+        self.guest.stall_until(until.min(end));
+        let now = self.guest.cycles();
+        self.shared.borrow_mut().card_wait.stalled(now - from);
+        now >= end || self.events.requested()
+    }
+
+    /// Has the next event end the slice, or the stall, it comes in. With one unacknowledged the block
+    /// point is known, and bounds the slice; without a `latency` no event sets one.
+    fn arm_events(&self) {
+        self.events
+            .arm(self.first_unacked.is_none() && self.latency.is_some());
     }
 
     /// esp32sim's `[ble]` lines from the slice that has just ended, on stderr as esp32sim prints
@@ -1099,6 +1151,7 @@ impl<'a, G: Guest, L: Link> Session<'a, G, L> {
         self.uptime = UptimeWatch::new(cycle);
         // the boot's first frame is a change, whatever it shows
         self.shared.borrow_mut().panel.forget();
+        self.shared.borrow_mut().card_wait.forget();
         self.sleep = SleepWatch::new(cycle);
         let routes = self.routes();
         self.pending.push_back(Item::Routes { cycle, routes });
@@ -2057,6 +2110,7 @@ impl<'a, G: Guest, L: Link> Session<'a, G, L> {
         let Some(slot) = &self.opts.card else {
             return;
         };
+        self.shared.borrow_mut().card_wait.forget();
         let mut slot = slot.borrow_mut();
         let at = ns(now) as f64 / 1e9;
         let error = match &image {

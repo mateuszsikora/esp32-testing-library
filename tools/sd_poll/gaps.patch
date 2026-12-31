@@ -1,0 +1,75 @@
+--- a/runner/src/card_wait.rs
++++ b/runner/src/card_wait.rs
+@@ -24,6 +24,7 @@
+     /// A stall asked for and not begun: the cycle the card answers at.
+     asked: Option<u64>,
+     pub stats: Stalls,
++    gaps: Gaps,
+ }
+
+ /// How often the guest was stalled, and for how many bus cycles in all.
+@@ -33,6 +34,50 @@
+     pub cycles: u64,
+ }
+
++/// How far apart the polls of a wait came, the stalls left out: printed as the run ends.
++#[derive(Debug, Default)]
++struct Gaps(std::collections::BTreeMap<u64, u64>);
++
++impl Gaps {
++    fn note(&mut self, gap: u64) {
++        *self.0.entry(gap).or_default() += 1;
++    }
++
++    fn at(&self, per_mille: u64) -> f64 {
++        let mut left = (self.0.values().sum::<u64>() - 1) * per_mille / 1000;
++        for (&gap, &count) in &self.0 {
++            if left < count {
++                return crate::protocol::ns(gap) as f64 / 1e3;
++            }
++            left -= count;
++        }
++        unreachable!("no more polls than there were")
++    }
++}
++
++impl Drop for Gaps {
++    fn drop(&mut self) {
++        if self.0.is_empty() {
++            return;
++        }
++        eprintln!(
++            "esp32tl-runner: SD card polls: {} after their wait's first, {:.2}/{:.2}/{:.2}/{:.2}/{:.2} us apart (min/median/90 %/99 %/max)",
++            self.0.values().sum::<u64>(),
++            self.at(0),
++            self.at(500),
++            self.at(900),
++            self.at(990),
++            self.at(1000)
++        );
++    }
++}
++
++/// The limit under test, of the runner's `now`: `ESP32TL_SD_LIMIT` CPU cycles, 0 for no stall.
++fn limit(now: u64) -> u64 {
++    std::env::var("ESP32TL_SD_LIMIT")
++        .map_or(now, |v| now * v.parse::<u64>().expect("CPU cycles") / LIMIT)
++}
++
+ impl CardWait {
+     pub fn new(on: bool) -> Self {
+         Self {
+@@ -58,8 +103,11 @@
+             return false;
+         }
+         let last = self.last.replace((until, now));
+-        let close =
+-            last.is_some_and(|(wait, at)| wait == until && now.saturating_sub(at) <= self.limit);
++        if let Some((_, at)) = last.filter(|&(wait, _)| wait == until) {
++            self.gaps.note(now.saturating_sub(at));
++        }
++        let close = last
++            .is_some_and(|(wait, at)| wait == until && now.saturating_sub(at) <= limit(self.limit));
+         self.asked = close.then_some(until);
+         close
+     }

@@ -389,6 +389,123 @@ pub(crate) fn tick_bus<B: esp_soc::SocBus + emu_core::Bus>(bus: &mut B, bus_cycl
     );
 }
 
+/// `Guest::stall_until` on any chip with an SD card slot: while exactly one core has instructions to
+/// run and nothing `waits` for a core, moves every running core's cycle counter and the bus on
+/// towards `cycle`, and runs no instruction. Each step ends, as a step of esp32sim's idle rounds
+/// does (`Machine::idle_budget`, `esp-soc/src/machine.rs`), at the bus's next deadline
+/// (`SocBus::next_deadline`), at the next interrupt `core_timer` says a core's own timer raises, or
+/// after `Machine::idle_chunk` at most, so that a device acts at its own cycle and the interrupt it
+/// raises, or the stop the board asks for as it changes a watched pin, ends the stall there. `waits`
+/// also has to tell of an interrupt that is masked for now: the guest would take it once it got to
+/// unmask it.
+pub(crate) fn stall_until<S: Soc>(
+    m: &mut Machine<S>,
+    cycle: u64,
+    waits: impl Fn(&S::Bus, &S::Core) -> bool,
+    core_timer: impl Fn(&S::Core) -> Option<u64>,
+) {
+    use emu_core::{Bus, Core};
+    use esp_soc::SocBus;
+    // what the run loop handed the chip since the last round, as `run` begins
+    m.sync_irq();
+    let stop = m.stop_request();
+    let on = |bus: &S::Bus, i| matches!(S::core_state(bus, i), esp_soc::soc::CoreState::Running);
+    while m.bus.cycles() < cycle && !m.bus.sw_reset() && !stop.is_requested() {
+        let mut busy = 0;
+        let mut step = m
+            .idle_chunk()
+            .min(m.bus.cpu_cycles_for_bus(cycle - m.bus.cycles()))
+            .min(u64::from(u32::MAX >> 1));
+        for (i, core) in m.cores.iter().enumerate() {
+            if !on(&m.bus, i) {
+                continue;
+            }
+            if waits(&m.bus, core) {
+                return;
+            }
+            busy += usize::from(!core.waiting());
+            step = step.min(core_timer(core).map_or(u64::MAX, |left| left.max(1)));
+        }
+        if busy != 1 {
+            return;
+        }
+        let deadline = SocBus::next_deadline(&m.bus).map_or(u64::MAX, |left| left.max(1));
+        let step = step.min(deadline) as u32;
+        for i in 0..m.cores.len() {
+            if on(&m.bus, i) {
+                m.cores[i].advance_cycles(step);
+            }
+        }
+        let ticked = Bus::tick(&mut m.bus, step) != 0;
+        if ticked || *m.bus.irq_dirty() {
+            m.sync_irq();
+        }
+    }
+}
+
+/// `Guest::stall_until` on the two Xtensa chips, whose cores keep an interrupt that waits in
+/// INTERRUPT whatever PS.INTLEVEL masks, and raise one of their own at each CCOMPARE enabled in
+/// INTENABLE. An NMI needs no bit of INTENABLE and is taken whatever masks the others, which
+/// `irq_pending` tells. `$done` ends the stall, as the end of the chip's `run_until` does a slice. A
+/// macro, as the two crates do not name the core's type for another.
+macro_rules! stall_xtensa {
+    ($done:expr) => {
+        fn stall_until(&mut self, cycle: u64) {
+            super::stall_until(
+                self,
+                cycle,
+                |_, core| emu_core::Core::irq_pending(core) || core.interrupt & core.intenable != 0,
+                |core| super::ccompare_left(core.ccount, core.intenable, &core.ccompare),
+            );
+            let done: fn(&mut Self) = $done;
+            done(self);
+        }
+    };
+}
+pub(crate) use stall_xtensa;
+
+/// `Guest::stall_until` on the RISC-V chips, whose core has no timer of its own in esp32sim: every
+/// one that can interrupt it is a device's, SYSTIMER's among them, and in the bus's next deadline.
+/// An interrupt that waits is a line of the interrupt controller, whatever the threshold or
+/// `mstatus.MIE` masks.
+macro_rules! stall_riscv {
+    () => {
+        fn stall_until(&mut self, cycle: u64) {
+            super::stall_until(
+                self,
+                cycle,
+                |bus, core| {
+                    emu_core::Core::irq_pending(core) || super::line_waits(&bus.periph.intc.lines)
+                },
+                |_| None,
+            );
+        }
+    };
+}
+pub(crate) use stall_riscv;
+
+/// The CPU cycles to the next CCOMPARE of an Xtensa core that interrupts it: CCOMPARE0 to 2 raise
+/// interrupts 6, 15 and 16 (`TIMER_INTERRUPT`, `xtensa-lx7/src/state.rs`). One that CCOUNT stands at
+/// has fired, and comes again after a whole turn of the counter.
+pub(crate) fn ccompare_left(ccount: u32, intenable: u32, ccompare: &[u32; 3]) -> Option<u64> {
+    ccompare
+        .iter()
+        .zip([6, 15, 16])
+        .filter(|&(_, irq)| intenable & 1 << irq != 0)
+        .map(|(at, _)| match at.wrapping_sub(ccount) {
+            0 => 1 << 32,
+            left => u64::from(left),
+        })
+        .min()
+}
+
+/// Whether an enabled line with a priority is asserted, also one below the threshold, which
+/// `Lines::pending` leaves out: ESP-IDF raises the threshold in a critical section.
+pub(crate) fn line_waits(lines: &esp_periph::intmtx::Lines) -> bool {
+    let waiting = (lines.level | lines.edge_pending) & lines.enable & !1;
+    (1..32).any(|line| waiting & 1 << line != 0 && lines.pri[line] != 0)
+}
+
 /// Whether the guest's radio has nothing left to send or to change, for a deep sleep the run loop
 /// steps through on the S3, C3 and C6, whose radio esp32sim keeps running through the sleep: no
 /// frame in the MAC's transmit queue (`tx_pending`, which the bus's next tick sends), none the
