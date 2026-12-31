@@ -36,7 +36,7 @@ are in [models-technical.md](models-technical.md).
    `"` or `'` (which an ini file keeps, unlike TOML) and both profile options set are each a
    `pytest.UsageError`. It reads `esp32tl_instruction_budget` into `config.stash[BUDGET]`
    (`instruction_budget_option`). It registers the `app_path`, `app_recording`,
-   `board_profile` and `instruction_budget` markers, which `--strict-markers` would otherwise
+   `board_profile`, `instruction_budget` and `sd_card_stall` markers, which `--strict-markers` would otherwise
    refuse. It prepends the
    exact XML attribute warning filter to `config.getini("filterwarnings")`, so consumer ini,
    command-line and marker filters retain priority
@@ -432,6 +432,7 @@ second entry in `SERVICES` without a change to `board` fails that assertion.
 | `esp32tl_card_cache_mib` ini option | 4096 (`CARD_CACHE_MIB`), the tool's choice | `pytest_configure`, which checks it, and `card_cache` |
 | `esp32tl_instruction_budget` ini option (`INSTRUCTION_BUDGET`) | `""`: no budget | `pytest_configure` (`instruction_budget_option`), which checks it and keeps it in the config's stash under `BUDGET`; then `board`'s teardown |
 | `instruction_budget` marker (`BUDGET_MARKER`) | `esp32tl_instruction_budget` | `pytest_collection_modifyitems`, which checks it on every selected test that uses `board`; then `board`'s teardown (`instruction_budget`) |
+| `sd_card_stall` marker (`STALL_MARKER`) | none: no stall | `pytest_collection_modifyitems`, which checks on every selected test that uses `board` that it has no argument; then `board`, which hands `Esp32Sim` `sd_card_stall=` (`sd_card_stall`) |
 | `esp32tl_watch_resets` ini option (`WATCH_RESETS`) | `false` | `pytest_configure` (`watch_resets`), which checks it and keeps it in the config's stash under `WATCHING`; then `board`, which calls `backend.watch_resets()` after making the backend, before the test's body |
 | pytest-timeout's `--timeout`, `PYTEST_TIMEOUT`, `timeout` ini option, `timeout` marker | unset: `DEFAULT_TIMEOUT`, 600 s, for a test that uses `board` | `pytest_collection_modifyitems`, then pytest-timeout |
 | pytest-embedded's `embedded_services`, `app_path`, `build_dir` | set per test by the parametrisation | pytest-embedded's fixtures |
@@ -460,6 +461,7 @@ The backend's own environment variables are in
 | `ERROR: {item.nodeid}: the {marker} marker reached the test after esp32tl read it, from a pytest.param or a hook: put it on the test, its class or its module` | A selected test that uses `board` carries a board marker from a `pytest.param` or a hook | Usage error, exit code 4 |
 | `ERROR: esp32tl_instruction_budget must be a whole number of guest instructions above 0, such as 5_000_000_000, not {raw!r}` | The ini option is not empty and `int()` does not read a number above 0 from it | Usage error at configure, exit code 4 |
 | `ERROR: {item.nodeid}: instruction_budget takes a whole number of guest instructions above 0, or None for no budget, not {value!r}`, or `... instruction_budget takes one argument, the whole number of guest instructions or None, not {args!r} {kwargs!r}` | A selected test that uses `board` has an `instruction_budget` marker with a `bool`, a `float`, a number below 1, a keyword, or not one argument | Usage error, exit code 4 |
+| `ERROR: {item.nodeid}: sd_card_stall takes no argument, not {args!r} {kwargs!r}` | A selected test that uses `board` has an `sd_card_stall` marker with an argument | Usage error, exit code 4 |
 | `the test ran {n:_} guest instructions, over its instruction budget of {budget:_} ({source}): make it cheaper, or raise the budget with @pytest.mark.instruction_budget(N) on the test, or esp32tl_instruction_budget for every test; @pytest.mark.instruction_budget(None) takes it off` | The run's `guest_instructions` is above the test's budget, and no fixture's teardown failed | Error at teardown, after the call's report |
 | `the run ended without the runner's stats, so the test's instruction budget of {budget:_} ({source}) cannot be checked` | A test with a budget passed on esp32sim, the runner exited 0 and the link ended without `stats`, and no fixture's teardown failed | Error at teardown, after the call's report |
 | `count is above 1: esp32tl runs one board in a test` | The test parametrises `count` above 1 itself, so `dut` is a tuple | Error at setup |
@@ -594,8 +596,12 @@ pytest-embedded starts a multiprocessing manager for every session:
   `test_a_board_never_powered_on_has_no_count_and_no_budget_to_fail`,
   `test_a_budget_that_is_no_whole_number_is_a_usage_error` (the ini option and the marker) and
   `test_a_test_run_again_is_held_to_its_budget_on_its_own` (the same item run twice, the first time
-  failing: two counts within the budget, and a second run without `stats`);
+  failing: two counts within the budget, and a second run without `stats`),
+  `test_the_sd_card_stall_marker_reaches_the_runner` (`$FAKE_STALL`: `--sd-stall` for the marker on a
+  test, a `pytest.param`, a class and a module, and none without it),
+  `test_an_sd_card_stall_marker_with_an_argument_is_a_usage_error`;
   `tests/test_serial_backend.py`'s `test_an_instruction_budget_does_not_apply_on_serial`,
+  `tests/test_serial_backend.py`'s `test_the_sd_card_stall_marker_does_nothing_on_serial`,
   and the link and teardown failures listed in
   [esp32sim-backend-technical.md](esp32sim-backend-technical.md#tests), among them
   `test_a_hung_run_is_ended_by_the_test_s_timeout`.

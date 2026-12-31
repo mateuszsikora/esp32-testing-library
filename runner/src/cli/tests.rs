@@ -24,6 +24,7 @@ fn minimal_command_line() {
             peer_timeout: Some(Duration::from_secs(60)),
             parent_fd: None,
             sd_card: None,
+            sd_stall: false,
             i2c: Vec::new(),
             wifi: None,
             realtime: false,
@@ -112,6 +113,26 @@ fn an_sd_card_slot_takes_its_pins_in_any_order_and_a_card_from_power_on() {
     ))
     .unwrap();
     assert_eq!(opts.sd_card.unwrap().1.miso, 39);
+}
+
+#[test]
+fn sd_stall_needs_a_slot_and_a_peer() {
+    const SLOT: &str = "--sd-spi sclk=14,mosi=15,miso=2,cs=13";
+    let parse = |args: &str| parse_str(&format!("{MINIMAL} {args}")).map(|opts| opts.sd_stall);
+    assert_eq!(parse(&format!("{SLOT} --board socket:/tmp/b")), Ok(false));
+    let on = format!("{SLOT} --board socket:/tmp/b --sd-stall");
+    assert_eq!(parse(&on), Ok(true));
+    // the run loop leaves it off under --realtime, which a test need not know of
+    assert_eq!(parse(&format!("{on} --realtime")), Ok(true));
+    let message = "--sd-stall stalls a guest that polls a card the peer delays: it needs --sd-spi \
+                   and --board";
+    for args in [
+        "--sd-stall".to_string(),
+        format!("{SLOT} --sd-stall"),
+        "--board socket:/tmp/b --sd-stall".to_string(),
+    ] {
+        assert_eq!(parse(&args), Err(Error::Usage(message.into())), "{args}");
+    }
 }
 
 #[test]

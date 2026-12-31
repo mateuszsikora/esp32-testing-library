@@ -129,6 +129,7 @@ fn in_deep_sleep(m: &esp32c6::Machine) -> bool {
 
 impl Guest for esp32c6::Machine {
     super::follow_app!();
+    super::stall_riscv!();
     fn cycles(&self) -> u64 {
         self.bus.cycles
     }

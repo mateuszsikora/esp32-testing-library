@@ -1,5 +1,6 @@
-"""The scenarios of tools/sd_poll on the classic ESP32, one test each, with every read of its slow
-blocks 100 ms late: tools/sd_poll/compare.py runs them with two runners. Not part of the suite."""
+"""The scenarios of tools/sd_poll, one test each, with every read of its slow blocks 100 ms late,
+and Arduino-ESP32's SD library on a slow card: tools/sd_poll/compare.py runs them with two runners,
+on the build ESP32TL_SDPOLL_BUILD names. Not part of the suite."""
 
 import json
 import os
@@ -17,7 +18,23 @@ from esp32tl.interfaces.uart import Uart
 from esp32tl.sources.model import Model, Timed
 from esp32tl.units import Duration, ms
 
-pytestmark = pytest.mark.app_path(".")
+# Each build: its directory, and the board profile its pins are of.
+DEVKIT = "esp32-devkitc"
+BUILDS = {
+    "esp32": ("build", DEVKIT),
+    "esp32_80": ("build-esp32_80", DEVKIT),
+    "esp32s3": ("build-esp32s3", "esp32-s3.toml"),
+    "esp32c3": ("build-esp32c3", "esp32-c3.toml"),
+    "esp32c6": ("build-esp32c6", "esp32-c6.toml"),
+}
+BUILD = os.environ.get("ESP32TL_SDPOLL_BUILD", "esp32")
+directory, profile = BUILDS.get(BUILD, BUILDS["esp32c3" if BUILD.endswith("c3") else "esp32"])
+pytestmark = [
+    pytest.mark.app_path(".", build_dir=directory),
+    pytest.mark.board_profile(profile)
+    if profile == DEVKIT
+    else pytest.mark.board_profile(path=profile),
+]
 
 DELAY = ms(100)
 SLOW = 1000
@@ -76,6 +93,23 @@ def keep(said: dict[str, object]) -> None:
 def test_alone(board: Esp32Sim, sd_card: SdCard, console: Console) -> None:
     """The scenario ESP32TL_SDPOLL_SCENARIO names, which needs nothing but the card."""
     keep(run(board, sd_card, console, os.environ["ESP32TL_SDPOLL_SCENARIO"]))
+
+
+@pytest.mark.app_path("arduino", build_dir=f".pio/build/{BUILD}")
+def test_arduino(board: Esp32Sim, sd_card: SdCard, console: Console) -> None:
+    """Arduino-ESP32's SD library, the operation the scenario names 20 ms late each time."""
+    op = os.environ["ESP32TL_SDPOLL_SCENARIO"].split()[1]
+    card = sd_card.image(size_mb=32).build()
+    sd_card.insert(card)
+    slow = sd_card.delay("read" if op == "read" else "write", ms(20)) if op != "plain" else None
+    board.power_on()
+    console.expect_exact("SDPOLL done", timeout=60)
+    said: dict[str, object] = {}
+    for line in console.lines(r"^SDPOLL \w+ .*="):
+        _, name, *fields = line.text.split()
+        said[name] = {k: int(v) for k, v in (f.split("=") for f in fields)}
+    said["hits"] = [[h.at.ns, h.blocks.start] for h in slow.hits] if slow else []
+    keep(said)
 
 
 def test_hci(board: Esp32Sim, sd_card: SdCard, console: Console, bt: Bluetooth) -> None:

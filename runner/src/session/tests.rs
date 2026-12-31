@@ -141,6 +141,17 @@ struct FakeGuest {
     steppable: bool,
     /// Where each `sleep_until` started and where it left the clock.
     skips: Vec<(u64, u64)>,
+    /// `--sd-stall` and `--realtime`, which `run_with` hands the run loop.
+    sd_stall: bool,
+    realtime: bool,
+    /// Bus cycles per CPU cycle.
+    cpu_divider: u64,
+    /// Where each `stall_until` started and where it left the clock: where it was told to, or at
+    /// the first of `stalls_end` that comes before.
+    stalls: Vec<(u64, u64)>,
+    stalls_end: Vec<u64>,
+    /// When, in a stall, a device of the chip's drives PWRKEY high.
+    stall_drives: Option<u64>,
     /// With `--console-port usb`: what the guest wrote to its USB-Serial/JTAG controller and the
     /// runner has not taken yet, and what the host gave it, with the cycle.
     usb: Option<Vec<u8>>,
@@ -209,6 +220,12 @@ impl FakeGuest {
             sleep: Vec::new(),
             steppable: true,
             skips: Vec::new(),
+            sd_stall: false,
+            realtime: false,
+            cpu_divider: 1,
+            stalls: Vec::new(),
+            stalls_end: Vec::new(),
+            stall_drives: None,
             usb: None,
             usb_in: Vec::new(),
             console_room: None,
@@ -332,6 +349,21 @@ impl FakeGuest {
         self
     }
 
+    /// The guest, or a device of the chip's, drives the pads.
+    fn drive_pads(&mut self, enable: u64, out: u64) {
+        let (was_enable, was_out) = self.drive;
+        let (old, new) = (was_enable & was_out, enable & out);
+        let changes: Vec<(u8, bool)> = (0..64)
+            .filter(|&pin| (old ^ new) & 1 << pin != 0)
+            .map(|pin| (pin, new & 1 << pin != 0))
+            .collect();
+        self.drive = (enable, out);
+        match &mut self.tells_later {
+            Some(later) => later.push((self.now, changes, enable, out)),
+            None => self.board.gpio_output_at(self.now, &changes, enable, out),
+        }
+    }
+
     fn received(&self, port: usize) -> Vec<u8> {
         self.fifo[port].iter().map(|&(_, b)| b).collect()
     }
@@ -372,19 +404,7 @@ impl Guest for FakeGuest {
                     return Stop::SwReset;
                 }
                 Act::Drain(port) => self.fifo[port].clear(),
-                Act::Drive(enable, out) => {
-                    let (was_enable, was_out) = self.drive;
-                    let (old, new) = (was_enable & was_out, enable & out);
-                    let changes: Vec<(u8, bool)> = (0..64)
-                        .filter(|&pin| (old ^ new) & 1 << pin != 0)
-                        .map(|pin| (pin, new & 1 << pin != 0))
-                        .collect();
-                    self.drive = (enable, out);
-                    match &mut self.tells_later {
-                        Some(later) => later.push((self.now, changes, enable, out)),
-                        None => self.board.gpio_output_at(self.now, &changes, enable, out),
-                    }
-                }
+                Act::Drive(enable, out) => self.drive_pads(enable, out),
                 Act::Pads(changes, enable, out) => {
                     self.drive = (enable, out);
                     self.board.gpio_output_at(self.now, &changes, enable, out);
@@ -592,6 +612,24 @@ impl Guest for FakeGuest {
             self.now = cycle.min(to - 1);
             self.skips.push((from, self.now));
         }
+    }
+    fn stall_until(&mut self, cycle: u64) {
+        let from = self.now;
+        let first = self.stalls_end.iter().filter(|&&at| at >= from).min();
+        let end = first.map_or(cycle, |&at| at.min(cycle));
+        if let Some(at) = self.stall_drives.filter(|at| (from..end).contains(at)) {
+            self.stall_drives = None;
+            self.now = at;
+            self.drive_pads(1 << PWRKEY, 1 << PWRKEY);
+        }
+        // a stop asked for ends the stall with its step, and is left for the run loop
+        if !self.stop.is_requested() {
+            self.now = end;
+        }
+        self.stalls.push((from, self.now));
+    }
+    fn bus_cycles(&self, cpu: u64) -> u64 {
+        cpu * self.cpu_divider
     }
     fn deep_sleep(&self) -> Option<Vec<protocol::Wake>> {
         self.asleep().map(|(_, _, wakes)| wakes.clone())
@@ -818,7 +856,8 @@ fn run_with(
         rom: &[],
         card: card.cloned(),
         i2c: None,
-        realtime: false,
+        realtime: guest.realtime,
+        sd_stall: guest.sd_stall,
         flash_out,
         hci: guest.hci.clone(),
         bt_images: None,
@@ -1821,6 +1860,7 @@ fn a_signal_ends_the_slice_in_progress_with_stats() {
         card: None,
         i2c: None,
         realtime: false,
+        sd_stall: false,
         flash_out: None,
         hci: None,
         bt_images: None,
@@ -2095,6 +2135,7 @@ fn on_the_emulator_the_slices_stop_a_guest_asleep_in_waiti_at_the_block_point() 
         card: None,
         i2c: None,
         realtime: false,
+        sd_stall: false,
         flash_out: None,
         hci: None,
         bt_images: None,
@@ -2176,6 +2217,7 @@ fn on_the_emulator_a_byte_into_a_full_rx_fifo_is_lost_and_raises_the_overflow_in
         card: None,
         i2c: None,
         realtime: false,
+        sd_stall: false,
         flash_out: None,
         hci: None,
         bt_images: None,
@@ -2253,6 +2295,7 @@ fn signalled(parent_gone: bool) -> (End, FakePeer) {
         card: None,
         i2c: None,
         realtime: false,
+        sd_stall: false,
         flash_out: None,
         hci: None,
         bt_images: None,
@@ -2630,6 +2673,7 @@ fn on_the_emulator_gpio_in_reaches_the_guest_and_its_output_comes_back_as_gpio_o
         card: None,
         i2c: None,
         realtime: false,
+        sd_stall: false,
         flash_out: None,
         hci: None,
         bt_images: None,
@@ -3148,6 +3192,7 @@ fn run_wifi_mode(
         card: None,
         i2c: None,
         realtime: false,
+        sd_stall: false,
         flash_out: None,
         hci: None,
         bt_images: None,
@@ -3839,6 +3884,7 @@ fn run_with_slot(seconds: f64, peer: FakePeer, slot: &sd_card::Shared) -> Run {
         card: Some(slot.clone()),
         i2c: None,
         realtime: false,
+        sd_stall: false,
         flash_out: None,
         hci: None,
         bt_images: None,
@@ -4109,6 +4155,131 @@ fn a_chip_reset_preserves_the_pending_sd_error_and_its_deadline() {
     assert_eq!(spi[2], (deadline, vec![0x04, 0xff]));
 }
 
+/// A guest that reads block 5, which the peer delays by 3 ms, at 0.5 ms, and polls the card every
+/// `gap` bus cycles from then on, for 10 ms.
+fn polling(gap: u64, set: impl FnOnce(&mut FakeGuest)) -> Run {
+    let card = ready_card();
+    let start = MS_CYCLES / 2;
+    let mut script = vec![(start, Act::Spi(sd_command(17, 5, 8)))];
+    let polls = (start..10 * MS_CYCLES).step_by(gap as usize).skip(1);
+    script.extend(polls.map(|at| (at, Act::Spi(vec![0xff; 8]))));
+    let mut guest = FakeGuest::new(script).with_card(&card);
+    guest.sd_stall = true;
+    set(&mut guest);
+    let delay = sd_fault(0, 1, r#""op":"read","action":"delay","delay":3000000"#);
+    let peer = FakePeer::new(&[], scripted(vec![(0, delay)]));
+    let r = run_with_card(0.01, guest, peer, false, Some(&card));
+    assert!(matches!(r.end, End::MaxSeconds), "{:?}", r.end);
+    assert_eq!(r.peer.of("sd_op").len(), 1);
+    r
+}
+
+#[test]
+fn a_guest_that_polls_a_delayed_card_is_stalled_to_its_answer() {
+    let gap = 1_800;
+    let start = MS_CYCLES / 2;
+    let answer = start + 3 * MS_CYCLES;
+    let r = polling(gap, |_| {});
+    let stalls = &r.guest.stalls;
+    // the round of the wait's second poll ends the slice
+    let from = ((start + 2 * gap) / ROUND + 1) * ROUND;
+    assert_eq!(stalls[0], (from, MS_CYCLES));
+    // each slice's end ends a stall, and the next poll asks for another
+    let ends: Vec<_> = stalls.iter().map(|&(_, to)| to).collect();
+    assert_eq!(ends, [MS_CYCLES, 2 * MS_CYCLES, 3 * MS_CYCLES, answer]);
+    let stats = r.guest.shared.borrow().card_wait.stats;
+    assert_eq!(stats.count, 4);
+    assert_eq!(stats.cycles, stalls.iter().map(|(a, b)| b - a).sum::<u64>());
+    // the read's data token comes to the first poll after the answer, as without a stall
+    let token = |r: &Run| {
+        let first = r.guest.spi.iter().skip(1).find(|(_, rx)| rx != &[0xff; 8]);
+        first.expect("a data token").clone()
+    };
+    let (at, rx) = token(&r);
+    let plain = polling(gap, |g| g.sd_stall = false);
+    assert!(plain.guest.stalls.is_empty());
+    let (plain_at, plain_rx) = token(&plain);
+    assert_eq!(rx, plain_rx);
+    assert!((answer..answer + gap).contains(&at), "{at}");
+    assert!((answer..answer + gap).contains(&plain_at), "{plain_at}");
+}
+
+#[test]
+fn a_stall_ends_where_something_comes_for_the_guest_and_the_next_poll_asks_again() {
+    let timer = MS_CYCLES * 7 / 10;
+    let r = polling(1_800, |g| g.stalls_end = vec![timer]);
+    assert_eq!(r.guest.stalls[0].1, timer);
+    assert!(r.guest.stalls[1].0 > timer);
+    assert_eq!(r.guest.stalls[1].1, MS_CYCLES);
+}
+
+/// An LEDC duty or an RMT level changes a watched pin with no instruction of the guest's: the event
+/// ends the stall, and nothing carries the guest past the event's block point, 100 µs on.
+#[test]
+fn an_event_in_a_stall_ends_it_and_the_peer_has_its_turn_in_time() {
+    let latency = 100_000;
+    let card = ready_card();
+    let start = MS_CYCLES / 2;
+    let mut script = vec![(start, Act::Spi(sd_command(17, 5, 8)))];
+    // two polls ask for the stall, and the guest does something else for 0.6 ms after it: neither
+    // the slice's end nor another poll comes before the block point
+    let at = cycles(700_000);
+    let polls = (1..2_000).map(|n| start + n * 1_800);
+    let polls = polls.filter(|&t| t <= start + 3_600 || t >= at + cycles(600_000));
+    script.extend(polls.map(|t| (t, Act::Spi(vec![0xff; 8]))));
+    let mut guest = FakeGuest::new(script).with_card(&card);
+    guest.sd_stall = true;
+    guest.stall_drives = Some(at);
+    let mut first = true;
+    let peer = FakePeer::new(&[PWRKEY], move |turn| {
+        let mut out = Vec::new();
+        if std::mem::take(&mut first) {
+            out.push(sd_fault(
+                0,
+                1,
+                r#""op":"read","action":"delay","delay":3000000"#,
+            ));
+        }
+        out.push(wait(turn.seq, None, Some(latency)));
+        out
+    });
+    let r = run_with_card(0.01, guest, peer, false, Some(&card));
+    assert!(matches!(r.end, End::MaxSeconds), "{:?}", r.end);
+    assert!(r.guest.stalls.iter().any(|&(_, to)| to == at));
+    let out = r.peer.of("gpio_out");
+    assert_eq!(num(out[0], "t"), ns(at));
+    let b = ns(at) + latency;
+    let turns: Vec<u64> = r.peer.of("sync").iter().map(|m| num(m, "t")).collect();
+    assert!(turns.contains(&b), "{turns:?}");
+    // neither a slice nor a stall from before the block point goes past it
+    let b = cycles(b);
+    let within = |&(from, to): &(u64, u64)| from >= b || to <= b;
+    assert!(r.guest.stalls.iter().all(within), "{:?}", r.guest.stalls);
+    assert!(r.guest.slices.contains(&b) || r.guest.stalls.iter().any(|&(_, to)| to == b));
+}
+
+#[test]
+fn a_guest_with_other_work_between_two_polls_is_not_stalled() {
+    let limit = card_wait::LIMIT;
+    assert!(!polling(limit, |_| {}).guest.stalls.is_empty());
+    let r = polling(limit + 1, |_| {});
+    assert!(r.guest.stalls.is_empty());
+    // the slices are those of a run without the option: no poll ended one
+    let plain = polling(limit + 1, |g| g.sd_stall = false);
+    assert_eq!(r.guest.slices, plain.guest.slices);
+    // the limit is one of CPU cycles: at a third of the clock, three times as long
+    let r = polling(3 * limit, |g| g.cpu_divider = 3);
+    assert!(!r.guest.stalls.is_empty());
+    let r = polling(3 * limit + 1, |g| g.cpu_divider = 3);
+    assert!(r.guest.stalls.is_empty());
+}
+
+#[test]
+fn a_paced_run_stalls_no_guest() {
+    let r = polling(1_800, |g| g.realtime = true);
+    assert!(r.guest.stalls.is_empty() && !r.guest.paced.is_empty());
+}
+
 #[test]
 fn sd_fault_and_sd_clear_need_the_slot_and_an_id_is_used_once() {
     for (line, error) in [
@@ -4171,6 +4342,7 @@ fn run_realtime(seconds: f64, mut guest: FakeGuest, mut peer: FakePeer) -> Run {
         card: None,
         i2c: None,
         realtime: true,
+        sd_stall: false,
         flash_out: None,
         hci: None,
         bt_images: None,
@@ -4525,6 +4697,7 @@ fn each_flash_dump_ack_starts_the_peer_timeout_again() {
         card: None,
         i2c: None,
         realtime: false,
+        sd_stall: false,
         flash_out: Some(out.0.as_path()),
         hci: None,
         bt_images: None,
@@ -5422,6 +5595,7 @@ fn run_with_i2c(
         card: None,
         i2c: Some(devices.clone()),
         realtime: false,
+        sd_stall: false,
         flash_out: None,
         hci: None,
         bt_images: None,

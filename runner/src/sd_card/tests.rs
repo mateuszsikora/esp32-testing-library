@@ -1151,3 +1151,64 @@ fn a_chip_reset_in_a_cmd18_uses_up_no_rule_when_the_host_starts_again_with_cmd0(
     assert_eq!(xfer(&mut card, &[0xff]), [ERROR_ECC]);
     assert_eq!(card.take_faulted().len(), 1);
 }
+
+#[test]
+fn a_transaction_that_only_waited_says_when_the_card_answers() {
+    let mut card = card(2);
+    init(&mut card);
+    assert_eq!(card.waiting_until(), None, "no delay, no wait");
+    card.install(rule(1, Op::Read, Action::Delay(2_000_000), None, Some(1)));
+    card.install(rule(2, Op::Write, Action::Delay(3_000_000), None, Some(1)));
+    card.advance(10 * MS);
+    // the command's own transaction brings its R1, whatever follows it
+    command(&mut card, 17, 5, 10);
+    assert_eq!(card.waiting_until(), None);
+    xfer(&mut card, &[0xff; 8]);
+    assert_eq!(card.waiting_until(), Some(12 * MS));
+    // one that reads nothing, has another device's CS, or no MISO, polls nothing
+    card.transfer(pins(true), &[0xff; 8], 0);
+    assert_eq!(card.waiting_until(), None);
+    card.transfer(pins(false), &[0xff; 8], 8);
+    assert_eq!(card.waiting_until(), None);
+    let unrouted = SpiPins {
+        miso: None,
+        ..pins(true)
+    };
+    card.transfer(unrouted, &[0xff; 8], 8);
+    assert_eq!(card.waiting_until(), None);
+    // nor does the transaction that brings the answer
+    card.advance(12 * MS);
+    let answer = xfer(&mut card, &[0xff; 8]);
+    assert_eq!(card.waiting_until(), None);
+    data_block(&mut card, answer, BLOCK);
+    assert_eq!(card.waiting_until(), None);
+    // a write's busy
+    let data = [0x77; BLOCK];
+    command(&mut card, 24, 2, 10);
+    write_block(&mut card, START_BLOCK, &data, crc16(&data));
+    xfer(&mut card, &[0xff]);
+    assert_eq!(card.waiting_until(), Some(15 * MS));
+    card.advance(15 * MS);
+    xfer(&mut card, &[0xff]);
+    assert_eq!(card.waiting_until(), None);
+}
+
+#[test]
+fn a_command_to_a_card_that_waits_is_no_poll_unless_the_card_is_deaf() {
+    let mut card = card(2);
+    init(&mut card);
+    card.install(rule(1, Op::Read, Action::Delay(2_000_000), None, None));
+    card.install(rule(2, Op::Write, Action::Delay(3_000_000), None, None));
+    command(&mut card, 17, 5, 10);
+    // it ends the read
+    xfer(&mut card, &frame(13, 0));
+    assert_eq!(card.waiting_until(), None);
+    xfer(&mut card, &[0xff; 8]);
+    let data = [0x77; BLOCK];
+    command(&mut card, 24, 2, 10);
+    write_block(&mut card, START_BLOCK, &data, crc16(&data));
+    let now = card.now;
+    // a busy card hears none
+    xfer(&mut card, &frame(13, 0));
+    assert_eq!(card.waiting_until(), Some(now + 3 * MS));
+}

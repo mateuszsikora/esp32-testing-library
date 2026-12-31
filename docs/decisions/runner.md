@@ -2510,15 +2510,15 @@ there: the P4 has no Bluetooth in the runner, and the harness's line models have
 
 ## A guest that polls a slow SD card may be stalled, when the test asks for it
 
-Status: decided (#431)
+Status: decided (#431), implemented (#437)
 
-The runner does not do this yet. A driver that polls the card through an `sd_card.delay(...)` keeps a core
+A driver that polls the card through an `sd_card.delay(...)` keeps a core
 busy for all of it, 160 million guest instructions per second of delay on the classic ESP32 at 160 MHz. The
 card is the runner's model and knows the cycle it answers at, so the run loop can let that time pass with no
 instruction run: after a transaction that got nothing but busy or idle bytes because of the delay, the cores
 and the bus go on to the card's answer, the next device deadline, the next core timer or the slice's end,
-whichever is first. A prototype on the classic ESP32, `tools/sd_poll/stall.patch`, was measured ([stage 0
-findings](../stage0-findings.md#polling-a-slow-sd-card)), and it is worth having:
+whichever is first. A prototype on the classic ESP32 was measured ([stage 0
+findings](../stage0-findings.md#polling-a-slow-sd-card)), and it was worth having:
 
 - It saves 98.9 % of the instructions a delay adds to ESP-IDF's `sdspi` example, with 20 ms and 200 ms
   reads and with 120 ms writes, and 99.2 % at 240 MHz with 20 ms reads; the bar was 80 %.
@@ -2538,14 +2538,32 @@ marker, `@pytest.mark.sd_card_stall`, for a test, its class or its module, which
 loop of its own.
 
 **Only for polls close together.** Two polls of one wait more than a limit apart, stalls left out, are not
-followed by a stall: 15 µs kept the savings with ESP-IDF's driver on the classic ESP32 at 160 MHz and left
-every loop alone that did 9 µs of work or more a turn. It does not make the stall safe to have on by default,
-as a loop with 2.7 µs of work polls as often as the driver does and lost 97 % of its turns.
+followed by a stall. The limit is 2400 CPU cycles, one for every chip (`card_wait::LIMIT`). It does not make the
+stall safe to have on by default, as a loop with 434 cycles of work a turn polls nearly as often as the driver does
+and lost up to 97 % of its turns.
 
-**Postponed:** the implementation, on every chip with a card slot, to an issue of its own. It has to check the
-limit on the ESP32-S3, C3 and C6, whose drivers poll 9.1 to 12.0 µs apart, at a CPU clock of 80 MHz and with
-Arduino-ESP32's `SD` library, none of which was measured with the stall; the running core's own timers are
-read from CCOMPARE, which the RISC-V chips do not have. No stall under `--realtime`, as in the prototype.
+**What the implementation changed** ([measurements](../stage0-findings.md#stalling-a-guest-that-polls-a-slow-sd-card)):
+
+- The prototype's limit was a time, 15 µs. ESP-IDF's driver takes 1216 cycles from poll to poll on the classic ESP32
+  whatever its clock, so at 80 MHz it polls 15.2 µs apart and would never have been stalled. As 2400 cycles, which is
+  15 µs at 160 MHz, the limit holds at 80, 160 and 240 MHz, on the S3 (2176 cycles), the C3 (1792) and the C6
+  (1920), and with Arduino-ESP32's `SD` library (128), and leaves alone every loop with 1446 cycles of work a turn or
+  more, on each chip.
+- An interrupt the firmware has masked for now ends a stall as well as one it would take at once: a driver that
+  polls in a critical section would take it when it leaves, and its time is part of what the test sees.
+- The RISC-V chips have no CCOMPARE. In esp32sim every timer that can interrupt their core is a device's, SYSTIMER's
+  among them, and `SocBus::next_deadline` has it.
+- The marker does nothing on the ESP32-P4 and the ESP32-S31, which have no card slot in the runner, nor on the
+  serial backend, and a test that has it is not refused there, so that one suite can run on several chips and boards.
+
+No stall under `--realtime`, whose guest keeps pace with the wall clock and has nothing to save.
+
+**Rejected:** a limit per chip, because one number does for all four; and one in time that follows the clock's setting
+some other way, because a turn of a driver is a number of instructions, which cycles say directly.
+
+**Rejected:** asking for no stall for a while after a refused one, which saves the 2 to 4 % of CPU time that the
+slices cut in vain cost beside a busy second core, because it puts off the stalls of the firmware the marker is for: a
+hold-off of 50 µs ran 9 % more instructions beside other tasks and 13 % more beside a UART model.
 
 **Rejected:** a pytest option, or the runner's alone, because it would change every test of the run that
 delays the card, and which tests can bear the stall is known test by test; and an argument of
@@ -2558,6 +2576,6 @@ compiler, and the card's own transactions say the same for all of them.
 **Rejected:** shortening the delay the test asked for, because the delay is what the test is about: the
 firmware's timeouts, and what else it gets done meanwhile, depend on it.
 
-**Rejected:** the stall by default with the limit on the distance alone, for the tight loops above; and the
-prototype in the runner behind an environment variable, because an option nobody is told of is code to keep
+**Rejected:** the stall by default with the limit on the distance alone, for the tight loops above; and the stall
+behind an environment variable, because an option nobody is told of is code to keep
 without a user.

@@ -32,6 +32,7 @@
 //! board's [`display::Panel`] keeps the last complete frame, and records each frame that changes
 //! it, with the board's clock, as an `lcd_frame` for the peer (protocol 5.28). The run loop keeps
 //! the pixels of the last one it sent, for the peer's `lcd_read`.
+use crate::card_wait::CardWait;
 use crate::display;
 use crate::event_stop::EventStop;
 use crate::i2c;
@@ -125,6 +126,8 @@ pub struct Recorder {
     pub routes: SentRoutes,
     /// Ends the slice at an event.
     pub events: EventStop,
+    /// The guest's polls of a card that cannot answer yet, which end the slice for a stall.
+    pub card_wait: CardWait,
     pub log: Vec<Recorded>,
     /// Watched pins' output enable and latch as last reported, to see enable-only changes. The
     /// run loop sets them after a chip reset, which calls no hook.
@@ -314,6 +317,12 @@ impl BoardModel for SocketBoard {
         };
         let mut slot = slot.borrow_mut();
         let rx = slot.transfer(pins, tx, rx_len);
+        if let Some(until) = slot.waiting_until() {
+            let mut shared = self.shared.borrow_mut();
+            if shared.card_wait.poll(self.now, until) {
+                shared.events.stop();
+            }
+        }
         let faulted = slot.take_faulted();
         if !faulted.is_empty() {
             let log = &mut self.shared.borrow_mut().log;

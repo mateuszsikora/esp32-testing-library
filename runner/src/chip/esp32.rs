@@ -193,6 +193,11 @@ fn in_deep_sleep(machine: &esp32::Machine) -> bool {
 
 impl Guest for esp32::Machine {
     super::follow_app!();
+    super::stall_xtensa!();
+    fn bus_cycles(&self, cpu: u64) -> u64 {
+        // of a whole second, which every CPU clock divides, so that nothing is rounded
+        cpu * PROFILE.cpu_hz / esp_soc::SocBus::cpu_cycles_for_bus(&self.bus, PROFILE.cpu_hz)
+    }
     fn cycles(&self) -> u64 {
         self.bus.cycles
     }

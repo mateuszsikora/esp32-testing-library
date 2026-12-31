@@ -157,7 +157,8 @@ or `POWER_ON_UTC`, for `Esp32Sim.utc`, `Esp32Sim.utc_at` and the GNSS receiver's
    the pair is left out and the runner's flash is its default, 4 MiB. With a slot, `sd_card=` adds
    `--sd-spi sclk=N,mosi=N,miso=N,cs=N` from the slot's route at the end, and with a card in it
    `--sd-rw <image>`, the image's absolute path, after that: the slot is there empty, so that a
-   card can go in while the firmware runs. `i2c=`, the `I2cBus` of each `[i2c.<bus>]` of the
+   card can go in while the firmware runs. `sd_card_stall=`, `Esp32Sim`'s argument of that name, which the
+   plugin sets from the `sd_card_stall` marker, adds `--sd-stall` after them when there is a slot. `i2c=`, the `I2cBus` of each `[i2c.<bus>]` of the
    profile, adds each bus's `runner_args()` after that: one
    `--i2c-device sda=N,scl=N,address=0xAA,pointer=P` per device the test declared, in order, with
    `,contents=<file>` when its declared bytes are not all zero, the file written into the bus's own
@@ -902,6 +903,8 @@ proving serial-only validation does not reach the simulator.
   (`fake_build`), `--board socket:PATH` included.
   `test_runner_command_puts_a_card_in_the_slot_once_the_test_inserts_one`: `--sd-spi` alone for
   an empty slot, and `--sd-spi`, `--sd-rw` with the resolved path once a card is in.
+  `test_runner_command_stalls_a_firmware_that_polls_only_where_there_is_a_slot`: `--sd-stall` after
+  the slot's, and not without a slot.
   `test_runner_command_gives_the_chip_the_profile_s_psram`: `--psram-mb 4` for `psram_mb=4`, and
   no `--psram-mb` without it. `test_runner_command_puts_the_tests_access_point_on_the_air`: no
   `--wifi` without an access point, then `--wifi` and `--wifi-nearby` as `Wifi.runner_args()`

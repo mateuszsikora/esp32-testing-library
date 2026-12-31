@@ -494,4 +494,4 @@ guide](../guides/documentation.md#decisions-docsdecisionsdomainmd) says how to a
 | [The S31's flash is read through esp32sim's read_flash, with no reset](runner.md#the-s31s-flash-is-read-through-esp32sims-read_flash-with-no-reset) | `runner.md` | decided (#299) |
 | [The run loop keeps its slice bounds under esp32sim's idle skip](runner.md#the-run-loop-keeps-its-slice-bounds-under-esp32sims-idle-skip) | `runner.md` | decided (#402) |
 | [The guest's first event ends its slice, not the latency ahead of it](runner.md#the-guests-first-event-ends-its-slice-not-the-latency-ahead-of-it) | `runner.md` | decided (#424) |
-| [A guest that polls a slow SD card may be stalled, when the test asks for it](runner.md#a-guest-that-polls-a-slow-sd-card-may-be-stalled-when-the-test-asks-for-it) | `runner.md` | decided (#431) |
+| [A guest that polls a slow SD card may be stalled, when the test asks for it](runner.md#a-guest-that-polls-a-slow-sd-card-may-be-stalled-when-the-test-asks-for-it) | `runner.md` | decided (#431), implemented (#437) |

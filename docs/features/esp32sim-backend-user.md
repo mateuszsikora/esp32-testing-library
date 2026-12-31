@@ -170,6 +170,10 @@ with the board on go to the runner in the next turn, and the runner acknowledges
 is on the link for the card's fault rules too: what the test gives with `sd_card.fail`,
 `sd_card.delay` and `sd_card.observe` goes to the runner at the board's current instant, and what
 each rule did comes back ([pytest plugin](pytest-plugin-user.md#making-the-card-fail-or-slow-down)).
+For a test with the `sd_card_stall` marker the backend adds `--sd-stall`, and the runner stalls the
+firmware while it polls a card a rule delays
+([pytest plugin](pytest-plugin-user.md#stalling-a-firmware-that-polls-a-slow-card)); on a board without a slot
+the marker adds nothing.
 
 The chip's Wi-Fi station is on the link once the test gives it an access point
 (`wifi.access_point(...)`, [pytest plugin](pytest-plugin-user.md#the-wifi-fixture)): the backend

@@ -9,10 +9,10 @@ two builds of the runner against one, or one binary twice, to measure it alone. 
 test of tools/idle_skip/workloads.py: `idle`, `modem`, `bt`, `wifi` and `crypto` on the classic
 ESP32, `s3` and `bt_s3` on the S3, and `idle_c3`, `bt_c3`, `wifi_c3`, `idle_c6`, `bt_c6` and
 `wifi_c6`, all of these when none is named; and those of a slow SD card, `sd`, `sd_read20`,
-`sd_read200` and `sd_write120` on the classic ESP32, `sd_240` and `sd_read20_240` on it with its CPU
-at 240 MHz, and `sd_CHIP` and `sd_read20_CHIP` for `s3`, `c3` and `c6`. Each is run N times with
-each runner (3 by default) in alternating pairs, BEFORE then AFTER, then AFTER then BEFORE, so that
-a drift in the host's load falls on both alike.
+`sd_read200` and `sd_write120` on the classic ESP32, `sd_240`, `sd_read20_240`, `sd_80` and
+`sd_read20_80` on it with its CPU at 240 and at 80 MHz, and `sd_CHIP` and `sd_read20_CHIP` for `s3`,
+`c3` and `c6`. Each is run N times with each runner (3 by default) in alternating pairs, BEFORE then
+AFTER, then AFTER then BEFORE, so that a drift in the host's load falls on both alike.
 Each run is `python -m pytest` with `ESP32TL_RUNNER` set to the runner, `ESP32TL_IDLE_SIM_REV`
 to the esp32sim revision its `--runtime-version` gives (workloads.py makes the backend take it),
 and a pytest-embedded log directory of its own under DIR (`build/idle-skip` unless given). The
@@ -58,7 +58,16 @@ WORKLOADS = (
     *("idle_c3", "bt_c3", "wifi_c3", "idle_c6", "bt_c6", "wifi_c6"),
 )
 SD_WORKLOADS = (
-    *("sd", "sd_read20", "sd_read200", "sd_write120", "sd_240", "sd_read20_240"),
+    *(
+        "sd",
+        "sd_read20",
+        "sd_read200",
+        "sd_write120",
+        "sd_240",
+        "sd_read20_240",
+        "sd_80",
+        "sd_read20_80",
+    ),
     *(f"sd{kind}_{chip}" for chip in ("s3", "c3", "c6") for kind in ("", "_read20")),
 )
 LOG_TIME = re.compile(r"^((?:\x1b\[[\d;]*m)?[EWIDV]) \(\d+\) ")

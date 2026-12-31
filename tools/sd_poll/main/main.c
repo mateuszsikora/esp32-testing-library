@@ -3,13 +3,14 @@
  *
  *   tasks    a task of higher priority on this core and one on the other each wake every 5 ms, and an
  *            esp_timer calls back every 700 us, while ESP-IDF's sdspi driver reads slow blocks
- *   uart     a task echoes every byte of UART1 (GPIO 4 and 5, 9600 baud) while the driver reads
+ *   uart     a task echoes every byte of UART1 (UART_TX and UART_RX, 9600 baud) while the driver reads
  *   hci      a task sends the Bluetooth controller a command every 5 ms through VHCI while it reads
  *   busy     a task on the other core computes without a pause while the driver reads
  *   loop N   no driver: a loop polls the card once a turn and does N units of other work in between
  *
  * The blocks from SLOW on are the ones the test makes slow. The pins are those of ESP-IDF's sdspi
- * example on the classic ESP32. */
+ * example on each chip. On the ESP32-C3 and the ESP32-C6, which have one core, `tasks` runs nothing on
+ * another and there is no `busy`. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -30,6 +31,36 @@
 #define READS 4
 #define PERIOD_MS 5
 #define CALLBACK_US 700
+
+#if CONFIG_IDF_TARGET_ESP32
+#define PIN_CLK 14
+#define PIN_MOSI 15
+#define PIN_MISO 2
+#define PIN_CS 13
+#define UART_TX 4
+#define UART_RX 5
+#elif CONFIG_IDF_TARGET_ESP32S3
+#define PIN_CLK 2
+#define PIN_MOSI 4
+#define PIN_MISO 5
+#define PIN_CS 8
+#define UART_TX 17
+#define UART_RX 18
+#else /* the ESP32-C3 and the ESP32-C6 */
+#define PIN_CLK 5
+#define PIN_MOSI 4
+#define PIN_MISO 6
+#define PIN_CS 1
+#define UART_TX 2
+#define UART_RX 3
+#endif
+#define TWO_CORES (portNUM_PROCESSORS > 1)
+
+#if CONFIG_IDF_TARGET_ESP32
+#define BT_MODE ESP_BT_MODE_BTDM
+#else
+#define BT_MODE ESP_BT_MODE_BLE
+#endif
 
 static sdmmc_card_t card;
 static sdspi_dev_handle_t slot;
@@ -88,7 +119,7 @@ static void callback(void *arg) {
 static void run_tasks(void) {
     static grid_t same, other, timer;
     xTaskCreatePinnedToCore(ticker, "same", 3072, &same, 5, NULL, 0);
-    xTaskCreatePinnedToCore(ticker, "other", 3072, &other, 5, NULL, 1);
+    if (TWO_CORES) xTaskCreatePinnedToCore(ticker, "other", 3072, &other, 5, NULL, 1);
     esp_timer_handle_t handle;
     esp_timer_create_args_t args = {.callback = callback, .arg = &timer, .name = "sd_poll"};
     ESP_ERROR_CHECK(esp_timer_create(&args, &handle));
@@ -97,7 +128,7 @@ static void run_tasks(void) {
     read_slowly();
     esp_timer_stop(handle);
     grid_print("same_core", &same);
-    grid_print("other_core", &other);
+    if (TWO_CORES) grid_print("other_core", &other);
     grid_print("esp_timer", &timer);
 }
 
@@ -120,7 +151,7 @@ static void run_uart(void) {
     };
     ESP_ERROR_CHECK(uart_driver_install(UART_NUM_1, 256, 0, 0, NULL, 0));
     ESP_ERROR_CHECK(uart_param_config(UART_NUM_1, &config));
-    ESP_ERROR_CHECK(uart_set_pin(UART_NUM_1, 4, 5, UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE));
+    ESP_ERROR_CHECK(uart_set_pin(UART_NUM_1, UART_TX, UART_RX, UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE));
     /* else the interrupt waits for a pause of 10 characters, longer than the test's */
     ESP_ERROR_CHECK(uart_set_rx_full_threshold(UART_NUM_1, 1));
     xTaskCreatePinnedToCore(echo, "echo", 3072, NULL, 5, NULL, 0);
@@ -165,7 +196,7 @@ static void run_hci(void) {
     ESP_ERROR_CHECK(nvs_flash_init());
     esp_bt_controller_config_t config = BT_CONTROLLER_INIT_CONFIG_DEFAULT();
     ESP_ERROR_CHECK(esp_bt_controller_init(&config));
-    ESP_ERROR_CHECK(esp_bt_controller_enable(ESP_BT_MODE_BTDM));
+    ESP_ERROR_CHECK(esp_bt_controller_enable(BT_MODE));
     answered = xSemaphoreCreateBinary();
     ESP_ERROR_CHECK(esp_vhci_host_register_callback(&callbacks));
     xTaskCreatePinnedToCore(hci, "hci", 3072, trip, 5, NULL, 0);
@@ -220,7 +251,7 @@ static void run_loop(int units) {
     ESP_ERROR_CHECK(sdspi_host_remove_device(slot));
     spi_device_interface_config_t config = {
         .clock_speed_hz = 20 * 1000 * 1000,
-        .spics_io_num = 13,
+        .spics_io_num = PIN_CS,
         .queue_size = 1,
     };
     spi_device_handle_t dev;
@@ -260,9 +291,9 @@ static void run_loop(int units) {
 
 void app_main(void) {
     spi_bus_config_t bus = {
-        .mosi_io_num = 15,
-        .miso_io_num = 2,
-        .sclk_io_num = 14,
+        .mosi_io_num = PIN_MOSI,
+        .miso_io_num = PIN_MISO,
+        .sclk_io_num = PIN_CLK,
         .quadwp_io_num = -1,
         .quadhd_io_num = -1,
         .max_transfer_sz = 4000,
@@ -270,7 +301,7 @@ void app_main(void) {
     ESP_ERROR_CHECK(spi_bus_initialize(SPI2_HOST, &bus, SDSPI_DEFAULT_DMA));
     ESP_ERROR_CHECK(sdspi_host_init());
     sdspi_device_config_t device = SDSPI_DEVICE_CONFIG_DEFAULT();
-    device.gpio_cs = 13;
+    device.gpio_cs = PIN_CS;
     device.host_id = SPI2_HOST;
     ESP_ERROR_CHECK(sdspi_host_init_device(&device, &slot));
     sdmmc_host_t host = SDSPI_HOST_DEFAULT();
@@ -294,7 +325,7 @@ void app_main(void) {
     if (strcmp(line, "tasks") == 0) run_tasks();
     else if (strcmp(line, "uart") == 0) run_uart();
     else if (strcmp(line, "hci") == 0) run_hci();
-    else if (strcmp(line, "busy") == 0) run_busy();
+    else if (TWO_CORES && strcmp(line, "busy") == 0) run_busy();
     else if (strncmp(line, "loop ", 5) == 0) run_loop(atoi(line + 5));
     else printf("SDPOLL what is %s?\n", line);
     printf("SDPOLL done\n");

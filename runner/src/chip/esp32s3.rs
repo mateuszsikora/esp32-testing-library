@@ -136,6 +136,7 @@ fn cores_parked(m: &esp32s3::Machine) -> bool {
 
 impl Guest for esp32s3::Machine {
     super::follow_app!();
+    super::stall_xtensa!();
     fn cycles(&self) -> u64 {
         self.bus.cycles
     }

@@ -1088,7 +1088,10 @@ tick before it, which is `bus.cycles()` at the register write that starts it
 delay passes only between transactions, as a firmware's driver polls: ESP-IDF's `sdspi` polls a busy
 card one byte per transaction until its timeout, `esp_timer_get_time()` on the same clock, and gives
 up with `ESP_ERR_TIMEOUT` once it has passed (its write timeout is 5 s, its read timeout 1 s). It is
-so on every chip with a card slot, the classic ESP32, the S3, the C3 and the C6.
+so on every chip with a card slot, the classic ESP32, the S3, the C3 and the C6. With the runner's
+`--sd-stall` the guest runs nothing from such a poll to the end of the delay or of the slice
+([runner](features/runner-user.md#a-guest-that-polls-a-delayed-card)); the messages are the same, and an
+`sd_op`'s `t` moves with the guest's polls, by less than one per operation.
 
 ### 5.21 `flash_dump` and `flash_dump_ack` *ext* (#131)
 
@@ -1694,6 +1697,11 @@ it ends with the round in which an LEDC duty or an RMT level changes a pad. Only
 asks: `B` is known from then on and bounds the slices, and a slice that starts with an event
 unacknowledged asks for none. The events that ask are a `uart_tx` byte, or the byte that shows a new
 route (`uart_cfg`), a `gpio_out` and an `hci_tx`.
+
+With `--sd-stall` the guest's time also passes in stalls, which run no instruction
+([runner](features/runner-technical.md#a-guest-that-polls-a-delayed-card)). `B` and everything else that ends
+a slice bounds a stall, and the first event in one ends it as well: an LEDC duty or an RMT level that changes a
+watched pin.
 
 `latency` itself bounds a slice, while no event is unacknowledged, only where the request cannot keep
 the guest short of `t + latency`:

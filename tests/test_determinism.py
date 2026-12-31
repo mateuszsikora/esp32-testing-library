@@ -226,7 +226,12 @@ def test_spp_with_simple_pairing(
 
 @pytest.mark.app_path("../firmware/sd_remount")
 @pytest.mark.requires_mtools
-def test_sd_card_faults(board: Esp32Sim, sd_card: SdCard, console: Console, tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    "stall", [False, pytest.param(True, marks=pytest.mark.sd_card_stall)], ids=["polls", "stalls"]
+)
+def test_sd_card_faults(
+    board: Esp32Sim, sd_card: SdCard, console: Console, tmp_path: Path, stall: bool
+) -> None:
     card = sd_card.image(size_mb=32).with_text("README.TXT", "the card\n").build()
     sd_card.insert(card)
     board.power_on()

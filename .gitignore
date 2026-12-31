@@ -25,6 +25,7 @@ firmware/**/.pio/
 
 # ESP-IDF build output of the firmware under tools/
 tools/*/build*/
+tools/**/.pio/
 tools/*/sdkconfig
 tools/*/sdkconfig.old
 tools/*/dependencies.lock

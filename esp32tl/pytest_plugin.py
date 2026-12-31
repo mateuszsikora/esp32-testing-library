@@ -37,6 +37,9 @@ Every test that uses `board` on esp32sim reports the instructions its firmware r
 after its body and every fixture, so that a failure of its own is reported first
 (`InstructionBudget`).
 
+The `sd_card_stall` marker has esp32sim stall a firmware that polls the SD card while a rule of the
+test delays it (`sd_card_stall`).
+
 Every test that uses `board` gets pytest-timeout's `timeout` marker of `DEFAULT_TIMEOUT` seconds of
 wall time, unless the session or the test sets a timeout of its own: the runner waits for the test
 for as long as the body runs, so this is what ends a run that hangs.
@@ -94,6 +97,7 @@ WATCH_RESETS = "esp32tl_watch_resets"
 # The most guest instructions a test that uses `board` may run, unless its marker says otherwise.
 INSTRUCTION_BUDGET = "esp32tl_instruction_budget"
 BUDGET_MARKER = "instruction_budget"
+STALL_MARKER = "sd_card_stall"
 # The user property that carries them, for code to read.
 GUEST_INSTRUCTIONS = "guest_instructions"
 # Shows the run on the board's clock in the report of a test that passed too.
@@ -252,6 +256,19 @@ def instruction_budget(item: pytest.Item) -> InstructionBudget:
     return InstructionBudget(value, f"{BUDGET_MARKER}({value:_})" if value else "")
 
 
+def sd_card_stall(item: pytest.Item) -> bool:
+    """Whether the runner stalls the firmware of `item` while it polls an SD card that a rule of
+    the test delays: the `sd_card_stall` marker on the test, its class or its module. Raises
+    `MarkerError` for a marker with an argument. The serial backend's card is a real one, and the
+    marker does nothing there."""
+    marker = item.get_closest_marker(STALL_MARKER)
+    if marker is not None and (marker.args or marker.kwargs):
+        raise MarkerError(
+            f"{STALL_MARKER} takes no argument, not {marker.args!r} {marker.kwargs!r}"
+        )
+    return marker is not None
+
+
 def card_cache_limit(config: pytest.Config) -> int:
     """`esp32tl_card_cache_mib`, in bytes."""
     value = str(config.getini(CARD_CACHE_LIMIT)).strip()
@@ -366,6 +383,12 @@ def pytest_configure(config: pytest.Config) -> None:
         "markers",
         f"{BUDGET_MARKER}(n): the most guest instructions the test may run on esp32sim, a whole"
         f" number, or None for no budget; replaces {INSTRUCTION_BUDGET}",
+    )
+    config.addinivalue_line(
+        "markers",
+        f"{STALL_MARKER}: on esp32sim, the firmware stands still while it polls an SD card that"
+        " sd_card.delay(), or a failed read, keeps from answering, so the wait"
+        " costs next to no host CPU; not for a firmware that does other work between its polls",
     )
 
 
@@ -586,6 +609,7 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
         if "board" in getattr(item, "fixturenames", ()):
             try:
                 instruction_budget(item)
+                sd_card_stall(item)
             except MarkerError as error:
                 raise pytest.UsageError(f"{item.nodeid}: {error}") from None
         late = late_board_marker(config, item)
@@ -824,6 +848,7 @@ def board(
                 directory=request.path.parent,
                 skip=skip_at_the_test,
                 build_dir=build_dir,
+                sd_card_stall=sd_card_stall(request.node),
             )
     except BackendError as error:
         backend_failed(error, name)

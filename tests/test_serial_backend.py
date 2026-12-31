@@ -219,6 +219,20 @@ def test_the_serial_report_names_the_build_the_test_loaded(pytester: pytest.Pyte
     }
 
 
+def test_the_sd_card_stall_marker_does_nothing_on_serial(pytester: pytest.Pytester) -> None:
+    fake_build(pytester.path)
+    pytester.makeconftest(FAKE_SERIAL)
+    pytester.makepyfile("""
+        import pytest
+
+        @pytest.mark.sd_card_stall
+        def test_console(board, console):
+            board.power_on()
+            console.expect("Hello world!")
+    """)
+    run_serial(pytester).assert_outcomes(passed=1)
+
+
 def test_an_instruction_budget_does_not_apply_on_serial(pytester: pytest.Pytester) -> None:
     fake_build(pytester.path)
     pytester.makeconftest(FAKE_SERIAL)

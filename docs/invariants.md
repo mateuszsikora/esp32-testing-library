@@ -3513,3 +3513,35 @@ What the firmware shows on the ESP32-S3's RGB panel (`board.display`, protocol 5
   `runner/src/chip/tests.rs::a_watched_gpio_ends_the_run_on_the_c6`,
   `runner/src/chip/tests.rs::the_p4_tells_the_board_of_an_output_enabled_at_its_level_after_the_run`,
   `runner/src/chip/tests.rs::the_s31_tells_the_board_of_a_gpio_change_after_the_run`
+
+## A stall on a delayed SD card
+
+- **351.** With the `sd_card_stall` marker (`--sd-stall`) a guest that polls an SD card a rule delays
+  runs no instruction from one of its polls to the card's answer, the end of the slice or what comes
+  for one of its cores first. It is so after a transaction that got nothing but busy or idle bytes, at most
+  2400 CPU cycles after the last one of the same wait, stalls left out; not while another core has
+  instructions to run, an interrupt waits, masked or not, or the run is paced (`--realtime`). The millisecond
+  a read that `sd_card.fail` fails takes to its error is such a delay too. An event during a stall, a pin a device
+  changes, ends it, and the guest does not pass `t + latency` before the peer's turn. ESP-IDF's
+  `sdspi` example prints the same lines, meets the same rule hits, each within a poll per operation of where
+  it was, and leaves the same image; its driver's timeout still fails the mount. Without the marker the
+  runner gets no `--sd-stall` and runs what it ran.
+  `runner/src/card_wait/tests.rs::a_stall_follows_a_poll_at_most_the_limit_after_the_last_of_its_wait`,
+  `runner/src/card_wait/tests.rs::a_stall_is_no_time_between_two_polls`,
+  `runner/src/card_wait/tests.rs::without_the_option_no_poll_asks_for_a_stall`,
+  `runner/src/sd_card/tests.rs::a_transaction_that_only_waited_says_when_the_card_answers`,
+  `runner/src/session/tests.rs::a_guest_that_polls_a_delayed_card_is_stalled_to_its_answer`,
+  `runner/src/session/tests.rs::a_guest_with_other_work_between_two_polls_is_not_stalled`,
+  `runner/src/session/tests.rs::a_paced_run_stalls_no_guest`,
+  `runner/src/session/tests.rs::an_event_in_a_stall_ends_it_and_the_peer_has_its_turn_in_time`,
+  `runner/src/chip/tests.rs::a_classic_guest_is_stalled_to_what_comes_first`,
+  `runner/src/chip/tests.rs::an_s3_guest_is_stalled_to_what_comes_first`,
+  `runner/src/chip/tests.rs::a_c3_guest_is_stalled_to_what_comes_first`,
+  `runner/src/chip/tests.rs::a_c6_guest_is_stalled_to_what_comes_first`,
+  `runner/src/chip/tests.rs::a_classic_guest_whose_other_core_runs_is_not_stalled`,
+  `runner/src/chip/tests.rs::an_s3_guest_whose_other_core_runs_is_not_stalled`,
+  `runner/src/chip/tests.rs::the_classic_cpu_clock_scales_the_limit_of_a_stall`,
+  `tests/test_sdspi.py::test_a_stall_changes_only_what_a_delay_costs`,
+  `tests/test_sdspi.py::test_a_read_slower_than_the_driver_s_timeout_fails_the_mount_on_the_board_s_clock`,
+  `tests/test_pytest_plugin.py::test_the_sd_card_stall_marker_reaches_the_runner`,
+  `tests/test_determinism.py::test_sd_card_faults`

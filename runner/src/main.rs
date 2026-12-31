@@ -61,6 +61,7 @@
 //! `SIGTERM` at teardown, then `SIGKILL` after 5 s. With `--board`, once the connection is made,
 //! `SIGTERM` and `SIGINT` end the run with `stats` and exit 0 (protocol §9), and a second one ends
 //! the process at once, with 128 + the signal's number.
+mod card_wait;
 mod chip;
 mod cli;
 mod display;
@@ -277,7 +278,7 @@ fn run_with_board<T: Target>(
     let session = session::Session::new(
         m,
         &mut link,
-        shared,
+        shared.clone(),
         session::Options {
             end_cycle: end_cycle(opts),
             console: opts.console != cli::Console::Stdout,
@@ -291,6 +292,7 @@ fn run_with_board<T: Target>(
             card: card.clone(),
             i2c,
             realtime: opts.realtime,
+            sd_stall: opts.sd_stall,
             flash_out: opts.flash_out.as_deref(),
             hci: bt.as_ref().map(|(hci, _)| hci.clone()),
             bt_images: bt.map(|(_, images)| images),
@@ -301,6 +303,14 @@ fn run_with_board<T: Target>(
     // whatever the guest printed before the end comes out before what the runner says
     m.machine().drain_console();
     report_card(card.as_ref());
+    if opts.sd_stall {
+        let stalls = shared.borrow().card_wait.stats;
+        eprintln!(
+            "esp32tl-runner: SD card: the guest stalled {} times, for {:.6} s",
+            stalls.count,
+            protocol::ns(stalls.cycles) as f64 / 1e9
+        );
+    }
     // Retain upstream's radio diagnostics, including why a virtual station never joined.
     // Its private network is inactive in relay mode, so do not print that network's counters.
     if opts.wifi.is_some() {
@@ -330,7 +340,8 @@ fn run_with_board<T: Target>(
             format!("esp32sim could not start the guest's Bluetooth controller: {line}")
         }
     };
-    // tools/idle_skip/measure.py reads this line: a change to its format changes its `END` too
+    // tools/idle_skip/measure.py and tools/sd_poll/compare.py read this line: a change to its
+    // format changes their `END` too
     eprintln!(
         "esp32tl-runner: end: {cause} at {:.6} s ({:.1} s wall, {} resets, {} turns, {} instructions, {} slices, {:.2} s user CPU, {} blocks compiled)",
         m.machine_ref().seconds(),

@@ -2,7 +2,8 @@
 board profile's slot (plan M7): the test prepares a FAT image with mtools, the example mounts it
 over SPI, writes, renames and reads its files, and the test reads them back from the image with
 mtools. The same on the ESP32-S3, the ESP32-C3 and the ESP32-C6, whose SD SPI driver reads through
-GP-SPI RX DMA, with a fault rule of each kind on the card there too. Also what the card's fault
+GP-SPI RX DMA, with a fault rule of each kind on the card there too, and with the `sd_card_stall`
+marker (invariant 351). Also what the card's fault
 rules do to the example on the classic ESP32, and what a test that uses the `sd_card` fixture out
 of order sees. Needs `make firmware` (sdspi, and its builds for the three chips) and mtools.
 """
@@ -10,9 +11,11 @@ of order sees. Needs `make firmware` (sdspi, and its builds for the three chips)
 import itertools
 import json
 import os
+import re
 import subprocess
 from collections.abc import Sequence
 from pathlib import Path
+from xml.etree import ElementTree
 
 import pytest
 
@@ -294,10 +297,80 @@ def test_a_rule_that_observes_changes_nothing_the_firmware_sees(
     assert observed["faulted"] == sum(len(op) for op in hits.values())
 
 
-def test_a_read_slower_than_the_driver_s_timeout_fails_the_mount_on_the_board_s_clock(
-    tmp_path: Path, board: Esp32Sim, sd_card: SdCard, console: Console
-) -> None:
-    image = fat_image(tmp_path / "card.img")
+def check_stall(pytester: pytest.Pytester, tmp_path: Path, chip: str) -> None:
+    """The example run twice on the same image with every read 20 ms late, without and with the
+    `sd_card_stall` marker: the same console, hits and image, each no later or earlier than a
+    poll per read, for a third of the instructions at most."""
+    build = "build" if chip == "esp32" else f"build-{chip}"
+    if not (SDSPI / build / "esp32tl-built").is_file():
+        pytest.fail(f"{SDSPI}/{build} holds no finished build: run make firmware", pytrace=False)
+    board = ROOT / "tests" / "boards" / f"esp32-{chip.removeprefix('esp32')}-sd.toml"
+    profile = '"esp32-devkitc"' if chip == "esp32" else f"path={str(board)!r}"
+    source = fat_image(tmp_path / "card.img", {"foo.txt": b"from the test\n"})
+    out = tmp_path / "out"
+    out.mkdir()
+    pytester.makepyfile(
+        test_stall=f"""
+        import json
+        import shutil
+
+        import pytest
+
+        from esp32tl.units import ms
+
+        pytestmark = [
+            pytest.mark.app_path({str(SDSPI)!r}, build_dir={build!r}),
+            pytest.mark.board_profile({profile}),
+        ]
+
+        @pytest.mark.parametrize(
+            "name", ["polls", pytest.param("stalls", marks=pytest.mark.sd_card_stall)]
+        )
+        def test_the_example(board, sd_card, console, tmp_path, name):
+            image = shutil.copyfile({str(source)!r}, tmp_path / "card.img")
+            sd_card.insert(image)
+            slow = sd_card.delay("read", ms(20))
+            board.power_on()
+            console.expect_exact("example: Card unmounted", timeout={TIMEOUT})
+            shutil.copyfile(image, {str(out)!r} + f"/{{name}}.img")
+            result = {{
+                "console": [[line.at.ns, line.text] for line in console.lines()],
+                "hits": [[h.at.ns, h.blocks.start, len(h.blocks)] for h in slow.hits],
+            }}
+            with open({str(out)!r} + f"/{{name}}.json", "w") as file:
+                json.dump(result, file)
+        """
+    )
+    report = pytester.path / "report.xml"
+    result = pytester.runpytest_subprocess("-p", "no:cacheprovider", "--junitxml", str(report))
+    result.assert_outcomes(passed=2)
+    polls, stalls = (json.loads((out / f"{n}.json").read_text()) for n in ("polls", "stalls"))
+    assert (out / "stalls.img").read_bytes() == (out / "polls.img").read_bytes()
+    # ESP-IDF's log lines carry the milliseconds they were printed at
+    lines = [
+        [re.sub(r"\(\d+\)", "", text) for _, text in run["console"]] for run in (polls, stalls)
+    ]
+    assert lines[1] == lines[0]
+    assert [hit[1:] for hit in stalls["hits"]] == [hit[1:] for hit in polls["hits"]]
+    poll = 16_000 * len(polls["hits"])
+    for kind in ("console", "hits"):
+        moved = [abs(a[0] - b[0]) for a, b in zip(polls[kind], stalls[kind], strict=True)]
+        assert max(moved) <= poll, moved
+    [ran, stalled] = (
+        int(p.attrib["value"])
+        for p in ElementTree.parse(report).iter("property")
+        if p.get("name") == "guest_instructions"
+    )
+    assert stalled < ran / 3
+
+
+def test_a_stall_changes_only_what_a_delay_costs(pytester: pytest.Pytester, tmp_path: Path) -> None:
+    check_stall(pytester, tmp_path, "esp32")
+
+
+def check_read_timeout(image: Path, board: Esp32Sim, sd_card: SdCard, console: Console) -> None:
+    """The example with its first read later than the driver waits for it."""
+    fat_image(image)
     before = image.read_bytes()
     sd_card.insert(image)
     slow = sd_card.delay("read", seconds(1.5), count=1)
@@ -309,6 +382,15 @@ def test_a_read_slower_than_the_driver_s_timeout_fails_the_mount_on_the_board_s_
     [timeout] = console.lines("sdmmc_read_blocks failed \\(0x107\\)")
     assert seconds(1) <= timeout.at - first.at < seconds(1.01)
     assert image.read_bytes() == before
+
+
+@pytest.mark.parametrize(
+    "stall", [False, pytest.param(True, marks=pytest.mark.sd_card_stall)], ids=["polls", "stalls"]
+)
+def test_a_read_slower_than_the_driver_s_timeout_fails_the_mount_on_the_board_s_clock(
+    tmp_path: Path, board: Esp32Sim, sd_card: SdCard, console: Console, stall: bool
+) -> None:
+    check_read_timeout(tmp_path / "card.img", board, sd_card, console)
 
 
 def check_failed_boot_sector(
@@ -461,6 +543,17 @@ def on_chip(chip: str) -> type:
             self, tmp_path: Path, board: Esp32Sim, sd_card: SdCard, console: Console
         ) -> None:
             check_read_delays(tmp_path / "card.img", board, sd_card, console)
+
+        def test_a_stall_changes_only_what_a_delay_costs(
+            self, pytester: pytest.Pytester, tmp_path: Path
+        ) -> None:
+            check_stall(pytester, tmp_path, chip)
+
+        @pytest.mark.sd_card_stall
+        def test_a_stalled_driver_still_times_out(
+            self, tmp_path: Path, board: Esp32Sim, sd_card: SdCard, console: Console
+        ) -> None:
+            check_read_timeout(tmp_path / "card.img", board, sd_card, console)
 
         def test_rules_that_observe_report_what_the_example_reads_and_writes(
             self, tmp_path: Path, board: Esp32Sim, sd_card: SdCard, console: Console

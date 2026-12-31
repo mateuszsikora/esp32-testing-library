@@ -2146,3 +2146,192 @@ fn the_s31_tells_the_board_of_a_gpio_change_after_the_run() {
         .cycle();
     assert!(at > 3_000 && at < ms / 2, "at {at} of {ms}");
 }
+
+/// `Guest::stall_until` on each chip with an SD card slot, its first core running code: the time
+/// passes to the cycle asked for, or to what comes for the guest first, and no instruction runs.
+/// `$timer` arms the chip's SYSTIMER, or on the classic chip TIMG0's timer 0, to interrupt the core
+/// 1 ms on, at a line of the core that `$line` enables; `$pend` makes an interrupt wait that
+/// the core masks for now.
+macro_rules! stall_test {
+    ($name:ident, $machine:ty, $timer:expr, $pend:expr) => {
+        #[test]
+        fn $name() {
+            let ms = <$machine as Target>::PROFILE.cpu_hz / 1000;
+            let new = || {
+                let mut m = <$machine as Target>::new(4 << 20);
+                m.bus.tick(1000);
+                m
+            };
+            let mut m = new();
+            let (from, ran) = (Guest::cycles(&m), Guest::instructions(&m));
+            Guest::stall_until(&mut m, from + 3 * ms);
+            let to = Guest::cycles(&m);
+            // the classic bus ticks in CPU cycles, up to 6 bus cycles each
+            assert!((from + 3 * ms..from + 3 * ms + 6).contains(&to), "{to}");
+            // a cycle that has passed moves nothing, nor does anything once a stop is asked for
+            Guest::stall_until(&mut m, from);
+            assert_eq!(Guest::cycles(&m), to);
+            m.stop_request().request();
+            Guest::stall_until(&mut m, to + ms);
+            assert_eq!(Guest::cycles(&m), to);
+            assert!(m.stop_request().is_requested(), "left for the run loop");
+
+            let timer: fn(&mut $machine) = $timer;
+            let mut m = new();
+            timer(&mut m);
+            let from = Guest::cycles(&m);
+            Guest::stall_until(&mut m, from + 3 * ms);
+            let at = Guest::cycles(&m) - from;
+            assert!((ms - 100..ms + 600).contains(&at), "{at} of {ms}");
+            // the interrupt it raised waits for the guest
+            Guest::stall_until(&mut m, from + 3 * ms);
+            assert_eq!(Guest::cycles(&m) - from, at);
+
+            let pend: fn(&mut $machine) = $pend;
+            let mut m = new();
+            pend(&mut m);
+            assert!(!emu_core::Core::irq_pending(&m.cores[0]), "masked");
+            let from = Guest::cycles(&m);
+            Guest::stall_until(&mut m, from + 3 * ms);
+            assert_eq!(Guest::cycles(&m), from, "an interrupt waits");
+
+            // a core asleep in `waiti` or `wfi` polls nothing
+            let mut m = new();
+            m.cores[0].waiting = true;
+            let from = Guest::cycles(&m);
+            Guest::stall_until(&mut m, from + 3 * ms);
+            assert_eq!(Guest::cycles(&m), from, "no core runs");
+            assert_eq!(Guest::instructions(&m), ran);
+        }
+    };
+}
+
+/// SYSTIMER's comparator 0 at `base`, one shot 16,000 of its 16 MHz ticks on.
+macro_rules! systimer {
+    ($m:expr, $base:expr) => {
+        for (offset, value) in [(0x00, 1 << 30 | 1 << 24), (0x64, 1)] {
+            $m.bus.write32($base + offset, value).unwrap();
+        }
+        let now = $m.bus.periph.systimer.unit[0] as u32;
+        for (offset, value) in [(0x20, now + 16_000), (0x50, 1)] {
+            $m.bus.write32($base + offset, value).unwrap();
+        }
+    };
+}
+stall_test!(
+    a_classic_guest_is_stalled_to_what_comes_first,
+    ::esp32::Machine,
+    |m| {
+        // CCOMPARE0, 1 ms on at the 40 MHz the CPU has from reset, and CCOMPARE1 before it, off
+        m.cores[0].intenable = 1 << 6;
+        m.cores[0].ccompare[0] = m.cores[0].ccount.wrapping_add(40_000);
+        m.cores[0].ccompare[1] = m.cores[0].ccount.wrapping_add(10_000);
+    },
+    |m| {
+        // a software interrupt under PS.INTLEVEL
+        m.cores[0].ps = 3;
+        m.cores[0].intenable = 1 << 7;
+        m.cores[0].interrupt = 1 << 7;
+    }
+);
+stall_test!(
+    an_s3_guest_is_stalled_to_what_comes_first,
+    ::esp32s3::Machine,
+    |m| {
+        // INTERRUPT_CORE0: SYSTIMER target 0 to the core's line 1
+        let source = ::esp32s3::periph::SRC_SYSTIMER_T0 as u32;
+        m.bus.write32(0x600c_2000 + source * 4, 1).unwrap();
+        m.cores[0].intenable = 1 << 1;
+        systimer!(m, 0x6002_3000);
+    },
+    |m| {
+        m.cores[0].ps = 3;
+        m.cores[0].intenable = 1 << 7;
+        m.cores[0].interrupt = 1 << 7;
+    }
+);
+stall_test!(
+    a_c3_guest_is_stalled_to_what_comes_first,
+    ::esp32c3::Machine,
+    |m| {
+        m.bus.periph.intc.map[::esp32c3::periph::src::SYSTIMER_T0] = 3;
+        m.bus.periph.intc.lines.enable = 1 << 3;
+        m.bus.periph.intc.lines.pri[3] = 1;
+        systimer!(m, 0x6002_3000);
+    },
+    |m| {
+        // a line at the threshold, as in ESP-IDF's critical section
+        m.bus.periph.intc.lines.enable = 1 << 3;
+        m.bus.periph.intc.lines.pri[3] = 1;
+        m.bus.periph.intc.lines.thresh = 4;
+        m.bus.periph.intc.lines.edge_pending = 1 << 3;
+    }
+);
+stall_test!(
+    a_c6_guest_is_stalled_to_what_comes_first,
+    ::esp32c6::Machine,
+    |m| {
+        m.bus.periph.intmtx.map[::esp32c6::periph::src::SYSTIMER_T0] = 3;
+        m.bus.periph.intc.lines.enable = 1 << 3;
+        m.bus.periph.intc.lines.pri[3] = 1;
+        systimer!(m, 0x6000_a000);
+    },
+    |m| {
+        m.bus.periph.intc.lines.enable = 1 << 3;
+        m.bus.periph.intc.lines.pri[3] = 1;
+        m.bus.periph.intc.lines.thresh = 4;
+        m.bus.periph.intc.lines.edge_pending = 1 << 3;
+    }
+);
+
+/// `$start` lets the second core out of reset, its clock on.
+macro_rules! second_core_test {
+    ($name:ident, $machine:ty, $start:expr) => {
+        #[test]
+        fn $name() {
+            let mut m = <$machine as Target>::new(4 << 20);
+            for (address, value) in $start {
+                m.bus.write32(address, value).unwrap();
+            }
+            let from = Guest::cycles(&m);
+            Guest::stall_until(&mut m, from + 100_000);
+            assert_eq!(Guest::cycles(&m), from, "the other core runs");
+            // asleep, it keeps its cycle counter with the clock, and its own timer ends a stall
+            m.cores[1].waiting = true;
+            let count = m.cores[1].ccount;
+            Guest::stall_until(&mut m, from + 60_000);
+            let moved = m.cores[1].ccount - count;
+            assert_eq!(u64::from(moved), SocBus::cpu_cycles_for_bus(&m.bus, 60_000));
+            m.cores[1].intenable = 1 << 6;
+            m.cores[1].ccompare[0] = m.cores[1].ccount + 1_000;
+            Guest::stall_until(&mut m, from + 120_000);
+            assert_eq!(m.cores[1].ccount - count, moved + 1_000);
+        }
+    };
+}
+second_core_test!(
+    a_classic_guest_whose_other_core_runs_is_not_stalled,
+    ::esp32::Machine,
+    [(0x3ff0_0030, 1), (0x3ff0_002c, 0)]
+);
+second_core_test!(
+    an_s3_guest_whose_other_core_runs_is_not_stalled,
+    ::esp32s3::Machine,
+    [(0x600c_0000, 2)]
+);
+
+/// `Guest::bus_cycles` follows the classic chip's CPU clock, whose bus counts 240 MHz; the others'
+/// have one CPU clock in esp32sim, their bus's.
+#[test]
+fn the_classic_cpu_clock_scales_the_limit_of_a_stall() {
+    let mut m = <::esp32::Machine as Target>::new(4 << 20);
+    assert_eq!(Guest::bus_cycles(&m, 2_400), 6 * 2_400, "XTAL, at reset");
+    // RTC_CNTL_CLK_CONF: SOC_CLK_SEL to the PLL; DPORT_CPU_PER_CONF: its CPUPERIOD_SEL
+    m.bus.write32(0x3ff4_8070, 1 << 27).unwrap();
+    for (select, cycles) in [(0, 7_200), (1, 3_600), (2, 2_400)] {
+        m.bus.write32(0x3ff0_003c, select).unwrap();
+        assert_eq!(Guest::bus_cycles(&m, 2_400), cycles);
+    }
+    let s3 = <::esp32s3::Machine as Target>::new(4 << 20);
+    assert_eq!(Guest::bus_cycles(&s3, 2_400), 2_400);
+}
