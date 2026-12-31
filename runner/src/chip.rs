@@ -213,15 +213,15 @@ pub(crate) fn ap_leave(link: &mut esp_soc::wifi::StationLink, now_us: u64) -> bo
 }
 
 /// How esp32sim's `[ble]` lines begin when it could not start the guest's Bluetooth controller,
-/// at the pin, `b198e6e`: a line that begins with one of these ends a run under `--bt`
+/// at the pin, `cb4bdb4`: a line that begins with one of these ends a run under `--bt`
 /// (`Guest::take_bt_line`, protocol §9). The guest's `esp_bt_controller_init` has had an error
 /// then, and goes on with no controller.
 ///
 /// The classic ESP32, the S3 and the C3, `esp-soc/src/ble/vhci.rs`: `install`'s three refusals
 /// (`:187`, `:191`, `:197`) and the errors of its three `load_bytes` (`:201-203`), the bus's
-/// `load: address {a:#010x} not mapped` (`esp32/src/bus.rs:656`, `esp32s3/src/bus.rs:726`,
+/// `load: address {a:#010x} not mapped` (`esp32/src/bus.rs:678`, `esp32s3/src/bus.rs:768`,
 /// `esp32c3/src/bus.rs:541`) or on the classic chip's PSRAM `load: address {a:#010x}: {fault:?}`
-/// (`esp32/src/bus.rs:651`), all of which the `Init` hook notes (`:258-261`); and the `Created`
+/// (`esp32/src/bus.rs:673`), all of which the `Init` hook notes (`:258-261`); and the `Created`
 /// hook's `controller task creation failed: {arg:#x}` (`:271`). The C6, `esp32c6/src/ble.rs`:
 /// `install`'s two refusals (`:244`, `:246`), which the `Init` hook notes (`:469-471`), and
 /// `init_next`'s `native initialization step {step} failed: {result:#x}` (`:264`), and for a
@@ -256,7 +256,7 @@ pub fn bt_controller_failed(line: &str) -> bool {
 /// over the function's code (`install`: `esp-soc/src/ble/vhci.rs:182-205` on the VHCI chips,
 /// `esp32c6/src/ble.rs:242-252` on the C6), which the guest never wrote. `patch` is what
 /// `SocBus::flash_patch` gives: the offset of the trampoline and the code it covers, which every
-/// chip with a trampoline keeps in its `Ble::original_flash` (`esp32/src/soc.rs:177`,
+/// chip with a trampoline keeps in its `Ble::original_flash` (`esp32/src/soc.rs:204`,
 /// `esp32s3/src/soc.rs:162`, `esp32c3/src/soc.rs:138`, `esp32c6/src/soc.rs:125`).
 pub(crate) fn flash_without_trampoline<'a>(
     flash: &'a [u8],

@@ -299,7 +299,9 @@ impl BoardModel for SocketBoard {
     /// deadline (`uart_rx`).
     /// The far future, not `None`: on the C3 and the C6 esp32sim takes a board on UART pins that
     /// names no deadline for one that may answer at any cycle, and steps through idle time 64 cycles
-    /// at a time (`untimed_uart_board`, `esp32c3/src/soc.rs`, mikroverk/esp32sim#526).
+    /// at a time (`untimed_uart_board`, `esp32c3/src/soc.rs`, mikroverk/esp32sim#526). On the classic
+    /// ESP32 such a board keeps a lone busy core to single rounds (`run_ahead_limit`,
+    /// `esp32/src/soc.rs:164-175`, mikroverk/esp32sim#542).
     fn next_deadline(&self) -> Option<VirtualCycle> {
         Some(VirtualCycle::MAX)
     }

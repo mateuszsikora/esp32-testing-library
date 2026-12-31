@@ -1958,6 +1958,118 @@ event_stop_test!(
     core => |r, v| core.x[r as usize] = v
 );
 
+/// The classic chip's lone busy core runs over many scheduling rounds in one go and closes them in one
+/// step (`Machine::vq_max`, mikroverk/esp32sim#542). What the runner relies on between two slices
+/// stays as in single rounds, `vq_max` 1.
+mod long_runs {
+    use super::*;
+    use crate::event_stop::{EventStop, STOP_WITHIN};
+    use crate::socket_board::{Shared, SocketBoard};
+
+    const ENTRY: u32 = 0x4008_0000;
+    const MS: u64 = ::esp32::periph::CPU_HZ / 1000;
+
+    /// The harness's board on a chip whose core 0 runs `program`, core 1 held in reset as a boot
+    /// leaves it, at the 40 MHz of the XTAL.
+    fn busy(rounds: u64, program: &[u8]) -> (::esp32::Machine, Shared) {
+        let mut m = <::esp32::Machine as Target>::new(4 << 20);
+        m.vq_max = rounds;
+        let shared = Shared::default();
+        let board = SocketBoard::new(shared.clone(), None);
+        Target::install_board(&mut m, Some(Box::new(board)));
+        m.bus.load_bytes(ENTRY, program).unwrap();
+        m.cores[0].pc = ENTRY;
+        (m, shared)
+    }
+
+    /// A watched GPIO set in the middle of a long run: the core stops in front of the register, so the
+    /// write is made in a round of its own, and `run` returns at that round's end, within
+    /// `STOP_WITHIN` of the event and not at the end of up to 1024 rounds.
+    #[test]
+    fn a_board_event_ends_one_within_a_round_on_the_esp32() {
+        const GPIO: u32 = 0x3ff4_4000;
+        let run = |rounds: u64| {
+            let (mut m, shared) = busy(rounds, &XTENSA_SET);
+            shared.borrow_mut().watch = 1 << 5;
+            m.bus.write32(GPIO + 0x24, 1 << 5).unwrap(); // GPIO_ENABLE_W1TS
+            shared.borrow_mut().log.clear();
+            let events = EventStop::new(Guest::stop_request(&m).expect("a request"));
+            shared.borrow_mut().events = events.clone();
+            for (register, value) in [(2, GPIO + 0x08), (3, 1 << 5), (4, 3_000)] {
+                m.cores[0].set_ar(register, value);
+            }
+            events.arm(true);
+            assert!(matches!(Guest::run_until(&mut m, MS), Stop::Requested));
+            let [quanta, at_a_register] = [1, 2].map(|i| m.vq_stats[i]);
+            if rounds > 1 {
+                assert!(quanta > 50, "{quanta} rounds in long runs");
+                assert!(at_a_register > 0, "none stopped at a register");
+            } else {
+                assert_eq!(quanta, 0);
+            }
+            let log = std::mem::take(&mut shared.borrow_mut().log);
+            (log, Guest::cycles(&m), Guest::instructions(&m))
+        };
+        let single = run(1);
+        assert_eq!(run(1024), single);
+        let (log, stopped, _) = single;
+        let [event] = &log[..] else { panic!("{log:?}") };
+        let at = event.cycle();
+        assert!(at < MS / 2, "mid slice, at {at} of {MS}");
+        assert!(
+            (at..=at + STOP_WITHIN).contains(&stopped),
+            "{at}: {stopped}"
+        );
+    }
+
+    /// The receive timeout of a byte the run loop put in UART1's FIFO between two slices, at 9600 baud
+    /// with ESP-IDF's threshold, 13 units of 8 bit times: a long run ends where it is due, so its
+    /// interrupt takes the busy core at the cycle it does in single rounds.
+    #[test]
+    fn a_byte_s_receive_timeout_interrupts_one_when_it_is_due_on_the_esp32() {
+        const UART1: u32 = 0x3ff5_0000;
+        const VECTORS: u32 = ENTRY + 0x1000;
+        const SPIN: [u8; 3] = [0x06, 0xff, 0xff]; // j .
+        let byte = 5 * MS;
+        let run = |rounds: u64| {
+            let (mut m, _) = busy(rounds, &SPIN);
+            for (at, value) in [
+                (UART1 + 0x14, 8333 | 5 << 20),
+                (UART1 + 0x20, 1 << 27),
+                (UART1 + 0x24, 1 << 31 | 13 << 24 | 120),
+                (UART1 + 0x0c, 1 << 8),    // INT_ENA: RXFIFO_TOUT
+                (0x3ff0_0104 + 4 * 35, 1), // DPORT_PRO_UART1_INTR_MAP: CPU interrupt 1
+            ] {
+                m.bus.write32(at, value).unwrap();
+            }
+            // the level-1 vectors: rsr a2, ccount; j .
+            for vector in [0x300, 0x340] {
+                let handler = [&[0x20, 0xea, 0x03][..], &SPIN].concat();
+                m.bus.load_bytes(VECTORS + vector, &handler).unwrap();
+            }
+            let core = &mut m.cores[0];
+            (core.vecbase, core.ps, core.intenable) = (VECTORS, 0, 1 << 1);
+            core.set_ar(2, 0);
+            assert!(matches!(Guest::run_until(&mut m, byte), Stop::Halted));
+            Guest::uart_receive(&mut m, 1, b'x');
+            for slice in 6..=30 {
+                assert!(matches!(Guest::run_until(&mut m, slice * MS), Stop::Halted));
+            }
+            assert_eq!(m.vq_stats[1] > 1000, rounds > 1, "{:?}", m.vq_stats);
+            // CCOUNT at 40 MHz, on the bus's 240 MHz
+            (u64::from(m.cores[0].get_ar(2)) * 6, Guest::instructions(&m))
+        };
+        let single = run(1);
+        assert_eq!(run(1024), single);
+        let due = byte + 104 * 1000 * MS / 9600;
+        assert!(
+            (due - 6..=due + 2 * STOP_WITHIN).contains(&single.0),
+            "interrupted at {}, due at {due}",
+            single.0
+        );
+    }
+}
+
 /// esp32sim's P4 tells the board no output enabled at the level the pad already had: the board hears
 /// of it once `run` has returned, at the end of the slice, so no callback can end `run` there and
 /// `latency` bounds the slices (`Session::stopped_by_events`).

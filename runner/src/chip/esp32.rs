@@ -14,7 +14,7 @@ pub const PROFILE: Profile = Profile {
     cpu_hz: esp32::periph::CPU_HZ,
     // 0 to 39 but 24 and 28 to 31, as the board profiles have them (`esp32tl/boards`, `GPIOS`).
     // esp32sim's `gpio_state` also leaves out GPIO 20, which only some packages bond
-    // (`esp32/src/soc.rs:260`), but its `set_input` takes a level there; it ignores one on 40
+    // (`esp32/src/soc.rs:287`), but its `set_input` takes a level there; it ignores one on 40
     // and above (`esp32/src/periph.rs:413-416`).
     gpios: ((1 << 40) - 1) & !(1 << 24 | 0xf << 28),
     // GPIO 34 to 39

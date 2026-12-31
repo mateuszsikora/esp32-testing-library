@@ -20,7 +20,7 @@ from esp32tl.report import RunLog
 from esp32tl.sources.replay import ReplayError
 from esp32tl.tap import Tap, sha256, utc_time
 
-HELLO = RunnerHello(2, "esp32", "emulated-fifo-write", "b198e6ee32924bc052026513141861bb2e470c58")
+HELLO = RunnerHello(2, "esp32", "emulated-fifo-write", "cb4bdb4c330947bb7d68f6d929421a9193b331b0")
 GNSS = Wire(tx=4, rx=5, baud=9600)
 CLOCK = "emulated-fifo-write"
 S = 1_000_000_000

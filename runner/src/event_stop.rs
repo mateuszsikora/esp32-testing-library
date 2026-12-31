@@ -11,7 +11,11 @@ use std::rc::Rc;
 /// The most bus cycles `run` goes on past the event that asked it to stop: the rest of a round of
 /// 64 instructions (`QUANTUM`, `esp-soc/src/machine.rs:191`), one CPU cycle each, and a CPU cycle
 /// is at most 6 bus cycles, on the classic ESP32 at its 40 MHz XTAL (`cpu_scale_half`,
-/// `esp32/src/periph.rs:1223-1228`). A `latency` no longer than this still bounds the slices.
+/// `esp32/src/periph.rs:1223-1228`). The classic chip's lone busy core may run over many rounds in one
+/// go (mikroverk/esp32sim#542), but not past an event: it stops in front of a register access or a VHCI
+/// hook, which then has a single round, and it ends with the round in which a device changes a pad of
+/// itself, an LEDC duty at its wrap or an RMT level (`run_ahead_limit`, `esp32/src/soc.rs:164-175`). A
+/// `latency` no longer than this still bounds the slices.
 pub const STOP_WITHIN: u64 = 64 * 6;
 
 /// The run loop's request to be stopped at the next event, which it shares with the callbacks

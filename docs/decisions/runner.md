@@ -3,9 +3,53 @@
 Why the `esp32tl-runner` crate in `runner/`, its esp32sim pin and the link protocol it speaks
 with the harness ([`docs/protocol.md`](../protocol.md)) are the way they are.
 
+## esp32sim is pinned past long runs of a lone core on the classic ESP32
+
+Status: decided (#435)
+
+`runner/Cargo.toml` takes every esp32sim crate from `cb4bdb4c330947bb7d68f6d929421a9193b331b0`,
+the merge of mikroverk/esp32sim#553 on 2026-12-30, upstream's newest merge when the pin moved.
+`b198e6e..cb4bdb4` has four first-parent merges:
+
+- **Long runs on the classic ESP32 (#542).** With the other core asleep or held in reset, a busy core
+  runs over up to 1024 scheduling rounds of 64 instructions in one go, and the rounds are closed in one
+  step ([long runs](../features/runner-technical.md#long-runs-of-a-lone-core-on-the-classic-esp32)). It
+  is #229's entry P8 and changes nothing the guest sees. #542 also puts a board's own UART bytes in the
+  FIFO after the time of the tick, so that their receive timeout comes one round later. The runner's
+  bytes do not come from the board, so nothing moved for them.
+- **`EE.LDXQ.32` and `EE.STXQ.32` on the S3 (#551).** The load ended the run as an instruction esp32sim
+  does not implement.
+- **The S3's 16 KiB data cache (#553).** ESP-IDF adds the other 16 KiB of the cache's memory to the heap
+  of an image built with `CONFIG_ESP32S3_DATA_CACHE_16KB`; the first write there raised
+  `StoreProhibited`. No validation image or example is built so.
+- **UDP datagrams over the MTU on Windows (#550),** in esp32sim's own network, which the runner's relay
+  mode leaves off.
+
+#551 and #553 are past the merge #435 asked for. Stopping at #542 would have left the S3's own code as it
+was. It was not done because firmware that needs one of the two does not run without it.
+
+On the classic ESP32 the runner takes 32 % less host CPU for mbedTLS in software on CI's x86-64 runner and
+30 % less on an M2 Pro, and 2 to 6 % less for images that sleep most of the time. The S3 pays a little: with
+`--bt` 4 to 8 % more on x86-64 and nothing on the M2 Pro, busy 1.4 % more on the M2 Pro and within 1 % on
+x86-64 ([stage 0 findings](../stage0-findings.md#long-runs-of-a-lone-core-on-the-classic-esp32)). The M2
+Pro's cost came with #542; which merge costs x86-64 was not measured. The guest's results are the same on
+every workload.
+
+The runner needed no change. It leaves `Machine::vq_max` at esp32sim's 1024. A stop at the guest's first
+event (#424) still comes within one round of it, since a long run stops in front of what makes an event,
+and `runner/src/chip/tests.rs::long_runs` holds that and the receive timeout to the cycles of single
+rounds.
+
+The esp32sim lines the current documentation cites in files that changed were moved to where that
+code is at `cb4bdb4`. The entries below about earlier pins keep the line numbers of the revisions
+they describe.
+
 ## esp32sim is pinned past native RISC-V code on x86-64
 
-Status: decided (#433)
+Status: superseded (#435)
+
+Replaced by [the pin past long runs of a lone core](#esp32sim-is-pinned-past-long-runs-of-a-lone-core-on-the-classic-esp32).
+The following records the earlier pin.
 
 `runner/Cargo.toml` takes every esp32sim crate from `b198e6ee32924bc052026513141861bb2e470c58`,
 the merge of mikroverk/esp32sim#544 on 2026-12-30, upstream's newest merge when the pin moved.
