@@ -8,6 +8,7 @@ from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Protocol, TypeVar, runtime_checkable
 
+import esp32tl
 from esp32tl import recording
 from esp32tl.boards.capabilities import Request
 from esp32tl.interfaces import SourceError
@@ -55,6 +56,18 @@ class Supplied(Protocol):
 
     def supply(self, on: bool) -> None:
         """The board's supply went off, or came back, at the board's time now."""
+        ...
+
+
+@runtime_checkable
+class HearsResets(Protocol):
+    """A source told each reset of the chip: a model of a part whose reset line the board's EN or
+    one of the chip's pins drives, or that says something again when the chip comes back."""
+
+    def chip_reset(self, t: int, boot: "esp32tl.Boot") -> None:
+        """The chip reset at `t`, and `boot` starts there: every boot but the one at the first
+        power-on, which is no reset. What the part sends because of it comes from `poll`, from
+        `latency()` after `t` on. Raises to fail the run."""
         ...
 
 
@@ -187,12 +200,12 @@ class Uart(Interface):
     def model(self, source: S) -> S:
         """Puts `source`, a model the test wrote, at the far end: what the firmware transmits
         goes to its `receive`, and what it returns, or sends from `poll`, goes into the chip at
-        its own time, at the route's `baud` or at the rate an output gives. One that is
-        `Supplied` loses its power with the board's supply, and gets it back; one that is
-        `RateBound` or `Configured` is told the firmware's rates, and one that
-        `TakesFrameErrors` gets them, and the run goes on. A `Model` states its times in
-        `Duration`s, and the link's errors about them are in `Duration`s too (`instant`); any
-        other source in nanoseconds. Returns `source`."""
+        its own time, at the route's `baud` or at the rate an output gives. One that is `Supplied`
+        loses its power with the board's supply, and gets it back; one that `HearsResets` is told
+        each reset of the chip; one that is `RateBound` or `Configured` is told the firmware's
+        rates, and one that `TakesFrameErrors` gets them, and the run goes on. A `Model` states its
+        times in `Duration`s, and the link's errors about them are in `Duration`s too (`instant`);
+        any other source in nanoseconds. Returns `source`."""
         missing = [m for m in SOURCE_METHODS if not callable(getattr(source, m, None))]
         if missing:
             raise TypeError(
@@ -370,6 +383,12 @@ class Uart(Interface):
         sending; what it sends while the chip is off is lost."""
         if isinstance(self._driving, Supplied):
             self._driving.supply(on)
+
+    def chip_reset(self, t: int, boot: "esp32tl.Boot") -> None:
+        """The chip reset at `t`, where `boot` starts: for a model that asks. A replay or a real
+        device is not told, and keeps sending."""
+        if isinstance(self._driving, HearsResets):
+            self._driving.chip_reset(t, boot)
 
     def latency(self) -> int | None:
         return None if self._driving is None else self._driving.latency()

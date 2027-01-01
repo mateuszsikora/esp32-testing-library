@@ -653,8 +653,9 @@ class BoardLink:
         elif isinstance(message, LcdFrame):
             self.frames.append(message)
         elif isinstance(message, Reset):
-            # The interfaces need nothing of it: the board persists across it (5.5), and the
-            # routes and pins it resets come again as uart_cfg and gpio_out.
+            # The link tells no interface: the board persists across it (5.5), and the routes and
+            # pins it resets come again as uart_cfg and gpio_out. `on_reset` tells what has to know
+            # of the reset itself.
             self.resets.append(message)
             if self.on_reset is not None:
                 with calling("the board", "on_reset"):

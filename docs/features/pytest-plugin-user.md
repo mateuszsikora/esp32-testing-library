@@ -893,6 +893,7 @@ What each kind of restart keeps, on esp32sim:
 | SD card: its state | kept | kept | uninitialised: the driver mounts it again |
 | GNSS receiver model | sends on | sends on | silent while off; then sends again, with the fix the test gave it |
 | Modem model | keeps its state | keeps its state | off: PPP and its TCP sessions end; it starts again on a PWRKEY pulse, or the test's `modem.power_on()` |
+| A test's own model on a UART | goes on; its `chip_reset` tells it of the reset ([a part that restarts](#a-part-that-the-chips-reset-restarts)) | the same | goes on, also while off; its `supply` tells it of the supply, and its `chip_reset` of the reset at `power_on()` |
 | Wi-Fi station | the access point keeps its side of the link | joins a fresh access point again | joins a fresh access point again |
 | Simulated network: broker, HTTP server, DHCP | goes on | goes on | goes on |
 | The test's levels on the lines | kept | kept | kept |
@@ -907,8 +908,10 @@ holds after a reset, which is zero here. A replay or a real device at the far en
 on the board's supply, and keeps sending. Bytes that reach the chip while it is off, or after a
 reset before the firmware has set up its UART again, are lost, each such drop an `unrouted_rx`
 warning in the link's report: from a replay or a real device, and from a model too, an answer or
-a sentence that was on the line when the chip reset or the power went. Every interface of a board
-profile is on the board's supply ([board profiles](board-profiles-user.md#the-profiles-esp32tl-ships)).
+a sentence that was on the line when the chip reset or the power went. An answer that a test's own
+model has returned and that is due later than that reaches the new boot ([a part that
+restarts](#a-part-that-the-chips-reset-restarts)). Every interface of a board profile is on the
+board's supply ([board profiles](board-profiles-user.md#the-profiles-esp32tl-ships)).
 
 On [serial](serial-backend-user.md#power-on-time-and-console), `board.reset()` pulses EN through
 the adapter, and `board.reset(kind=...)` with any kind but `"en"`, `board.power_off()`,
@@ -2331,6 +2334,7 @@ def test_the_firmware_talks_to_the_test_s_model_on_its_own_uart(board):
   | Method | Called | What it is for |
   |---|---|---|
   | `supply(on)` | `board.power_off()` calls `supply(False)`, and the `power_on()` after it `supply(True)`, at the board's time. It starts with power: the first `power_on()` calls nothing | A part on the board's supply, as the GNSS receiver and the modem are. A model without it keeps going through a power cycle; what it sends while the chip is off is lost |
+  | `chip_reset(at, boot)` | At each reset of the chip, `at` its instant and `boot` the `Boot` that starts there, an `esp32tl.Boot` of both kinds of source: once for each of [`board.boots`](#resets-and-power-cycles) after the first, whether `board.reset()` of any kind, the firmware, a watchdog or a wake from deep sleep caused it. The first `power_on()` is no reset and calls nothing; a `power_on()` after a `power_off()` calls `supply(True)`, then `chip_reset` once the test waits | A part that restarts with the chip, or says something again when the chip comes back ([below](#a-part-that-the-chips-reset-restarts)) |
   | `transmitted(at, baud)` | Before each `receive` on a UART, with the rate of the transmission whose bytes `receive` gets: the firmware's UART's rate, `None` while it has none set | A part that listens at one rate and must tell that a command came at another, to ignore it or take it as garbage |
   | `configured(at, baud, transmits, receives)` | When the firmware's routes on the wire change: `transmits` whether a UART's TX reaches the route's `tx`, `receives` whether a UART's RX listens on its `rx`, `baud` the route's rate, `None` while unset; the receiving route's when two ports share the wire | A part that follows the rate the firmware receives at |
   | `frame_errors(at, count, baud)` | When `count` bytes the model sent were dropped as frame errors on the route's RX pin (the runner's `frm_err` warning, merged), `at` the first drop; `baud` is the firmware's rate there, `None` with none set | A part, or a test, that searches for the firmware's rate, or a firmware that searches for the part's. In the chip each dropped byte raises the UART's frame-error interrupt and never reaches the FIFO, which is how the firmware sees the wrong rate. Without this method a `frm_err` fails the run (below) |
@@ -2349,8 +2353,8 @@ def test_the_firmware_talks_to_the_test_s_model_on_its_own_uart(board):
   - `board.lines.level(line)`, what the firmware drives the line to: in `poll(now)`, the level
     the firmware drove up to `now`.
   - `board.now`, the instant of the link's last turn: in `poll(now)` it is `now`; in
-    `receive(at, data)`, which runs between two turns, it is the turn before, earlier than `at`.
-    Date by `at` and `now`, not by `board.now`.
+    `receive(at, data)` and `chip_reset(at, boot)`, which run between two turns, it is the turn
+    before, no later than `at`. Date by `at` and `now`, not by `board.now`.
 
   It must not call anything that waits, `board.wait`, `board.wait_until`, `board.wait_for_wake`
   or `console.expect`, nor anything that changes the run, `board.power_on`, `board.power_off` or
@@ -2378,7 +2382,7 @@ def test_the_firmware_talks_to_the_test_s_model_on_its_own_uart(board):
   | Is a `Model` behind a proxy, which is called in nanoseconds | — | `uart.aux.receive raised TypeError: unsupported operand type(s) for +: 'int' and 'Duration'`, or whatever the model's arithmetic on an `int` raises: give the route the `Model` itself, or a proxy whose `__class__` is the model's, which `isinstance` sees |
   | Returns from `receive` or `poll` something that is not a `(t, bytes)` pair or a `(t, bytes, baud)` triple, `baud` a positive `int` | `uart.aux.receive returned (2000500, b'OK'), not a (Duration, bytes) pair or a (Duration, bytes, baud) triple`; `uart.aux.poll returned (seconds(0.001), b'OK', 0), not a (Duration, bytes) pair or a (Duration, bytes, baud) triple` | `uart.aux.receive returned [1, 2], not a (t_ns, bytes) pair or a (t_ns, bytes, baud) triple`, `t` not an `int` |
   | Sends bytes the firmware's UART drops as frame errors, and has no `frame_errors` | `uart.aux sends at 9600 baud on GPIO 27, and the firmware's UART1 receives there at 115201 baud: 4 bytes dropped as frame errors (frm_err)`: of the rates the model's bytes went in at by then, the last the firmware's does not read (more than 3 % off), or the last of all; the firmware's as its UART's clock divider gives it. A warning without its count of bytes ends the run so even for a model with `frame_errors` | The same |
-  | Raises in `frame_errors`, `transmitted` or `configured` | `uart.aux.frame_errors raised ValueError: 4 bytes lost`, and so for the other two | The same |
+  | Raises in `frame_errors`, `chip_reset`, `transmitted` or `configured` | `uart.aux.frame_errors raised ValueError: 4 bytes lost`, and so for the other three | The same |
   | Stamps an answer sooner than its `latency()`, or sends before the `quiet_until()` it gave | `uart.aux sent bytes stamped 0.0020005 s in the turn at 0.0030005 s: it answered sooner than its latency, or sent past its quiet_until` | `uart.aux sent bytes stamped {t} ns in the turn at {now} ns: ...`, the rest the same |
   | Returns from `quiet_until()` what is not of its kind | `uart.aux.quiet_until returned 1.5, not a Duration` | `uart.aux.quiet_until returned 1.5, not nanoseconds` |
   | Returns from `quiet_until()` a time not after the turn | `uart.aux is quiet until 0.002 s, not after the turn at 0.002 s: what it sends by then belongs in this turn` | `uart.aux is quiet until {t} ns, not after the turn at {now} ns: ...`, the rest the same |
@@ -2387,6 +2391,37 @@ def test_the_firmware_talks_to_the_test_s_model_on_its_own_uart(board):
 - The report names it by its class, `uart.aux: the model of AtResponder; 156 bytes in, 233 out`,
   the run's log has the step `uart.aux.model(AtResponder)`, and a tap of the route records it as
   `model:AtResponder` ([taps](run-report-user.md#what-a-tap-writes)).
+
+#### A part that the chip's reset restarts
+
+`chip_reset(at, boot)` tells a model of each reset, also of the ones the firmware causes, so the
+test need not call the model after `board.reset()` or watch `board.boots` for it. It returns
+nothing: the model notes the instant, `quiet_until()` says when the part is ready again, and `poll`
+sends what it sends then. [Writing a model](../guides/writing-tests.md#writing-a-model) has one that
+prints its banner again.
+
+- What the model sends because of a reset may be stamped `latency()` after `at`, or later: the
+  board stops to ask the model no later than that, and asks its `quiet_until()` again then. A model
+  whose `latency()` is `None` may be asked at any time after the reset, and a banner it then
+  stamps before `now` ends the run.
+- Bytes that go in before the firmware has set its UART up again are lost, and counted in
+  `unrouted_rx_bytes` in the link's report.
+- What the model has returned already still goes in at its time, also after the reset: `chip_reset`
+  cannot take it back. An answer due once the firmware has set its UART up again reaches the new
+  boot, which never asked for it. A part that forgets a pending answer when it restarts keeps it
+  instead of returning it from `receive`: `quiet_until()` gives the instant it is due, `poll`
+  returns it then, and `chip_reset` drops it. Its `latency()` is still no longer than the part
+  takes to answer.
+- Which parts restart is the board's wiring, and `boot` says what kind of reset it was. A panic, a
+  watchdog, `esp_restart()` and a wake from deep sleep do not move the chip's EN pin, so a part
+  whose reset line is on EN restarts only when `boot.cause` is `POWERON_RESET`, which
+  `board.reset()` without a `kind` and `board.power_on()` give. A part held in reset by a GPIO reads
+  `board.lines.level(line)` in `poll(now)`: after a reset it is `None` until the firmware drives the
+  line again. Do not read it in `chip_reset`: there it is still what the boot that ended drove, or,
+  after a power cycle, `None`, since the chip let go of its pins when the supply went off.
+- A `board.reset()` comes with the test's next wait, as its `Boot` does. With a
+  `board.power_off()` right after it and no wait between them, `supply(False)` comes first: a
+  model on the supply that has both methods remembers that it has no power.
 
 ### The modem fixture
 
