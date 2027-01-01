@@ -413,6 +413,9 @@ What it changes for the guest:
 - **A loop of the guest's that does other work between two polls gets less of it done** if its polls are at most
   2400 CPU cycles apart, 15 µs at 160 MHz. One with more work than that in between is not stalled. Leave the
   option off for such a guest.
+- The shifts of the first point are per operation and can add up over a run, and the guest's own scheduling can turn
+  them into whole ticks and, where several of its tasks use the card, into another order of the card's operations
+  ([what that means for a test](pytest-plugin-user.md#stalling-a-firmware-that-polls-a-slow-card)).
 
 There is no stall while another core has instructions to run, while an interrupt waits, or under `--realtime`. At the
 end of the run the runner says how often it stalled the guest and for how long, `0 times` included: on stderr

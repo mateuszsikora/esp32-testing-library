@@ -1118,8 +1118,10 @@ card one byte per transaction until its timeout, `esp_timer_get_time()` on the s
 up with `ESP_ERR_TIMEOUT` once it has passed (its write timeout is 5 s, its read timeout 1 s). It is
 so on every chip with a card slot, the classic ESP32, the S3, the C3 and the C6. With the runner's
 `--sd-stall` the guest runs nothing from such a poll to the end of the delay or of the slice
-([runner](features/runner-user.md#a-guest-that-polls-a-delayed-card)); the messages are the same, and an
-`sd_op`'s `t` moves with the guest's polls, by less than one per operation.
+([runner](features/runner-user.md#a-guest-that-polls-a-delayed-card)). It adds one field, `stats.sd_stall`
+([5.9](#59-stats-ext)), and no message, and an `sd_op`'s `t` moves with the guest's polls, by less than
+one per operation, unless the guest's own scheduling makes more of that
+([pytest plugin](features/pytest-plugin-user.md#stalling-a-firmware-that-polls-a-slow-card)).
 
 ### 5.21 `flash_dump` and `flash_dump_ack` *ext* (#131)
 

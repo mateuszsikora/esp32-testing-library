@@ -1530,13 +1530,28 @@ without a pause. The runner then lets the time pass from one poll to the card's 
 an instruction, and stops for whatever else is due before that: a timer, a device, a byte the test sends. The
 firmware sees the same card, the delay is as long as before, the millisecond before the error of a read that
 `sd_card.fail` fails passes in the same way, and tasks and timers beside the driver keep
-their times. With ESP-IDF's `sdspi` example it saved 98 to 99 % of the instructions a delay adds
-([measurements](../stage0-findings.md#stalling-a-guest-that-polls-a-slow-sd-card)). What moves:
+their own times, but not the instant at which the firmware's card work lets them run. With ESP-IDF's `sdspi`
+example it saved 98 to 99 % of the instructions a delay adds
+([measurements](../stage0-findings.md#stalling-a-guest-that-polls-a-slow-sd-card)). What the stall itself moves:
 
 - a console line, or the time of a rule's hit (`CardFault.hits`), after a delayed operation, by up to a poll of the driver's per operation,
   5 to 15 µs each;
 - a timeout of the driver's own, by up to 1 ms: ESP-IDF's 1 s read timeout came between 1.0004 and 1.0011 s;
 - the number of times the firmware polls, and `guest_instructions`, which is the point.
+
+**The firmware can make more of it.** Those microseconds are per operation and can add up over a run, and the
+firmware's scheduling can amplify them. A `vTaskDelay`, or another wait rounded to a FreeRTOS tick, that starts a
+little sooner or later can end a whole tick sooner or later, 10 ms at 100 Hz. Where several tasks use the card,
+another one can then get it first, and from there on the operations can come in another order, and a hit can move by
+as long as whole operations take. The more operations a test delays, the likelier that is. The run with the marker
+and the run without it are both valid runs of that firmware, and each repeats exactly.
+
+So an assertion on which block is written when, or on how much has been sent at an instant, can pass without the
+marker and fail with it, or the other way round. What the test does at an operation it counts to, with a rule's
+`count` or a power cut at the k-th write, can meet another operation than before, and the test may still pass while
+it checks another case. Add the marker while you write the test, or check such assertions and counts again when you
+add it to a test you have. Where one test takes a position from another's hits, give both the marker or neither.
+Assert on the outcome, or on an order the firmware guarantees.
 
 **Do not use it when the firmware does other work between its polls**, in a loop of its own that looks at
 the card once a turn. If its polls are at most 2400 CPU cycles apart, 15 µs at 160 MHz, such a loop is stalled at every
