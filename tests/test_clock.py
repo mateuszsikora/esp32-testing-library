@@ -553,6 +553,7 @@ def test_what_drives_the_board_from_a_handler_names_itself(tmp_path: Path) -> No
 def drive_the_board_from_a_handler(console: Console) -> None:
     wifi = Wifi(now=lambda: 0, asked=lambda request: None)
     wifi.access_point("myssid", password="mypassword")
+    wifi.station("setup")
     lines = Lines(LILYGO.name, LILYGO.lines, lambda: 0)
     line = next(iter(LILYGO.lines["modem"]))
     calls: list[tuple[str, Callable[[], object]]] = [
@@ -560,6 +561,8 @@ def drive_the_board_from_a_handler(console: Console) -> None:
         ("console.sendline", lambda: console.sendline("help")),
         ("wifi.access_point_off", wifi.access_point_off),
         ("wifi.access_point_on", wifi.access_point_on),
+        ("wifi.station_off", wifi.station_off),
+        ("wifi.station_on", wifi.station_on),
         ("lines.drive", lambda: lines.drive(f"modem.{line}", 1)),
         ("lines.release", lambda: lines.release(f"modem.{line}")),
     ]
@@ -570,7 +573,7 @@ def drive_the_board_from_a_handler(console: Console) -> None:
             f"{name}: called from the HTTP server's handler for '/': a handler must not call the"
             " board"
         )
-    assert wifi.on_air and wifi.events == []
+    assert wifi.on_air and wifi.events == [] and list(wifi.inputs(0)) == []
 
 
 def test_a_service_that_raises_on_a_datagram_from_the_path_names_the_arrival() -> None:

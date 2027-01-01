@@ -1890,6 +1890,8 @@ Every message starts with `esp32tl-runner: `. Usage errors exit 2 and add a seco
 | `--sd-spi {spec}: the four pins must differ` | two names on one GPIO |
 | `--wifi: {error}` | esp32sim's `ApConfig::parse` refuses the spec: `invalid WiFi option '{entry}': expected key=value`, `invalid WiFi channel '{value}': expected 1 through 14`, `unknown WiFi option '{key}'`, or a bad `bssid` |
 | `--wifi: epoch sets esp32sim's own network's clock; the network here is the peer's` | `epoch=` in the spec |
+| `--wifi: bssid 00:00:00:00:00:00 names no access point` | that `bssid` in the spec: no access point has it, and the runner marks one off the air beside `--wifi-sta` with it |
+| `--wifi-sta: its MAC {mac} is the access point's BSSID` | `--wifi-sta` with a `mac` that is the `bssid` of `--wifi` |
 | `--wifi puts the peer's network behind the access point: it needs --board` | `--wifi` without `--board` |
 | `--wifi-nearby needs the access point of --wifi` | `--wifi-nearby` without `--wifi` |
 | `--wifi-nearby: {error}` | esp32sim's `BeaconAp::parse_all` refuses the specs: `invalid nearby-network option '{entry}': expected key=value`, `a nearby network needs an ssid of 1 to 32 bytes`, `more than 32 nearby networks`, `nearby networks '{a}' and '{b}' share the BSSID {bssid}`, and the like for a bad `chan`, `rssi`, `secure` or `bssid` |
@@ -2446,7 +2448,7 @@ upstream's stderr diagnostic rather than conflated with socket/ring counters; se
 `cli::Wifi::Both` is `--wifi` with `--wifi-sta`. Each chip's `Guest::wifi_access_point` attaches the
 access point (`chip::ap_on_air`) and then the station (`SocBus::attach_wifi_station`), in that order,
 because `StationLink::attach` replaces everything in the link and `attach_station` beside an access
-point (`esp-soc/src/wifi.rs:759-773`) keeps it, its network and its relay, and sets `station.host`.
+point (`esp-soc/src/wifi.rs:759-769`) keeps it, its network and its relay, and sets `station.host`.
 The runner never calls `set_nat`, which with a station attached would put the NAT behind the station.
 The relay carries the frames of the guest's station interface only, so in this mode the session:
 
@@ -2464,15 +2466,18 @@ queue; a slice of a guest that is awake lasts 1 ms at most, so none is delivered
 (`chip::ap_back`) replaces the silent one with a fresh access point in place. The link's drop counts go
 on, as the link does, so `leave` adds them to `stats.wifi` in the other modes only.
 
+The counts of the access point (`VirtualAp::stats`) pass from one to the next, without the answers taken
+back, so that esp32sim's `[emu] wifi:` line covers them all.
+
 **The station leaves and comes back.** `Input::WifiSta` goes to `switch_station`. Off calls
 `Guest::station_leaves` (`chip::station_leaves`): a deauthentication from the station to the guest's
 BSSID, reason 3, pushed into the access point's queue, whose frames reach the same radio.
 `StationLink::rx_match` marks a frame by its addresses, so the guest's MAC takes this one on its access
 point interface. A station still `Listening` has nobody to tell. `Guest::station_off`
 (`chip::station_gone`), asked at once and at every slice boundary while `sta_leaving`, waits until the
-frame has left the queue, and then replaces the station with one that never joins (`chip::absent`:
-esp32sim replaces a station but does not remove one, and an SSID over 32 bytes is no beacon's). On
-attaches a fresh station (`Guest::station_on`). `ap_leave` and `ap_back` keep the station's frame when
+frame has left the queue and prints the station's line, which would go with it (`chip::station_line`).
+The chip then replaces the station with one that never joins (`chip::absent`: esp32sim replaces a
+station but does not remove one, and an SSID over 32 bytes is no beacon's). On attaches a fresh station (`Guest::station_on`). `ap_leave` and `ap_back` keep the station's frame when
 they clear the access point's queue.
 
 `power_on_reset` attaches both and takes off what the peer had off; the reset of a powered chip leaves
@@ -2488,4 +2493,4 @@ space, then exits successfully without loading firmware. `runner/build.rs` deriv
 from Cargo.lock. The Python runtime installer checks this before executing firmware. Release
 packaging also checks Cargo.toml against the Python package version and pinned revision.
 
-Protocol v2 reports virtual station readiness from the pinned esp32sim public `StationLink::station()` API (`StaLink::Joined`, `stats.0`). The relay sends pending authentication frames before Ethernet. State transitions flush the runner Ethernet queue, future Ethernet inputs and emulator relay queues. No upstream dependency change is required.
+Protocol v2 reports virtual station readiness from the pinned esp32sim public `StationLink::station()` API (`StaLink::Joined`, `stats.0`). The relay sends pending authentication frames before Ethernet. With `--wifi-sta` alone, state transitions flush the runner Ethernet queue, future Ethernet inputs and emulator relay queues. No upstream dependency change is required.

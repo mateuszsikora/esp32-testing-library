@@ -1956,7 +1956,7 @@ that references to its number keep their meaning.
   `board.flash`, `board.nvs`, `board.write_partition`, `board.reset` and `board.power_*`, before they
   touch the board,
   `console.write`, `console.sendline`, `wifi.access_point_off()`, `access_point_on()`,
-  `lines.drive` and `lines.release`, and below them any wait on the held clock. What
+  `station_off()`, `station_on()`, `lines.drive` and `lines.release`, and below them any wait on the held clock. What
   a handler raises, `pytest.fail` and `pytest.skip` included, fails the test's wait it interrupted,
   with a note naming the handler, and leaves the client's connection up; a `pytest.fail` in a
   `connection_policy` fails the link, as its other exceptions do, instead of ending its thread.
@@ -3140,7 +3140,7 @@ clones, and rejection of serial distributed execution before accessing hardware.
   '/': a handler must not wait`; `the board's clock: …` from any wait on the clock that names
   itself nowhere above it; `board.reset: … a handler must not call the board`, and the same from
   `console.write`, `console.sendline`, `wifi.access_point_off()`, `access_point_on()`,
-  `lines.drive` and `lines.release`), gives the device
+  `station_off()`, `station_on()`, `lines.drive` and `lines.release`), gives the device
   `500 Internal Server Error`; on a board the test's wait raises the error at the next turn and
   the run goes on, and without one `on_data` raises it once the `500` is written.
   `tests/test_net_http.py::test_a_handler_answers_each_request_from_the_request`,

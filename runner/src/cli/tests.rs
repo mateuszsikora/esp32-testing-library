@@ -269,6 +269,10 @@ fn wifi_refuses_what_esp32sim_refuses_and_what_needs_another_flag() {
             "--wifi-nearby: a nearby network needs an ssid",
         ),
         (
+            "--board socket:s --wifi ssid=x,bssid=00:00:00:00:00:00",
+            "--wifi: bssid 00:00:00:00:00:00 names no access point",
+        ),
+        (
             "--board socket:s --wifi ssid=x --wifi-nearby ssid=x",
             "the access point's SSID",
         ),

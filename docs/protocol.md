@@ -614,7 +614,8 @@ the whole run:
 - `eth_rx`: `eth_rx` frames the station's link took;
 - `eth_rx_dropped`: `eth_rx` frames that came due while the access point was off the air, or that
   the runner still held when it went off (5.16), and those that came due while the board's supply
-  was off (5.17), plus queued and future inputs discarded at a virtual station transition.
+  was off (5.17), plus queued and future inputs discarded at a virtual station transition with
+  `--wifi-sta` alone.
   Frames already accepted by esp32sim and then flushed from its relay are not included;
 - `rx_dropped`: frames from the air, beacons included, that found no free descriptor in the
   station's receive ring (`StationLink::rx_dropped`).
@@ -730,7 +731,7 @@ DNS, NTP, NAT to the host) answers nothing. The example is an ARP request from t
 `24:6f:28:00:11:22`, for `10.64.0.1`, and the harness's answer from the gateway's MAC,
 `02:53:49:4d:00:02`, a millisecond later.
 
-With `--wifi-sta`, the virtual station joins the guest's SoftAP. The harness sends and receives
+With `--wifi-sta` alone (5.29 has it beside `--wifi`), the virtual station joins the guest's SoftAP. The harness sends and receives
 at the virtual station's MAC and acquires its address from the guest's DHCP server. The same
 `eth_tx` and `eth_rx` directions are relative to the guest: guest frames go out, harness frames
 go in. Frames sent before association wait at the runner queue's head until esp32sim accepts
@@ -1629,7 +1630,7 @@ switch to the state it is in already does nothing.
 
 On such a run the two roles share one radio, and one relay, which stays the access point's: every
 `eth_tx` is a frame of the guest's station interface, and every `eth_rx` goes to it. The host behind
-the virtual station is esp32sim's own (`station.host`, `esp-soc/src/wifi.rs:759-773`): it takes its
+the virtual station is esp32sim's own (`station.host`, `esp-soc/src/wifi.rs:759-769`): it takes its
 lease from the guest's DHCP server and answers ARP, and none of its frames reaches the socket. The
 peer sees the station's joins and leaves as `wifi_link`, which on such a run says nothing about the
 Ethernet frames: neither side drops one at it.

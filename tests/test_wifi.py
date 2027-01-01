@@ -85,6 +85,7 @@ def test_the_access_point_and_the_networks_around_become_the_runners_flags(
         (lambda w: w.access_point("x", channel=15), "channel 15 is not 1 to 14"),
         (lambda w: w.access_point("x", channel=True), "channel True is not 1 to 14"),
         (lambda w: w.access_point("x", bssid="02:00:00:00:00"), "not six hexadecimal octets"),
+        (lambda w: w.access_point("x", bssid="00:00:00:00:00:00"), "names no station or access"),
         (lambda w: w.nearby("y", rssi=-129), "rssi -129 is not -128 to 127 dBm"),
     ],
 )

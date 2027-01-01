@@ -596,6 +596,12 @@ fn access_point(spec: &str) -> Result<ApConfig, Error> {
             "--wifi: epoch sets esp32sim's own network's clock; the network here is the peer's",
         ));
     }
+    // no access point's, and the runner's own mark for one off the air (`chip::ap_silent`)
+    if ap.bssid == crate::chip::SILENT {
+        return Err(usage(
+            "--wifi: bssid 00:00:00:00:00:00 names no access point",
+        ));
+    }
     Ok(ap)
 }
 

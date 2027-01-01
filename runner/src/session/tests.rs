@@ -5437,6 +5437,7 @@ fn the_station_outlives_the_access_point<G: Guest>(
     sta.state = wifi::sta::StaLink::Joined;
     sta.stats.0 = 1;
     l.attach_station(sta).unwrap();
+    l.ap_mut().unwrap().stats = (3, 2, 1);
     assert!(m.wifi_leave(), "nobody joined the access point");
     let ap = link(m).ap().unwrap();
     assert_eq!((ap.cfg.ssid.as_str(), ap.next_beacon_us), ("", u64::MAX));
@@ -5460,11 +5461,15 @@ fn the_station_outlives_the_access_point<G: Guest>(
     assert_eq!(answers.len(), 2);
     let after_the_slice = |f: &wifi::AirFrame| f.at_us > 1000 + MS / 1000;
     assert!(answers.iter().all(after_the_slice));
+    assert_eq!(link(m).ap().unwrap().stats, (3, 2 + 2, 1));
     m.wifi_hush();
-    assert!(link(m).ap().unwrap().queue.is_empty());
+    let ap = link(m).ap().unwrap();
+    assert!(ap.queue.is_empty());
+    assert_eq!(ap.stats, (3, 2, 1), "what it took back is no answer");
 
     m.wifi_back(&roles);
     let ap = link(m).ap().unwrap();
+    assert_eq!(ap.stats, (3, 2, 1), "counted over the run");
     assert_eq!((ap.cfg.ssid.as_str(), ap.state), ("home", StaState::Idle));
     assert_eq!(ap.beacons.len(), 1);
     assert_eq!(m.station_state(), Some((true, 1)));

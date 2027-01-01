@@ -2330,7 +2330,7 @@ def test_joins_and_fetches_from_the_tests_server(board):
   (`wifi.access_point: an SSID has 1 to 32 bytes, '' has 0`), a WPA2 password that is not 8 to 63
   bytes (`wifi.access_point: a WPA2 password has 8 to 63 bytes`), a comma in either
   (`a comma cannot reach esp32sim's access point`), a channel outside 1 to 14, a BSSID that is not
-  six hexadecimal octets, and a network around with the access point's SSID or BSSID
+  six hexadecimal octets or is `00:00:00:00:00:00`, and a network around with the access point's SSID or BSSID
   (`wifi.nearby: 'myssid' would be the access point`). `SourceError` for a second access point
   (`wifi has its access point already: one per test`), `nearby` before `access_point`
   (`wifi.nearby: the networks around need wifi.access_point() first`), a switch or `wifi.network`

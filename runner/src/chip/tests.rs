@@ -2368,3 +2368,24 @@ fn the_classic_cpu_clock_scales_the_limit_of_a_stall() {
     let s3 = <::esp32s3::Machine as Target>::new(4 << 20);
     assert_eq!(Guest::bus_cycles(&s3, 2_400), 2_400);
 }
+
+#[test]
+fn a_station_switched_off_says_what_it_did_unless_it_heard_nothing() {
+    use esp_soc::wifi::sta::{StaConfig, VirtualSta};
+    let mut sta = VirtualSta::new(StaConfig::parse("ssid=setup").unwrap(), false);
+    assert_eq!(station_line(&sta), None);
+    sta.problem = Some("wrong passphrase".into());
+    let line = station_line(&sta).unwrap();
+    assert!(line.starts_with("[emu] wifi-sta: 'setup' Listening, 0 joins in 0 attempts"));
+    assert!(
+        line.ends_with("; wrong passphrase; then switched off by the peer"),
+        "{line}"
+    );
+    sta.problem = None;
+    (sta.attempts, sta.stats.0, sta.lease) = (2, 1, Some([192, 168, 4, 2]));
+    let line = station_line(&sta).unwrap();
+    assert!(
+        line.contains("1 joins in 2 attempts, lease 192.168.4.2"),
+        "{line}"
+    );
+}

@@ -100,8 +100,9 @@ def test_each_role_is_as_the_test_left_it_after_a_reset(
     board.wait_until(client.next_link_up(), within=seconds(10))
     # the access point off and the station on: the device finds no network, and the client again
     rejoined = client.next_link_up()
+    missing = console.line(r"^fallback: no home, reason 201$")
     restart()
-    console.expect_exact("fallback: no home, reason 201", timeout=5)
+    board.wait_until(missing, within=seconds(5))
     board.wait_until(rejoined, within=seconds(5))
     down = client.link_changes[1]
     assert (down.up, down.cause) == (

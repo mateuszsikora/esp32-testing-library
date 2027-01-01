@@ -150,7 +150,7 @@ usage: esp32tl-runner --chip CHIP --flash-at OFFSET=FILE... --max-seconds S [opt
 | `--sd-rw IMAGE` | none: an empty slot | a path, valid UTF-8, to an image file of a whole number of 512 KiB units, from 512 KiB to 2 TiB; only with `--sd-spi` |
 | `--sd-spi sclk=N,mosi=N,miso=N,cs=N` | none: no slot | the four pins in any order, each once, four different GPIOs of the chip ([Chips](#chips)); `sclk`, `mosi` and `cs` not input-only (34 to 39 on the classic ESP32) |
 | `--sd-stall` | off: the guest polls through the peer's delays | Stalls a guest that polls a card the peer delays ([below](#a-guest-that-polls-a-delayed-card)). Only with `--sd-spi` and `--board`: `--sd-stall stalls a guest that polls a card the peer delays: it needs --sd-spi and --board` (exit 2) |
-| `--wifi SPEC` | none: no access point | esp32sim's `key=value,...`, every key optional, an empty `SPEC` included: `ssid` (default `esp32sim`), `psk` (also `password` or `pass`; WPA2-PSK with it, open without), `chan` (also `channel` or `ch`; 1 to 14, default 6), `bssid` (default `02:53:49:4d:00:01`). `epoch` is refused. Only with `--board` |
+| `--wifi SPEC` | none: no access point | esp32sim's `key=value,...`, every key optional, an empty `SPEC` included: `ssid` (default `esp32sim`), `psk` (also `password` or `pass`; WPA2-PSK with it, open without), `chan` (also `channel` or `ch`; 1 to 14, default 6), `bssid` (default `02:53:49:4d:00:01`, not all zeros). `epoch` is refused. Only with `--board` |
 | `--wifi-nearby SPEC` | none | esp32sim's `key=value,...`: `ssid` (1 to 32 bytes, required), `chan` (1 to 14, default 1), `rssi` in dBm (-128 to 127, default -60), `secure` (`0` or `1`, also `false`/`true` or `no`/`yes`; default `1`), `bssid` (default: one derived from the SSID, the same every run). Repeatable, at most 32, each on a BSSID of its own and not the access point's SSID or BSSID. Only with `--wifi` |
 | `--realtime` | off: the guest runs as fast as it can | Paces the run to wall time. Only with `--board`: `--realtime paces a run for the peer's real device: it needs --board` |
 | `--flash-out PATH` | none: the flash stays in the runner | A file to write the whole flash to, created or replaced; its directory must exist. With or without `--board` |
@@ -1073,10 +1073,17 @@ esp32tl-runner: Wi-Fi access point 'SSID' bssid BSSID channel N (WPA2-PSK), its 
 
 The network on the socket is the access point's alone: `eth_tx` and `eth_rx` are the frames of the
 guest's station. The virtual station is esp32sim's own host on the guest's network, which takes a
-lease from the guest's DHCP server and answers ARP, so here `[emu] wifi-sta:` names its lease; none of its frames reaches the
-peer, which has its joins and leaves as `wifi_link`. `wifi_ap` and `wifi_sta` switch the two apart
+lease from the guest's DHCP server and answers ARP, so here `[emu] wifi-sta:` names its lease. None of its
+frames reaches the peer, which has its joins and leaves as `wifi_link`. `wifi_ap` and `wifi_sta` switch the two apart
 ([protocol, 5.29](../protocol.md#529-wifi_sta-ext-apsta)): the station stays joined while the access
 point leaves and comes back, and tells the guest when it leaves itself. `--wifi-nearby` is allowed.
+
+A station that is switched off has its `[emu] wifi-sta:` line then, with its joins, its lease and why it
+never joined, ending `; then switched off by the peer`, unless it never heard the guest's access point.
+The line at the end of the run is for the time since it was last switched on, or, with the station off,
+for what stands in its place: `'SSID (off the air, as the peer switched it)' Listening, 0 joins in 0
+attempts`. The access point's counts in `[emu] wifi:` are of the whole time since power-on.
+
 A `mac` that is the access point's BSSID is a usage error: `--wifi-sta: its MAC 02:53:49:4d:00:01 is
 the access point's BSSID`. The chips are those that have each role, the classic ESP32, the S3, the
 C3 and the C6; on the P4 and the S31 the run is refused with the reason for `--wifi`

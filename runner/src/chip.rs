@@ -191,6 +191,7 @@ pub(crate) fn ap_back(
     let ap = link
         .ap_mut()
         .expect("attached with the station beside it (`attach_wifi`)");
+    fresh.stats = ap.stats;
     fresh.queue = std::mem::take(&mut ap.queue);
     fresh.queue.retain(|f| sent_by(&f.frame, mac));
     *ap = fresh;
@@ -201,27 +202,33 @@ pub(crate) fn ap_back(
 /// an SSID no frame names, so that only a probe request gets an answer (esp32sim reads the frame's
 /// empty FCS slot as an empty SSID, so any of them), which `ap_hush` takes back before it is due.
 /// esp32sim removes an access point only together with the virtual station (`StationLink::attach`),
-/// which has to stay.
+/// which has to stay. The counts of esp32sim's line at the end of the run go on with the one that
+/// comes back (`ap_back`).
 fn ap_silent(ap: &mut esp_soc::wifi::VirtualAp) {
     let mut cfg = ap.cfg.clone();
     (cfg.ssid, cfg.bssid, cfg.psk) = (String::new(), SILENT, None);
+    let stats = ap.stats;
     *ap = esp_soc::wifi::VirtualAp::new(cfg, false);
+    ap.stats = stats;
     (ap.next_beacon_us, ap.wake_us) = (u64::MAX, u64::MAX);
 }
 
-/// The BSSID of `ap_silent`'s access point.
-const SILENT: [u8; 6] = [0; 6];
+/// The BSSID of `ap_silent`'s access point, which `cli::parse` takes for no other.
+pub(crate) const SILENT: [u8; 6] = [0; 6];
 
 /// `Guest::wifi_hush` on such a chip: takes back what the silent access point of `ap_silent`
 /// answered in the slice that ended. A probe response is due 1500 µs after its probe
 /// (`VirtualAp::on_station_tx`), and a slice of a guest that is awake lasts 1 ms at most
-/// (`Session::slice_end`), so none is delivered.
+/// (`Session::slice_end`), so none is delivered, and none counts as an answer.
 pub(crate) fn ap_hush(link: &mut esp_soc::wifi::StationLink) {
     let Some(mac) = link.station().map(|s| s.cfg.mac) else {
         return;
     };
     if let Some(ap) = link.ap_mut().filter(|ap| ap.cfg.bssid == SILENT) {
+        let answered = ap.queue.len();
         ap.queue.retain(|f| sent_by(&f.frame, mac));
+        let taken = (answered - ap.queue.len()) as u64;
+        ap.stats.1 = ap.stats.1.saturating_sub(taken);
     }
 }
 
@@ -269,7 +276,19 @@ pub(crate) fn station_gone(link: &mut esp_soc::wifi::StationLink) -> bool {
     if listening {
         ap.queue.retain(|f| !sent_by(&f.frame, mac));
     }
-    !ap.queue.iter().any(|f| sent_by(&f.frame, mac))
+    let gone = !ap.queue.iter().any(|f| sent_by(&f.frame, mac));
+    if gone && let Some(line) = link.station().and_then(station_line) {
+        eprintln!("{line}");
+    }
+    gone
+}
+
+/// esp32sim's line on a virtual station that is about to be replaced, and its counts, its lease
+/// and why it never joined with it: what the end of the run prints of one still in the link
+/// (`Target::wifi_report`). `None` for one that never heard the guest's access point.
+pub(crate) fn station_line(sta: &esp_soc::wifi::sta::VirtualSta) -> Option<String> {
+    (sta.attempts > 0 || sta.problem.is_some())
+        .then(|| format!("{}; then switched off by the peer", sta.report()))
 }
 
 /// What stands in the link for the virtual station while it is off the air: esp32sim replaces a

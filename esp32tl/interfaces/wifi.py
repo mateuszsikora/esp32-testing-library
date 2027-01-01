@@ -552,3 +552,5 @@ def _bssid(bssid: str | None, what: str, *, field: str = "bssid") -> None:
         len(p) == 2 and all(c in "0123456789abcdefABCDEF" for c in p) for p in parts
     ):
         raise ValueError(f"{what}: {field} {bssid!r} is not six hexadecimal octets")
+    if set(bssid) == {"0", ":"}:
+        raise ValueError(f"{what}: {field} {bssid!r} names no station or access point")
