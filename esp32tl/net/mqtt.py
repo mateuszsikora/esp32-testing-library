@@ -8,6 +8,7 @@ import heapq
 import struct
 from collections import deque
 from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from enum import IntEnum
 from typing import Literal, TypeVar
@@ -98,8 +99,8 @@ class ConnectionEnd:
     keepalive with nothing from it, `"takeover"` a CONNECT with the same client ID on another
     connection, `"closed"` its stream closing under it (the device's FIN or RST, `ip.reset`, the TLS
     layer under it closing, the network's TCP giving up after 15 retransmissions), `"malformed"` a
-    packet the broker could not take, `"test"` `Broker.disconnect`. `will_sent` is whether the
-    broker published the connection's Will then.
+    packet the broker could not take, `"test"` `Broker.disconnect`, or an error of the test's
+    `subscription_policy`. `will_sent` is whether the broker published the connection's Will then.
     """
 
     at: Duration
@@ -247,7 +248,9 @@ class ConnectionAttempt:
 @dataclass(frozen=True)
 class RequestedFilter:
     """One topic filter of a SUBSCRIBE or UNSUBSCRIBE. `requested_qos` is the QoS the client
-    asked for and `granted_qos` the one SUBACK gave; both are `None` in an UNSUBSCRIBE."""
+    asked for and `granted_qos` the one SUBACK gave, `None` when it gave none: the broker's
+    `subscription_policy` refused the filter, or disconnected the client. In an UNSUBSCRIBE, which
+    `SubscribeRequest.kind` tells apart, both are `None`."""
 
     filter: str
     requested_qos: int | None = None
@@ -385,6 +388,7 @@ class Broker:
         log: Callable[[str], None] = lambda line: None,
         *,
         connection_policy: Callable[[Connect], ConnackCode] | None = None,
+        subscription_policy: Callable[[str, str], bool] | None = None,
         test_error: Callable[[BaseException], None] = reraise,
     ) -> None:
         self._now = now
@@ -406,6 +410,8 @@ class Broker:
         self._subscribe_requests: list[SubscribeRequest] = []
         self._deliveries: list[Delivery] = []
         self.connection_policy = connection_policy
+        # Asked with the client ID and each topic filter of a SUBSCRIBE: whether to grant it.
+        self.subscription_policy = subscription_policy
         self.retained: dict[str, Message] = {}
         self._sessions: list[_Session] = []
         self._events: deque[Callable[[], None]] = deque()
@@ -1043,19 +1049,23 @@ class _Session:
             first, body = self.buffer[0], bytes(self.buffer[at : at + length])
             del self.buffer[: at + length]
             kind = first >> 4
-            connect = None
+            connect = subscribe = None
             try:
                 if kind == CONNECT:
                     connect = self._parse_connect(first & 0x0F, body, received_at)
+                elif kind == SUBSCRIBE:
+                    subscribe = self._parse_subscribe(first & 0x0F, body)
                 else:
                     self._handle(kind, first & 0x0F, body, received_at)
             except (ValueError, IndexError, struct.error):
                 self.broker._log("mqtt: malformed or unsupported packet, closing")
                 self._lose("malformed", received_at)
                 return
+            # Test policy errors must reach the test, not become malformed wire input.
             if connect is not None:
-                # Test policy errors must reach the test, not become malformed wire input.
                 self._connect(connect)
+            elif subscribe is not None:
+                self._subscribe(body[:2], subscribe, received_at)
             self.broker._received_packets.append(
                 ReceivedPacket(received_at, self.connection_id, self.client_id, _PACKET_KINDS[kind])
             )
@@ -1102,27 +1112,33 @@ class _Session:
             will_retain=bool(connect_flags & 0x20),
         )
 
+    @contextmanager
+    def _policy(self, name: str, at: Duration) -> Iterator[None]:
+        """Run the block as the broker's policy `name`. What it raises goes up to the test, and
+        closes the connection, unless the policy has disconnected it, with no Will: nothing of the
+        device's or the network's ended it."""
+        try:
+            with handling(f"the broker's {name}", "policy"):
+                yield
+        except (Exception, KeyboardInterrupt, SystemExit):
+            self._end("test", at=at)
+            raise
+        except BaseException as error:
+            # `pytest.fail` and `pytest.skip`: as an `Exception`, which the link turns into
+            # its failure, instead of one that would end the link's thread unanswered.
+            self._end("test", at=at)
+            raise RuntimeError(f"MQTT {name} raised {type(error).__name__}: {error}") from error
+
     def _connect(self, connect: Connect) -> None:
         broker = self.broker
         code = ConnackCode.ACCEPTED
         if not connect.client_id and not connect.clean_session:
             code = ConnackCode.IDENTIFIER_REJECTED
         elif broker.connection_policy is not None:
-            try:
-                with handling("the broker's connection_policy", "policy"):
-                    code = broker.connection_policy(connect)
+            with self._policy("connection_policy", connect.at):
+                code = broker.connection_policy(connect)
                 if not isinstance(code, ConnackCode):
                     raise TypeError("MQTT connection_policy must return a ConnackCode")
-            except (Exception, KeyboardInterrupt, SystemExit):
-                self._end()
-                raise
-            except BaseException as error:
-                # `pytest.fail` and `pytest.skip`: as an `Exception`, which the link turns into
-                # its failure, instead of one that would end the link's thread unanswered.
-                self._end()
-                raise RuntimeError(
-                    f"MQTT connection_policy raised {type(error).__name__}: {error}"
-                ) from error
         stored = broker._states.get(connect.client_id)
         session_present = (
             code == ConnackCode.ACCEPTED
@@ -1199,8 +1215,65 @@ class _Session:
             )
             self._resume()
 
+    def _parse_subscribe(self, flags: int, body: bytes) -> list[tuple[str, int]]:
+        """The topic filters of a SUBSCRIBE, each with the QoS it asks for. The whole packet is
+        parsed before anything is done with it: a malformed one subscribes to nothing."""
+        if flags != 2:
+            raise ValueError("invalid MQTT flags")
+        if not self.connected:
+            raise ValueError("CONNECT must come first")
+        if len(body) < 5 or body[:2] == b"\0\0":
+            raise ValueError("empty SUBSCRIBE or zero packet id")
+        asked, at = [], 2
+        while at < len(body):
+            topic, at = _string(body, at)
+            if not _is_filter(topic):
+                raise ValueError("invalid topic filter")
+            qos = body[at]
+            if qos > 2:
+                raise ValueError("invalid subscription QoS")
+            at += 1
+            asked.append((topic, qos))
+        return asked
+
+    def _subscribe(self, packet_id: bytes, asked: list[tuple[str, int]], now: Duration) -> None:
+        """Grant the filters, but those the `subscription_policy` refuses: these get 0x80 in
+        SUBACK, and leave the session's subscriptions as they were."""
+        broker = self.broker
+        policy = broker.subscription_policy
+        requested = []
+        for topic_filter, qos in asked:
+            granted = True
+            if policy is not None:
+                with self._policy("subscription_policy", now):
+                    granted = policy(self.client_id, topic_filter)
+                    if not isinstance(granted, bool):
+                        raise TypeError("MQTT subscription_policy must return True or False")
+            requested.append(RequestedFilter(topic_filter, qos, min(qos, 1) if granted else None))
+        if self.closed:
+            # The policy disconnected this client: no SUBACK goes, so no filter was granted.
+            requested = [replace(r, granted_qos=None) for r in requested]
+        self._record("SUBSCRIBE", now, packet_id, requested)
+        if self.closed:
+            return
+        filters = [r.filter for r in requested if r.granted_qos is not None]
+        refused = [r.filter for r in requested if r.granted_qos is None]
+        self.subscriptions.update(
+            (r.filter, r.granted_qos) for r in requested if r.granted_qos is not None
+        )
+        if filters:
+            broker._log(f"mqtt: {self.client_id} subscribed to {', '.join(filters)}")
+        if refused:
+            broker._log(f"mqtt: {self.client_id} refused {', '.join(refused)}")
+        codes = bytes(0x80 if r.granted_qos is None else r.granted_qos for r in requested)
+        self.write(_packet(SUBACK, 0, packet_id + codes))
+        # A copy: a TLS write that fails closes, and the Will can change what is retained.
+        for message in list(broker.retained.values()):
+            if any(matches(f, message.topic) for f in filters):
+                self.deliver(message, retained=True)
+
     def _handle(self, kind: int, flags: int, body: bytes, now: Duration) -> None:
-        if kind != PUBLISH and flags != (2 if kind in (SUBSCRIBE, UNSUBSCRIBE) else 0):
+        if kind != PUBLISH and flags != (2 if kind == UNSUBSCRIBE else 0):
             raise ValueError("invalid MQTT flags")
         if not self.connected:
             raise ValueError("CONNECT must come first")
@@ -1259,31 +1332,6 @@ class _Session:
             ):
                 publication.release()
 
-        elif kind == SUBSCRIBE:
-            packet_id, at = body[:2], 2
-            if len(body) < 5 or packet_id == b"\0\0":
-                raise ValueError("empty SUBSCRIBE or zero packet id")
-            requested, filters, granted = [], [], bytearray()
-            while at < len(body):
-                topic, at = _string(body, at)
-                if not _is_filter(topic):
-                    raise ValueError("invalid topic filter")
-                qos = body[at]
-                if qos > 2:
-                    raise ValueError("invalid subscription QoS")
-                at += 1
-                requested.append(RequestedFilter(topic, qos, min(qos, 1)))
-                filters.append(topic)
-                granted.append(min(qos, 1))
-            # The whole packet is parsed first: a malformed one subscribes to nothing.
-            self._record("SUBSCRIBE", now, packet_id, requested)
-            self.subscriptions.update(zip(filters, granted, strict=True))
-            broker._log(f"mqtt: {self.client_id} subscribed to {', '.join(filters)}")
-            self.write(_packet(SUBACK, 0, packet_id + bytes(granted)))
-            # A copy: a TLS write that fails closes, and the Will can change what is retained.
-            for message in list(broker.retained.values()):
-                if any(matches(f, message.topic) for f in filters):
-                    self.deliver(message, retained=True)
         elif kind == UNSUBSCRIBE:
             if len(body) < 5 or body[:2] == b"\0\0":
                 raise ValueError("empty UNSUBSCRIBE or zero packet id")

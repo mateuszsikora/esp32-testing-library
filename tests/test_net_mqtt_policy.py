@@ -13,6 +13,7 @@ from test_net_mqtt import CONNECT, SUBSCRIBE
 from esp32tl.link.boardlink import Direction, Interface, Output
 from esp32tl.link.protocol import Stop, Sync, UartTx
 from esp32tl.net import Internet
+from esp32tl.net.handlers import refuse_wait
 from esp32tl.net.ip import Connection, Network, StreamService
 from esp32tl.net.mqtt import Broker, ConnackCode, Connect
 from esp32tl.net.tls import CertificateAuthority, Tls
@@ -349,6 +350,46 @@ def test_policy_errors_in_a_board_run_fail_the_link_naming_them(
     assert link.error == f"modem.receive raised {error}"
     assert link.error_traceback is not None and "connection_policy" in link.error_traceback
     assert not broker.connection_attempts and not broker.clients
+
+
+@pytest.mark.parametrize(
+    ("policy", "error"),
+    [
+        (lambda client, topic: 1, "TypeError: MQTT subscription_policy must return True or False"),
+        (lambda client, topic: int(topic) > 0, "ValueError: invalid literal for int()"),
+        (
+            lambda client, topic: pytest.fail("no such topic"),
+            "RuntimeError: MQTT subscription_policy raised Failed: no such topic",
+        ),
+        (
+            lambda client, topic: refuse_wait("board.wait"),
+            "RuntimeError: board.wait: called from the broker's subscription_policy:"
+            " a policy must not wait",
+        ),
+    ],
+    ids=["not-a-bool", "ValueError", "pytest.fail", "a-wait"],
+)
+def test_subscription_policy_errors_in_a_board_run_fail_the_link_naming_them(
+    policy: Callable[[str, str], bool], error: str
+) -> None:
+    broker = Broker(lambda: 0, subscription_policy=policy)
+    link = started(MqttWire(broker.accept(("10.64.0.2", 100), lambda b: None, lambda: None)))
+    wire = UartTx(1, 10, 1, (26,), 115200, CONNECT + SUBSCRIBE)
+    assert feed(link, wire, Sync(20)) == [Stop()]
+    assert link.error is not None and link.error.startswith(f"modem.receive raised {error}")
+    assert link.error_traceback is not None and "in _subscribe" in link.error_traceback
+    assert len(broker.clients) == 1 and not broker.subscribe_requests
+
+
+def test_a_filter_is_refused_over_tcp_and_tls_on_a_connection_that_stays(
+    connect_client: Callable[[Broker], WireClient],
+) -> None:
+    broker = Broker(lambda: 0, subscription_policy=lambda client, topic: topic != "a/#")
+    client = connect_client(broker)
+    client.send(CONNECT)
+    assert client.send(SUBSCRIBE) == b"\x90\x03\0\x01\x80"
+    assert client.send(PUBLISH) == b"" and len(broker.messages) == 1
+    assert client.send(b"\xc0\0") == b"\xd0\0" and not client.closed
 
 
 def test_internet_reset_keeps_the_policy_and_both_histories() -> None:

@@ -62,6 +62,7 @@ silent; an AT-only model still works without PPP. The network's broker is `modem
 | `ended(connection_id)` | Immediate query returning how that connection ended, a `ConnectionEnd`, or `None` while it has not |
 | `next_subscribe(filter=None)` | Condition returning the first SUBSCRIBE recorded **after this method call**; with `filter`, the first naming exactly that topic filter ([every SUBSCRIBE and UNSUBSCRIBE](#every-subscribe-and-unsubscribe)) |
 | `connection_policy` | Callable receiving `Connect` and returning `ConnackCode`; `None` (default) accepts supported requests |
+| `subscription_policy` | Callable receiving the client ID and a topic filter of a SUBSCRIBE and returning `True` to grant it or `False` to refuse it; `None` (default) grants every filter ([refuse a subscription](#refuse-a-subscription)) |
 | `publish(topic, payload, retain=False, qos=0, after=None)` | Publish from the test at the board's current time, or `after` a `Duration` later ([delayed answers](#an-answer-with-a-delay-of-its-own)); bytes or UTF-8 text, QoS 0 or 1. The message's `client` is `TEST_CLIENT` |
 | `on_publish(topic_filter, handler)` | Call `handler(message)` for each publication of a client's the broker routes on that filter, as it is routed; returns a `Registration` whose `remove()` takes it away ([answer the device's publications](#answer-the-devices-publications)) |
 | `messages`, `clients`, `retained` | Message history, accepted-client history and currently retained messages |
@@ -256,7 +257,8 @@ Each entry in `broker.received_packets` is a frozen `ReceivedPacket`. Its `at` i
 time when the last byte reached the broker. Its `connection_id` distinguishes reconnects by the
 same `client_id` and matches the ID in `MqttClient` and `ConnectionEnd`. An accepted anonymous
 CONNECT carries the assigned ID. A rejected CONNECT carries the ID the client sent, even
-`""`. A DISCONNECT is recorded. Incomplete packets and packets the broker rejects as `malformed` leave no entry.
+`""`. A DISCONNECT is recorded. Incomplete packets, packets the broker rejects as `malformed`, and a
+CONNECT or SUBSCRIBE whose policy raised leave no entry.
 
 The `kind` is one of the `PacketKind` values: `CONNECT`, `PUBLISH`, `PUBACK`, `SUBSCRIBE`,
 `UNSUBSCRIBE`, `PINGREQ` or `DISCONNECT`. Passing any other kind to
@@ -290,6 +292,7 @@ assert packet.at - client.at <= seconds(client.keepalive)
 | `"closed"` | its stream closing under it: the device's FIN or RST, `ip.reset`, the TLS layer under it closing, the network's TCP giving up after 15 retransmissions unacknowledged ([what goes again](#what-the-devices-stack-drops-goes-again)) | sent |
 | `"malformed"` | a packet the broker could not take; `mqtt: malformed or unsupported packet, closing`, or no line for a remaining length over 1 MiB or encoded in more than four bytes | sent |
 | `"test"` | `broker.disconnect(client_id)`; `mqtt: <id> disconnected by the test` | sent |
+| `"test"` | a `subscription_policy` that raised, which is [the test's error](#refuse-a-subscription) | never |
 
 A connection never accepted, a rejected CONNECT or a stream that broke before its CONNECT, has no
 end in this history: its outcome is in `connection_attempts`, or nowhere. A lost link ends nothing
@@ -321,8 +324,9 @@ device's FIN or RST that follows adds no second end.
 
 ### Every SUBSCRIBE and UNSUBSCRIBE
 
-The broker grants every filter it is asked for, so whether the device asks for no more than a
-production broker's ACL would grant is for the test to check. `is_subscribed(topic)` and
+Without a [`subscription_policy`](#refuse-a-subscription) the broker grants every filter it is
+asked for, so whether the device asks for no more than a production broker's ACL would grant is for
+the test to check. `is_subscribed(topic)` and
 `session(client_id).subscriptions` say what holds now; `subscribe_requests` keeps every SUBSCRIBE
 and UNSUBSCRIBE packet the broker accepted, in the order they arrived, also after the filter is
 unsubscribed, the connection closes, a CleanSession=1 CONNECT discards the stored session, the
@@ -352,7 +356,8 @@ A `SubscribeRequest` is immutable and has `at` (`Duration`, when the packet arri
 (`"SUBSCRIBE"` or `"UNSUBSCRIBE"`), `filters` (a tuple of `RequestedFilter`, in the packet's
 order) and `topic_filters` (those filters' strings). A `RequestedFilter` has `filter`,
 `requested_qos`, the QoS the device asked for (0, 1 or 2), and `granted_qos`, the one SUBACK gave
-(the lower of that and 1); both QoS fields are `None` in an UNSUBSCRIBE. A SUBSCRIBE again to a
+(the lower of that and 1), or `None` for a filter the `subscription_policy` refused; both QoS
+fields are `None` in an UNSUBSCRIBE, which `kind` tells from a refusal. A SUBSCRIBE again to a
 filter already held is a record of its own. An UNSUBSCRIBE of a filter that was never subscribed is
 recorded as sent. A malformed SUBSCRIBE or UNSUBSCRIBE, for example one with no filter, a zero
 packet ID, a string that is not UTF-8 or holds a NUL, or, in a SUBSCRIBE, an invalid filter or a
@@ -364,7 +369,8 @@ imported from `esp32tl`.
 `next_subscribe()` returns the first SUBSCRIBE appended after the call, with the boundary of the
 other `next_*` conditions; `next_subscribe(filter)` the first that names exactly that filter, as
 `is_subscribed(topic)` compares it, not by wildcard matching, so `next_subscribe("a/#")` does not
-match a SUBSCRIBE to `a/b`. An UNSUBSCRIBE never matches it. To wait for the device to subscribe
+match a SUBSCRIBE to `a/b`. A SUBSCRIBE whose filters are refused matches like any other, since the
+device did send it. An UNSUBSCRIBE never matches it. To wait for the device to subscribe
 again after a reconnect, make the condition before the action that disconnects it:
 
 ```python
@@ -571,6 +577,68 @@ are not `Exception`s, are raised as a `RuntimeError` that names them, with their
 that they fail the link in the same way:
 `the link failed: uart.modem.receive raised RuntimeError: MQTT connection_policy raised Failed: bad credentials`.
 
+## Refuse a subscription
+
+A production broker with an access control list refuses a topic filter the client may not read:
+SUBACK carries the return code `0x80` for it, and the connection stays up. Set
+`broker.subscription_policy` to have the test's broker do so. It is called with the client ID and
+the topic filter, once for each filter of a SUBSCRIBE, in the packet's order, and returns `True` to
+grant the filter or `False` to refuse it:
+
+```python
+from esp32tl.units import seconds
+
+broker.subscription_policy = lambda client, topic_filter: topic_filter != "devices/1/ctrl"
+subscribe = broker.next_subscribe("devices/1/ctrl")
+board.power_on()
+request = board.wait_until(subscribe, within=seconds(60))
+assert [f.filter for f in request.filters if f.granted_qos is None] == ["devices/1/ctrl"]
+board.wait(seconds(30))  # What does the firmware do without it?
+assert broker.ended(request.connection_id) is None
+```
+
+- **A refused filter** gets `0x80` in its place in SUBACK, and the others of the same packet the QoS
+  they would get without a policy. It is not added to the session's subscriptions, and no retained
+  message goes out for it. A message on its topic still reaches a client that has another
+  subscription matching it.
+- **A subscription the session already has** to the same filter stays as it was, with its QoS: a
+  refusal adds nothing and takes nothing away. To have a client with a stored session hold no
+  subscription, call `broker.forget_session(client_id)` while it is offline.
+- **The records.** [`subscribe_requests`](#every-subscribe-and-unsubscribe) has the request, the
+  refused filter's `granted_qos` being `None`. The transcript logs `mqtt: <id> refused <filters>`,
+  and `mqtt: <id> subscribed to <filters>` names the granted ones only.
+- **Changing it** affects the SUBSCRIBEs that come after; the subscriptions clients hold stay.
+  Assign `None` to grant every filter again. A network reset keeps the policy, a directly
+  constructed `Broker` also takes it as the keyword `subscription_policy=`, and behind a Wi-Fi
+  access point it is set on `network.broker`.
+- **What it must not.** Wait on the board or call it, as a `connection_policy` must not: the error
+  says `board.wait: called from the broker's subscription_policy: a policy must not wait`.
+- **What it raises**, or a result other than `True` and `False`, which raises
+  `TypeError("MQTT subscription_policy must return True or False")`, is a test error and reaches the
+  test as a [`connection_policy`](#reject-mqtt-connections-and-check-credentials)'s does: on a board
+  the link fails and the waiting `board.wait_until(...)` raises `RunEnded` naming it, as in
+  `the link failed: uart.modem.receive raised TypeError: MQTT subscription_policy must return True or False`.
+  No SUBACK goes out, `subscribe_requests` and `received_packets` get nothing, no filter of the
+  packet is subscribed, and the error closes the connection without its Will. Only a policy that
+  called `broker.disconnect(client)` before it raised has closed it already, with its Will.
+- **A policy that disconnects the client** it is asked about, with `broker.disconnect(client)`,
+  grants nothing: no SUBACK goes out, and every filter of the request has the `granted_qos` `None`.
+- **A malformed SUBSCRIBE** closes the connection without the policy being asked.
+
+**esp-mqtt reports a refusal as `MQTT_EVENT_SUBSCRIBED`**, the event it posts for a grant (ESP-IDF
+v5.3.6, `deliver_suback` in `mqtt_client.c`): only `event->error_handle->error_type` being
+`MQTT_ERROR_TYPE_SUBSCRIBE_FAILED`, or the return codes in `event->data`, tell them apart. A
+firmware that looks only at the event takes the refusal for a success and waits for messages that
+never come. `firmware/mqtt_session` prints that `error_type`
+([validation firmware](validation-firmware-user.md#mqtt_session)), and
+`tests/test_mqtt_session.py::test_a_refused_subscription_gets_no_message_on_a_connection_that_stays`
+refuses its one filter.
+
+A PUBLISH is not refused: MQTT 3.1.1 gives a broker no way to tell the client
+([the decision](../decisions/harness.md#a-callable-of-the-tests-refuses-a-subscription-filter-by-filter)).
+A broker that closes the connection on one is `broker.disconnect(message.client)` from an
+[`on_publish`](#answer-the-devices-publications) handler.
+
 ## Keep a session across connections
 
 A client that connects with CleanSession=0 keeps its session on the broker, by client ID, from one
@@ -743,8 +811,9 @@ reaches its stamp: `board.wait_until(broker.next_message("a/b"), ...)` returns w
 equal to `message.at`, and what the test does at that instant comes after it. The broker's
 deadlines are the same: a delayed PUBACK and a keepalive expiry are there at the instant they are
 due ([Withhold PUBACK](#withhold-puback-and-disconnect-a-client)). On a path, a
-`connection_policy` that raises fails the link as `uart.modem.arrive raised`
-(`wifi.arrive` behind an access point) when its CONNECT took time going up.
+`connection_policy` or a `subscription_policy` that raises fails the link as
+`uart.modem.arrive raised` (`wifi.arrive` behind an access point) when the packet it was asked
+about took time going up.
 
 Behind the modem the runner already paces received bytes at the UART's baud, about 11.5 kB/s (92
 kbit/s) at 115200: a `downlink` above that adds its time per datagram and is no limit on the rate

@@ -1,11 +1,14 @@
 """MQTT wire dialogue, independent of MQTT packet builders in the implementation."""
 
+from collections.abc import Callable
+
 import pytest
 from conftest import CountingList
 
 from esp32tl.net.mqtt import (
     TEST_CLIENT,
     Broker,
+    ConnectionEnd,
     Delivery,
     Message,
     RequestedFilter,
@@ -743,6 +746,200 @@ def test_a_malformed_subscribe_or_unsubscribe_is_refused_whole(
     assert [request.kind for request in broker.subscribe_requests] == ["SUBSCRIBE"]
     state = broker.session("c")
     assert state is not None and state.subscriptions == subscriptions
+
+
+RETAINED_B = b"\x31\x04\0\x01bX"  # A PUBLISH of X on b with RETAIN 1, as SUBSCRIBE matched it.
+
+
+def subscriber(
+    broker: Broker, connect: bytes = CONNECT
+) -> tuple[Callable[[bytes], None], list[bytes], list[bool]]:
+    """A connected client: its `on_data`, what the broker wrote to it since CONNACK, and a `True`
+    for each time the broker closed its stream."""
+    sent: list[bytes] = []
+    closed: list[bool] = []
+    session = broker.accept(("10.64.0.2", 4000), sent.append, lambda: closed.append(True))
+    session.on_data(connect)
+    sent.clear()
+    return session.on_data, sent, closed
+
+
+def test_a_refused_filter_gets_0x80_and_no_message_and_the_connection_stays() -> None:
+    log: list[str] = []
+    asked: list[tuple[str, str]] = []
+
+    def policy(client: str, topic_filter: str) -> bool:
+        asked.append((client, topic_filter))
+        return False
+
+    broker = Broker(lambda: 7, log.append, subscription_policy=policy)
+    on_data, sent, closed = subscriber(broker)
+    broker.publish("a/b", "retained", retain=True)
+    request = broker.next_subscribe("a/#")
+    on_data(SUBSCRIBE)
+    assert sent == [b"\x90\x03\0\x01\x80"] and asked == [("c", "a/#")]
+    assert request() == SubscribeRequest(
+        Duration(7), "c", 1, 1, "SUBSCRIBE", (RequestedFilter("a/#", 1, None),)
+    )
+    assert not broker.is_subscribed("a/#")()
+    broker.publish("a/b", "later", qos=1)
+    assert broker.deliveries == []
+    on_data(b"\xc0\0")
+    assert sent[1:] == [b"\xd0\0"] and closed == [] and broker.connection_ends == []
+    assert [packet.kind for packet in broker.received_packets] == [
+        "CONNECT",
+        "SUBSCRIBE",
+        "PINGREQ",
+    ]
+    assert "mqtt: c refused a/#" in log and not any("subscribed to" in line for line in log)
+
+
+@pytest.mark.parametrize(
+    ("refused", "suback", "delivered", "lines"),
+    [
+        ("a/#", b"\x90\x04\0\x05\x80\x00", ["b"], ["subscribed to b", "refused a/#"]),
+        ("b", b"\x90\x04\0\x05\x01\x80", ["a/b"], ["subscribed to a/#", "refused b"]),
+    ],
+    ids=["the-first", "the-last"],
+)
+def test_one_filter_of_several_is_refused_in_its_place(
+    refused: str, suback: bytes, delivered: list[str], lines: list[str]
+) -> None:
+    log: list[str] = []
+    asked: list[str] = []
+    broker = Broker(lambda: 0, log.append)
+
+    def policy(client: str, topic_filter: str) -> bool:
+        asked.append(topic_filter)
+        return topic_filter != refused
+
+    broker.subscription_policy = policy
+    on_data, sent, closed = subscriber(broker)
+    broker.publish("a/b", "X", retain=True)
+    broker.publish("b", "X", retain=True)
+    log.clear()
+    on_data(SUBSCRIBE_TWO)
+    assert asked == ["a/#", "b"]
+    assert sent[0] == suback and closed == []
+    assert [(d.topic, d.retain) for d in broker.deliveries] == [(t, True) for t in delivered]
+    assert log == [f"mqtt: c {line}" for line in lines]
+    broker.publish("a/b", "later")
+    broker.publish("b", "later")
+    assert [d.topic for d in broker.deliveries[1:]] == delivered
+    (request,) = broker.subscribe_requests
+    assert [(f.filter, f.requested_qos, f.granted_qos) for f in request.filters] == [
+        ("a/#", 2, None if refused == "a/#" else 1),
+        ("b", 0, None if refused == "b" else 0),
+    ]
+
+
+def test_the_policy_changed_between_two_requests_answers_the_later_one() -> None:
+    broker = Broker(lambda: 0, subscription_policy=lambda client, topic_filter: False)
+    on_data, sent, _ = subscriber(broker)
+    broker.publish("b", "X", retain=True)
+    on_data(SUBSCRIBE_TWO)
+    broker.subscription_policy = lambda client, topic_filter: topic_filter == "b"
+    on_data(SUBSCRIBE_TWO)
+    broker.subscription_policy = None
+    on_data(SUBSCRIBE_TWO)
+    assert sent == [
+        b"\x90\x04\0\x05\x80\x80",
+        b"\x90\x04\0\x05\x80\x00",
+        RETAINED_B,
+        b"\x90\x04\0\x05\x01\x00",
+        RETAINED_B,
+    ]
+
+
+def test_a_refusal_leaves_a_stored_subscription_to_the_same_filter_as_it_was() -> None:
+    broker = Broker(lambda: 0)
+    on_data, _, _ = subscriber(broker, KEEP)
+    on_data(SUBSCRIBE)
+    assert broker.disconnect("c")
+    broker.publish("a/b", "X", retain=True)
+    broker.subscription_policy = lambda client, topic_filter: False
+    on_data, sent, _ = subscriber(broker, KEEP)
+    on_data(SUBSCRIBE_TWO)
+    # Neither the QoS it holds nor the retained message it would get for a SUBSCRIBE granted.
+    assert sent == [b"\x90\x04\0\x05\x80\x80"]
+    state = broker.session("c")
+    assert state is not None and state.subscriptions == {"a/#": 1}
+    broker.publish("a/b", "later")
+    assert [d.text for d in broker.deliveries] == ["later"]
+
+
+def test_a_refused_filter_is_not_in_the_stored_session() -> None:
+    broker = Broker(lambda: 0, subscription_policy=lambda client, topic_filter: False)
+    on_data, _, _ = subscriber(broker, KEEP)
+    on_data(SUBSCRIBE)
+    assert broker.disconnect("c")
+    broker.publish("a/b", "while offline", qos=1)
+    state = broker.session("c")
+    assert state is not None and state.subscriptions == {} and state.queued == ()
+    _, sent, _ = subscriber(broker, KEEP)
+    assert broker.clients[-1].session_present and sent == []
+
+
+def test_a_malformed_subscribe_closes_without_asking_the_policy() -> None:
+    asked: list[str] = []
+
+    def policy(client: str, topic_filter: str) -> bool:
+        asked.append(topic_filter)
+        return True
+
+    broker = Broker(lambda: 0, subscription_policy=policy)
+    on_data, sent, closed = subscriber(broker)
+    on_data(b"\x82\x0d\0\x07\0\x03a/b\x01\0\x02a#\x00")  # a/b is valid, a# is not.
+    assert asked == [] and sent == [] and closed == [True]
+    assert [end.by for end in broker.connection_ends] == ["malformed"]
+
+
+WILL_KEEP = b"\x10\x18\0\x04MQTT\x04\x2c\0\x0a\0\x01c\0\x03a/b\0\x04gone"
+
+
+@pytest.mark.parametrize(
+    "error", [ValueError("bad"), IndexError("bad"), StopIteration("bad")], ids=lambda e: repr(e)
+)
+def test_what_a_subscription_policy_raises_reaches_the_test(error: Exception) -> None:
+    def policy(client: str, topic_filter: str) -> bool:
+        if topic_filter == "b":
+            raise error
+        return True
+
+    log: list[str] = []
+    broker = Broker(lambda: 5, log.append, subscription_policy=policy)
+    on_data, sent, closed = subscriber(broker, WILL_KEEP)
+    # Not taken for malformed input, as a ValueError of the parser's is.
+    with pytest.raises(type(error), match="bad") as raised:
+        on_data(SUBSCRIBE_TWO)
+    assert raised.value is error and not any("malformed" in line for line in log)
+    # No SUBACK, no record, no subscription, not even to the filter granted before; no Will.
+    assert sent == [] and closed == [True] and broker.subscribe_requests == []
+    assert broker.connection_ends == [ConnectionEnd(Duration(5), "c", 1, "test", False)]
+    assert broker.messages == []
+    state = broker.session("c")
+    assert state is not None and state.subscriptions == {} and not state.connected
+
+
+@pytest.mark.parametrize("result", [None, 0, 1, 0x80, "a/#"])
+def test_a_subscription_policy_returns_a_bool(result: object) -> None:
+    broker = Broker(lambda: 0, subscription_policy=lambda client, topic_filter: result)  # type: ignore[arg-type, return-value]
+    on_data, sent, closed = subscriber(broker)
+    with pytest.raises(TypeError, match=r"^MQTT subscription_policy must return True or False$"):
+        on_data(SUBSCRIBE)
+    assert sent == [] and closed == [True] and broker.subscribe_requests == []
+
+
+def test_a_subscription_policy_that_disconnects_the_client_grants_nothing() -> None:
+    broker = Broker(lambda: 0)
+    broker.subscription_policy = lambda client, topic_filter: broker.disconnect(client)
+    on_data, sent, closed = subscriber(broker, KEEP)
+    on_data(SUBSCRIBE)
+    assert sent == [] and closed == [True]
+    assert [end.by for end in broker.connection_ends] == ["test"]
+    assert broker.subscribe_requests[0].filters == (RequestedFilter("a/#", 1, None),)
+    state = broker.session("c")
+    assert state is not None and state.subscriptions == {}
 
 
 # A long wait on a busy history: as many records as polls, one poll after each. A poll that looked
