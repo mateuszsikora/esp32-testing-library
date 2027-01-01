@@ -254,9 +254,14 @@ of them, at the board's time it started:
     4.067868737 s  read of block 541 delayed 0.1 s, not written
   fault 3: sd_card.observe('write', count=1) at 3.5 s; 1 operation
     4.1015294 s  write of block 541 observed, written
+  fault 4: sd_card.delay('write', seconds(0.5), count=1, on_power_loss='old') at 6 s; 1 operation
+    6.1015294 s  write of block 541 delayed 0.5 s, written, lost with the power: the old block stays
 ```
 
-A rule that observes says `observed` where the others say `failed` or `delayed`.
+A rule that observes says `observed` where the others say `failed` or `delayed`. A delayed write that
+the power went in, under a rule with `on_power_loss`, ends with
+`lost with the power: the old block stays` or with `lost with the power, cannot be read`, and so does
+the same write under a rule that observes it.
 `sd_card.fail`, `sd_card.delay`, `sd_card.observe`, `clear()` and `sd_card.clear_faults()` are among
 the test's steps too ([pytest plugin](pytest-plugin-user.md#making-the-card-fail-or-slow-down)).
 

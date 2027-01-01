@@ -37,6 +37,7 @@ from esp32tl.link.protocol import (
     SdCardChange,
     SdClear,
     SdFault,
+    SdLost,
     SdOp,
     SdStallStats,
     Sender,
@@ -83,6 +84,8 @@ EVERY_MESSAGE: list[tuple[Sender, Message]] = [
     ("runner", SdOp(2_100_000_000, 1, "write", (541, 541), "error", None, False)),
     ("runner", SdOp(2_200_000_000, 2, "erase", (64, 127), "delay", 250_000_000, True)),
     ("runner", SdOp(2_300_000_000, 3, "write", (541, 541), "observe", None, True)),
+    ("runner", SdLost(2_400_000_000, 2, 541, "old")),
+    ("runner", SdLost(2_500_000_000, 2, 541, "unreadable")),
     ("runner", Sync(2_000_000_000)),
     ("runner", Console(812_345_678, b"Hello world!\n")),
     ("runner", SdCardAck(2_500_000_000, "/tmp/card.img")),
@@ -141,6 +144,8 @@ EVERY_MESSAGE: list[tuple[Sender, Message]] = [
     ("harness", SdFault(2_500_000_000, 1, "write", "error", count=1)),
     ("harness", SdFault(0, 2, "read", "delay", 50_000_000, None, (0, 63))),
     ("harness", SdFault(0, 3, "erase", "observe", None, 4, (8, 15))),
+    ("harness", SdFault(0, 4, "write", "delay", 50_000_000, None, None, "old")),
+    ("harness", SdFault(0, 5, "write", "delay", 50_000_000, 1, (8, 8), "unreadable")),
     ("harness", SdClear(3_000_000_000, (1, 2))),
     ("harness", SdClear(3_000_000_000)),
     ("harness", SdCardChange(7_000_000_000, "/tmp/card.img")),
@@ -386,12 +391,30 @@ def test_ethernet_frames_are_14_to_1518_bytes_and_switches_are_true_or_false(
         ),
         ('"op":"read","action":"error","blocks":[4,3]', "blocks is 4 to 3"),
         ('"op":"read","action":"error","blocks":[4]', "blocks is [4], not [first, last]"),
+        (
+            '"op":"write","action":"delay","delay":5,"power_loss":"new"',
+            "power_loss is 'new', not old or unreadable",
+        ),
+        (
+            '"op":"read","action":"delay","delay":5,"power_loss":"old"',
+            "power_loss goes with a delayed write only",
+        ),
+        (
+            '"op":"write","action":"observe","power_loss":"old"',
+            "power_loss goes with a delayed write only",
+        ),
     ],
 )
 def test_an_sd_fault_the_runner_would_refuse_does_not_decode(fields: str, error: str) -> None:
     line = f'{{"type":"sd_fault","t":0,"id":1,{fields}}}'.encode()
     with pytest.raises(ProtocolError, match=re.escape(error)):
         decode(line, "harness")
+
+
+def test_an_sd_lost_says_old_or_unreadable() -> None:
+    line = b'{"type":"sd_lost","t":5,"fault":2,"block":541,"left":"new"}'
+    with pytest.raises(ProtocolError, match="left is 'new', not old or unreadable"):
+        decode(line, "runner")
 
 
 def test_a_chip_reset_carries_a_cause_and_a_hint_only_when_warm() -> None:

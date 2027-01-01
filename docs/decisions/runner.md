@@ -1429,7 +1429,9 @@ works without one.
 Status: decided (#32), busy time by fault rules (#107)
 
 Without a fault rule from the peer, the card is never busy after a write, an erase or CMD12, and
-sends a data block one byte after its R1; the image is a seek and a read or write per block.
+sends a data block one byte after its R1, unless a power cut left the block unreadable
+([below](#a-power-cut-in-a-delayed-write-leaves-what-the-rule-says)); the image is a seek and a read
+or write per block.
 Without class 10 in its CSD, ESP-IDF does not send CMD6 and stays at the default 20 MHz, which
 `sdspi` asks for anyway. The tests of interest are the firmware's file handling, not the card's
 timing; a test that is about timing gives the card a delay
@@ -1440,18 +1442,20 @@ CMD6 and high speed, CMD23, and locking and write protection: each when a firmwa
 
 ## SD faults are the peer's rules, applied by the card on the bus's clock
 
-Status: decided (#107)
+Status: decided (#107), a block lost with the power added (#445)
 
 The peer gives the card rules as inputs, `sd_fault` and `sd_clear`, and the card applies them within
 each transaction, as it answers everything else; what a rule did comes back as `sd_op`, which is not
-an event ([protocol 5.20](../protocol.md#520-sd_fault-sd_clear-and-sd_op-ext-107)). A rule names an
-operation (a block read, a block written, an erase), an error or a delay, its blocks and a count. A
-delay is on the bus's clock: the card learns the bus cycle from `BoardModel::advance_to`, or on the
-C3 from `uart_rx` ([above](#the-board-takes-its-clock-from-uart_rx-as-well-as-advance_to)), holds a
-read's data block back with 0xff and stays busy with 0x00 after a write or an erase, and a firmware
-polling it sees time pass between its transactions, so its own timeouts fire as on a slow card. No
-esp32sim change was needed: the callbacks exist, and `bus.cycles` moves only in a tick. A delayed
-write or erase is in the image when it starts; the busy is time only. Of the rules an operation
+an event ([protocol 5.20](../protocol.md#520-sd_fault-sd_clear-sd_op-and-sd_lost-ext-107-445)). A
+rule names an operation (a block read, a block written, an erase), an error or a delay, its blocks
+and a count. A delay is on the bus's clock: the card learns the bus cycle from
+`BoardModel::advance_to`, or on the C3 from `uart_rx`
+([above](#the-board-takes-its-clock-from-uart_rx-as-well-as-advance_to)), holds a read's data block
+back with 0xff and stays busy with 0x00 after a write or an erase, and a firmware polling it sees
+time pass between its transactions, so its own timeouts fire as on a slow card. No esp32sim change
+was needed: the callbacks exist, and `bus.cycles` moves only in a tick. A delayed write or erase is
+in the image when it starts; the busy is time only, unless the card loses its power in it
+([below](#a-power-cut-in-a-delayed-write-leaves-what-the-rule-says)). Of the rules an operation
 matches, the one given last applies, so a one-shot rule can be put on top of a lasting one. Rules
 stay through a power cut, a chip reset and a change of card (#106), since they are the test's and
 not the card's state: a rule lasts until it is spent or cleared, and needs no message to say a card
@@ -1485,15 +1489,47 @@ lasting delay would then hide every later one-shot rule.
 
 **Postponed:** an erase that fails, and programming errors reported later in CMD13's status, which
 ESP-IDF does not read after a write in SPI mode; faults of the initialisation and register
-commands (CMD0 to ACMD41, CMD9, CMD10), which fail the mount, not the file handling; and a block
-programmed in part, as a card that loses power would leave it: the card writes a block whole or
-not at all.
+commands (CMD0 to ACMD41, CMD9, CMD10), which fail the mount, not the file handling. A block
+programmed in part, as a card that loses power would leave it, was postponed here too, and came with
+#445 as far as a host can tell such blocks apart
+([below](#a-power-cut-in-a-delayed-write-leaves-what-the-rule-says)).
+
+## A power cut in a delayed write leaves what the rule says
+
+Status: decided (#445)
+
+A card that loses its power while it programs a block may hold the old block, hold the new one, or
+fail to read it, and a store written to survive that can be tested only if each of them happens. So a
+rule that delays a write may have a `power_loss`, `old` or `unreadable`
+([protocol 5.20](../protocol.md#520-sd_fault-sd_clear-sd_op-and-sd_lost-ext-107-445)), and a cut of the
+supply or a removal of the card before the delay is over leaves that; without it the new block stays.
+The outcome is the test's, given with the rule: the test knows which case it is about, before the write
+comes. The block is still in the image from the start of the busy time, for the reason above, and the
+runner keeps the old 512 bytes beside the busy time and puts them back at the cut. What happened goes to
+the peer as `sd_lost` and not as an `sd_op` that waits for the end of the delay, so a hit still
+comes when the write starts, which is what a test cuts the power on.
+
+An unreadable block answers the same error token as an injected read error, until the guest writes the
+block or erases it, which programs it too. It is the card's state, not a rule: it has no count and no
+`clear`, it stays with the card, and a card with another image does not have it. The runner knows
+the card by its image's name, and the image file, which has no place for it, holds the new block.
+
+**Rejected:** an outcome chosen at random, because a run must repeat; a block half old and half new,
+because a card checks each block with an error correction code and reports one it cannot correct,
+so a host sees the old block, the new one or an error; `power_loss` for an erase, which
+may cover gigabytes whose old content the runner would have to keep, and for a read, which changes
+nothing; and a loss at a reset of the chip alone, through which the card keeps its power, or at the end
+of the run, which is the test's end and not the board's.
+
+**Postponed:** damage to blocks other than the one being written, as a card that loses its power while it
+moves data of its own may do.
 
 ## The SD card's fault messages keep protocol version 1
 
 Status: decided (#107)
 
-`sd_fault`, `sd_clear` and `sd_op` are new message types on version 1. Harness and runner come from
+`sd_fault`, `sd_clear` and `sd_op` were new message types on version 1, and `sd_lost` and the
+`power_loss` of `sd_fault` (#445) came to version 2 in the same way. Harness and runner come from
 one checkout and nothing else speaks the protocol yet, so there is no older peer to keep working
 or to tell apart. A stale runner build fails the first rule with `unknown type "sd_fault"`, and
 `make setup` fixes it.
@@ -1510,9 +1546,10 @@ and the peer's `sd_card` empties and fills it at a slice boundary
 ([protocol 5.19](../protocol.md#519-sd_card-and-sd_card_ack-ext-106)). A transaction is answered
 whole in `spi_transfer_pins`, so a change never falls inside one. Taking the card out drops it,
 with what it had not finished, and closes its image; every block it accepted is in the image
-already, since it writes through. A card put in is a new `SdCard`, in SD mode until CMD0, so the
-firmware must initialise it as after a power-on. The board on the pins is the runner's, so no
-esp32sim change is needed: there is no hook upstream lacks.
+already, since it writes through, and stays there unless a rule says that it goes with the power
+([above](#a-power-cut-in-a-delayed-write-leaves-what-the-rule-says)). A card put in is a new
+`SdCard`, in SD mode until CMD0, so the firmware must initialise it as after a power-on. The board
+on the pins is the runner's, so no esp32sim change is needed: there is no hook upstream lacks.
 
 **Rejected:** writing the block on its way, or the rest of a multiple block write, when the card
 comes out, because a firmware's handling of a pulled card is what the test is about; keeping the

@@ -100,20 +100,22 @@ between two boots, with `merge=True` keeping what the firmware stored, and the t
 any unencrypted partition with
 [`board.write_partition(...)`](flash-contents-user.md#write-bytes-into-a-partition). The card in the
 slot is the test's image file, which keeps what the firmware wrote through every reset and power
-cycle; with the supply off the card loses its power, and the firmware's driver has to mount it
-again. Each reset goes into the run's log as `boot N: REASON, IDF_REASON (reset cause C)`, and into
-the link's statistics as one of its `resets`. REASON is the ROM's name for the cause, and IDF_REASON
-the name ESP-IDF's `esp_reset_reason()` gives the boot, `boot.idf_reason`, from the cause and the
-hint the runner read with it: `ESP_RST_PANIC` rather than `ESP_RST_SW` after a panic, which the ROM
-reports as `esp_restart()`'s `SW_CPU_RESET`. A warm `board.reset(kind=...)` gives the runner the
-kind's cause and hint ([resets and power cycles](pytest-plugin-user.md#resets-and-power-cycles)),
-which the runner writes into the chip before it resets it as after the firmware's own panic,
-watchdog or brownout, so the boot reads in the log as one the firmware caused:
-`board.reset(kind='panic')`, then `boot N: SW_CPU_RESET, ESP_RST_PANIC (reset cause 12)`. The
-firmware's handler does not run, so nothing it would print before such a reset appears on the
-console. A reset, whatever caused it, and `board.power_off()` end the TCP connections the test
-opened to the device, as `lost`, and leave the device without an address on the simulated network
-until it takes one again ([network](network-user.md#open-a-tcp-connection-to-the-device)).
+cycle, unless a rule of the test's says that a cut in the middle of a write costs the block
+([pytest plugin](pytest-plugin-user.md#cutting-the-power-in-the-middle-of-a-write)); with the supply
+off the card loses its power, and the firmware's driver has to mount it again. Each reset goes into
+the run's log as `boot N: REASON, IDF_REASON (reset cause C)`, and into the link's statistics as one
+of its `resets`. REASON is the ROM's name for the cause, and IDF_REASON the name ESP-IDF's
+`esp_reset_reason()` gives the boot, `boot.idf_reason`, from the cause and the hint the runner read
+with it: `ESP_RST_PANIC` rather than `ESP_RST_SW` after a panic, which the ROM reports as
+`esp_restart()`'s `SW_CPU_RESET`. A warm `board.reset(kind=...)` gives the runner the kind's cause
+and hint ([resets and power cycles](pytest-plugin-user.md#resets-and-power-cycles)), which the
+runner writes into the chip before it resets it as after the firmware's own panic, watchdog or
+brownout, so the boot reads in the log as one the firmware caused: `board.reset(kind='panic')`, then
+`boot N: SW_CPU_RESET, ESP_RST_PANIC (reset cause 12)`. The firmware's handler does not run, so
+nothing it would print before such a reset appears on the console. A reset, whatever caused it, and
+`board.power_off()` end the TCP connections the test opened to the device, as `lost`, and leave the
+device without an address on the simulated network until it takes one again
+([network](network-user.md#open-a-tcp-connection-to-the-device)).
 
 A classic ESP32, an ESP32-S3, an ESP32-C3 or an ESP32-C6 in deep sleep with a timer wake wakes on
 its RTC timer, through a `DEEPSLEEP_RESET` (5), with the timer as the wake cause the firmware reads;

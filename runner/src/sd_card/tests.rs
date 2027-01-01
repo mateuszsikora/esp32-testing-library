@@ -362,7 +362,7 @@ fn after_a_power_cut_the_card_is_uninitialised_and_keeps_its_whole_blocks() {
     // the next block is cut short by the power going off
     card.transfer(pins(true), &[START_MULTI_WRITE], 0);
     card.transfer(pins(true), &[0x3c; 100], 0);
-    card.power_off();
+    assert_eq!(card.power_off(0), None);
     assert!(!card.ready);
     // out of SPI mode: nothing answers until CMD0 with CS low
     assert_eq!(command(&mut card, 58, 0, 8), [0xff; 8]);
@@ -395,7 +395,7 @@ impl SdStore for SharedStore {
 #[test]
 fn a_power_cut_reaches_the_card_in_the_slot_and_nothing_else() {
     let mut slot = Slot::new(WIRING);
-    slot.power_off();
+    assert_eq!(slot.power_off(0), None);
     assert_eq!(slot.image(), None, "an empty slot stays empty");
     slot.insert("a", Box::new(MemStore(vec![0; UNIT as usize])))
         .unwrap();
@@ -406,7 +406,7 @@ fn a_power_cut_reaches_the_card_in_the_slot_and_nothing_else() {
         (1, IDLE),
         "in SPI mode"
     );
-    slot.power_off();
+    assert_eq!(slot.power_off(0), None);
     assert_eq!(slot.image(), Some("a"), "the card stays in the slot");
     let mut status = frame(13, 0).to_vec();
     status.resize(14, 0xff);
@@ -424,7 +424,7 @@ fn an_empty_slot_answers_nothing_and_takes_one_card_at_a_time() {
     tx.resize(14, 0xff);
     assert_eq!(slot.transfer(pins(true), &tx, 14), [0xff; 14]);
     assert_eq!(slot.image(), None);
-    assert!(!slot.remove(), "nothing to take out");
+    assert_eq!(slot.remove(0), None, "nothing to take out");
     let error = slot
         .insert("short", Box::new(MemStore(vec![0; BLOCK])))
         .unwrap_err();
@@ -472,7 +472,8 @@ fn a_card_taken_out_mid_write_keeps_the_blocks_it_accepted_and_comes_back_unpowe
     x(&mut slot, &[START_MULTI_WRITE]);
     x(&mut slot, &[0x22; BLOCK]);
     let commands = slot.stats().commands;
-    assert!(slot.remove());
+    let removed = slot.remove(0).unwrap();
+    assert_eq!((removed.image.as_str(), removed.lost), ("card", None));
     // the data response, and the end of the busy time, read as the pull-up's 0xff
     assert_eq!(x(&mut slot, &[0, 0, 0xff, 0xff]), [0xff; 4]);
     {
@@ -502,8 +503,17 @@ fn rule(id: u64, op: Op, action: Action, blocks: Option<(u64, u64)>, count: Opti
         id,
         op,
         action,
+        power_loss: None,
         blocks,
         count,
+    }
+}
+
+/// A rule that delays writes by 3 ms and leaves `left` of a block the power goes in.
+fn losing(id: u64, left: Left, count: Option<u64>) -> Fault {
+    Fault {
+        power_loss: Some(left),
+        ..rule(id, Op::Write, Action::Delay(3_000_000), None, count)
     }
 }
 
@@ -650,7 +660,7 @@ fn stopping_a_failed_read_cancels_the_token_but_keeps_the_hit() {
                 if cmd == 0 { IDLE } else { 0 }
             );
         } else {
-            card.power_off();
+            assert_eq!(card.power_off(0), None);
         }
         assert!(card.access.is_none());
         card.advance(MS);
@@ -999,12 +1009,12 @@ fn a_power_cut_ends_a_delay_and_leaves_the_rules() {
     command(&mut card, 24, 2, 10);
     write_block(&mut card, START_BLOCK, &data, crc16(&data));
     assert_eq!(xfer(&mut card, &[0xff]), [BUSY]);
-    card.power_off();
+    assert_eq!(card.power_off(0), None);
     // no longer busy at the same instant: the card answers its CMD0 and is initialised again
     init(&mut card);
     command(&mut card, 17, 5, 10);
     assert_eq!(card.take_faulted().len(), 2);
-    card.power_off();
+    assert_eq!(card.power_off(0), None);
     init(&mut card);
     // the read that waited is gone with the power, and the rules are as they were, one use left
     assert_eq!(xfer(&mut card, &[0xff; 8]), [0xff; 8]);
@@ -1031,7 +1041,7 @@ fn rules_stay_through_a_change_of_card_and_a_delay_goes_with_the_card() {
     write_block(card, START_BLOCK, &data, crc16(&data));
     assert_eq!(xfer(card, &[0xff]), [BUSY]);
     assert_eq!(slot.take_faulted().len(), 1);
-    assert!(slot.remove());
+    assert_eq!(slot.remove(MS).unwrap().lost, None);
     // a rule given with the slot empty, and one cleared then, reach the next card too
     slot.install(rule(3, Op::Erase, Action::Delay(1), None, None));
     slot.clear(Some(&[3]));
@@ -1220,4 +1230,300 @@ fn a_command_to_a_card_that_waits_is_no_poll_unless_the_card_is_deaf() {
     assert_eq!(card.delayed_until(), Some(now + 3 * MS));
     card.advance(now + 3 * MS);
     assert_eq!(card.delayed_until(), None);
+}
+
+/// Writes `fill` to block `lba` with CMD24.
+fn write_single(card: &mut SdCard, lba: u32, fill: u8) -> u8 {
+    assert_eq!(r1(&command(card, 24, lba, 10)).1, 0);
+    let data = [fill; BLOCK];
+    write_block(card, START_BLOCK, &data, crc16(&data))
+}
+
+/// The block at `lba`, read with CMD17 at `at`; `None` for the error token, 1 ms later.
+fn read_single(card: &mut SdCard, lba: u32, at: u64) -> Option<Vec<u8>> {
+    card.advance(at);
+    let answer = after_r1(command(card, 17, lba, 10));
+    if answer.contains(&START_BLOCK) {
+        return Some(data_block(card, answer, BLOCK));
+    }
+    assert!(answer.iter().all(|&b| b == 0xff), "{answer:?}");
+    card.advance(at + MS);
+    assert_eq!(xfer(card, &[0xff; 2]), [ERROR_ECC, 0xff]);
+    None
+}
+
+fn block_of(image: &Rc<RefCell<Vec<u8>>>, n: usize) -> Vec<u8> {
+    image.borrow()[n * BLOCK..(n + 1) * BLOCK].to_vec()
+}
+
+#[test]
+fn a_power_cut_inside_the_delay_leaves_the_old_block_where_the_rule_says_so() {
+    for (cut, left) in [
+        (MS, Some(Left::Old)),
+        (4 * MS - 1, Some(Left::Old)),
+        // at its end, and after it, the block is programmed
+        (4 * MS, None),
+        (5 * MS, None),
+    ] {
+        let (mut card, image) = shared_card(1);
+        let before = image.borrow().clone();
+        init(&mut card);
+        card.install(losing(7, Left::Old, None));
+        card.advance(MS);
+        assert_eq!(write_single(&mut card, 3, 0x77), DATA_ACCEPTED);
+        assert_eq!(block_of(&image, 3), [0x77; BLOCK], "in the image at once");
+        // nobody polls: the card's last transaction is at 1 ms whenever the power goes
+        let lost = left.map(|left| Lost {
+            fault: 7,
+            block: 3,
+            left,
+        });
+        assert_eq!(card.power_off(cut), lost, "cut at {cut}");
+        if left.is_some() {
+            assert!(*image.borrow() == before, "the image as before the write");
+        } else {
+            assert_eq!(block_of(&image, 3), [0x77; BLOCK]);
+        }
+        // lost once: a second cut finds nothing under way
+        assert_eq!(card.power_off(cut), None);
+        init(&mut card);
+        let read = read_single(&mut card, 3, 6 * MS).expect("readable");
+        assert_eq!(read, block_of(&image, 3));
+        assert_eq!(card.take_faulted().len(), 1);
+    }
+}
+
+#[test]
+fn a_cut_leaves_the_new_block_without_power_loss_and_the_rule_that_acts_decides() {
+    let (mut card, image) = shared_card(1);
+    init(&mut card);
+    card.install(losing(1, Left::Old, None));
+    card.install(rule(2, Op::Write, Action::Delay(3_000_000), None, Some(1)));
+    card.install(rule(3, Op::Write, Action::Observe, None, None));
+    write_single(&mut card, 3, 0x77);
+    assert_eq!(card.power_off(1), None, "rule 2, given last, applied");
+    assert_eq!(block_of(&image, 3), [0x77; BLOCK]);
+    init(&mut card);
+    write_single(&mut card, 4, 0x78);
+    // the write keeps what it met, though the rule is gone
+    card.clear(None);
+    let lost = card.power_off(1).unwrap();
+    assert_eq!((lost.fault, lost.block, lost.left), (1, 4, Left::Old));
+    assert_eq!(block_of(&image, 4)[7], 4);
+}
+
+#[test]
+fn a_cut_in_an_erase_loses_no_block_of_a_write_before_it() {
+    let (mut card, image) = shared_card(1);
+    init(&mut card);
+    card.install(losing(1, Left::Old, None));
+    card.install(rule(2, Op::Erase, Action::Delay(3_000_000), None, None));
+    write_single(&mut card, 3, 0x77);
+    card.advance(3 * MS);
+    for (index, lba) in [(32, 5), (33, 6), (38, 0)] {
+        assert_eq!(r1(&command(&mut card, index, lba, 8)).1, 0);
+    }
+    assert_eq!(xfer(&mut card, &[0xff]), [BUSY]);
+    assert_eq!(card.power_off(4 * MS), None);
+    assert_eq!(block_of(&image, 3), [0x77; BLOCK]);
+    assert_eq!(block_of(&image, 5), [0; BLOCK]);
+}
+
+#[test]
+fn a_cut_in_a_multiple_block_write_loses_only_the_block_under_way() {
+    for left in [Left::Old, Left::Unreadable] {
+        let (mut card, image) = shared_card(1);
+        init(&mut card);
+        card.install(losing(1, left, None));
+        assert_eq!(r1(&command(&mut card, 25, 10, 10)).1, 0);
+        for n in 0..3u8 {
+            card.advance(u64::from(n) * 3 * MS);
+            let data = [0x50 + n; BLOCK];
+            let response = write_block(&mut card, START_MULTI_WRITE, &data, crc16(&data));
+            assert_eq!(response, DATA_ACCEPTED);
+        }
+        let lost = card.power_off(7 * MS).unwrap();
+        assert_eq!((lost.block, lost.left), (12, left));
+        init(&mut card);
+        for n in 0..2u8 {
+            let read = read_single(&mut card, 10 + u32::from(n), 8 * MS);
+            assert_eq!(read.unwrap(), [0x50 + n; BLOCK]);
+        }
+        let last = read_single(&mut card, 12, 9 * MS);
+        assert_eq!(last.map(|b| b[7]), (left == Left::Old).then_some(12));
+        assert_eq!(block_of(&image, 13)[7], 13);
+    }
+}
+
+#[test]
+fn an_unreadable_block_fails_each_read_until_it_is_written_or_erased() {
+    let (mut card, _image) = shared_card(1);
+    init(&mut card);
+    card.install(losing(1, Left::Unreadable, Some(1)));
+    write_single(&mut card, 3, 0x77);
+    let lost = card.power_off(MS).unwrap();
+    assert_eq!((lost.block, lost.left), (3, Left::Unreadable));
+    init(&mut card);
+    card.take_faulted();
+    let errors = card.stats.errors;
+    assert_eq!(read_single(&mut card, 3, 2 * MS), None);
+    assert!(read_single(&mut card, 2, 4 * MS).is_some(), "only that one");
+    // it outlives another cut, and a multiple block read ends there
+    assert_eq!(card.power_off(5 * MS), None);
+    init(&mut card);
+    card.advance(6 * MS);
+    let answer = command(&mut card, 18, 2, 16);
+    assert_eq!(
+        data_block(&mut card, after_r1(answer), BLOCK)[7],
+        2,
+        "the block before"
+    );
+    assert_eq!(xfer(&mut card, &[0xff; 4]), [0xff; 4]);
+    card.advance(7 * MS);
+    assert_eq!(xfer(&mut card, &[0xff; 4]), [ERROR_ECC, 0xff, 0xff, 0xff]);
+    // no rule met it, and the image has no error
+    assert!(card.take_faulted().is_empty());
+    assert_eq!(card.stats.errors, errors);
+    // a failed write leaves it as it is, a good one makes it readable
+    card.install(rule(2, Op::Write, Action::Error, None, Some(1)));
+    assert_eq!(write_single(&mut card, 3, 0x78), DATA_WRITE_ERROR);
+    assert_eq!(read_single(&mut card, 3, 8 * MS), None);
+    assert_eq!(write_single(&mut card, 3, 0x79), DATA_ACCEPTED);
+    assert_eq!(read_single(&mut card, 3, 10 * MS).unwrap(), [0x79; BLOCK]);
+    // and so does an erase
+    card.install(losing(3, Left::Unreadable, Some(1)));
+    write_single(&mut card, 3, 0x7a);
+    assert!(card.power_off(11 * MS).is_some());
+    init(&mut card);
+    assert_eq!(read_single(&mut card, 3, 12 * MS), None);
+    for (index, lba) in [(32, 3), (33, 3), (38, 0)] {
+        command(&mut card, index, lba, 8);
+    }
+    assert_eq!(read_single(&mut card, 3, 14 * MS).unwrap(), [0; BLOCK]);
+}
+
+#[test]
+fn a_delayed_read_of_an_unreadable_block_fails_when_the_delay_is_over() {
+    let mut card = card(1);
+    init(&mut card);
+    card.install(losing(1, Left::Unreadable, None));
+    card.install(rule(2, Op::Read, Action::Delay(3_000_000), None, None));
+    write_single(&mut card, 3, 0x77);
+    assert!(card.power_off(1).is_some());
+    init(&mut card);
+    command(&mut card, 17, 3, 10);
+    card.advance(3 * MS - 1);
+    assert_eq!(xfer(&mut card, &[0xff; 2]), [0xff; 2]);
+    card.advance(3 * MS);
+    assert_eq!(xfer(&mut card, &[0xff; 2]), [ERROR_ECC, 0xff]);
+}
+
+#[test]
+fn a_cut_write_over_an_unreadable_block_leaves_it_unreadable_where_the_old_block_stays() {
+    let mut card = card(1);
+    init(&mut card);
+    card.install(losing(1, Left::Unreadable, Some(1)));
+    write_single(&mut card, 3, 0x77);
+    assert!(card.power_off(1).is_some());
+    init(&mut card);
+    card.install(losing(2, Left::Old, Some(1)));
+    write_single(&mut card, 3, 0x78);
+    assert_eq!(card.power_off(1).unwrap().left, Left::Old);
+    init(&mut card);
+    assert_eq!(read_single(&mut card, 3, MS), None, "as before the write");
+}
+
+#[test]
+fn a_card_taken_out_mid_write_loses_the_block_and_keeps_what_it_cannot_read() {
+    for left in [Left::Old, Left::Unreadable] {
+        let (card, image) = shared_card(1);
+        let store = || Box::new(SharedStore(image.clone()));
+        drop(card);
+        let mut slot = Slot::new(WIRING);
+        slot.insert("a", store()).unwrap();
+        slot.install(losing(1, left, Some(1)));
+        slot.advance(MS);
+        let card = slot.card.as_mut().unwrap();
+        init(card);
+        write_single(card, 3, 0x77);
+        let removed = slot.remove(2 * MS).unwrap();
+        let lost = removed.lost.unwrap();
+        assert_eq!((lost.fault, lost.block, lost.left), (1, 3, left));
+        if left == Left::Old {
+            assert_eq!(block_of(&image, 3)[7], 3, "back before the removal is over");
+        }
+        // another card reads that block, and the same one put back does as it was left
+        for (image, readable) in [("b", true), ("a", left == Left::Old), ("b", true)] {
+            slot.insert(image, store()).unwrap();
+            let card = slot.card.as_mut().unwrap();
+            init(card);
+            let read = read_single(card, 3, 3 * MS);
+            assert_eq!(read.is_some(), readable, "card {image}, {left:?}");
+            assert_eq!(slot.remove(5 * MS).unwrap().lost, None);
+        }
+    }
+}
+
+/// An image that refuses each access while it is told to.
+struct FailingStore {
+    inner: SharedStore,
+    reads: Rc<RefCell<bool>>,
+    writes: Rc<RefCell<bool>>,
+}
+
+impl SdStore for FailingStore {
+    fn len(&self) -> u64 {
+        self.inner.len()
+    }
+    fn read(&mut self, lba: u64, buf: &mut [u8; BLOCK]) -> std::io::Result<()> {
+        if *self.reads.borrow() {
+            return Err(std::io::Error::other("no read"));
+        }
+        self.inner.read(lba, buf)
+    }
+    fn write(&mut self, lba: u64, data: &[u8; BLOCK]) -> std::io::Result<()> {
+        if *self.writes.borrow() {
+            return Err(std::io::Error::other("no write"));
+        }
+        self.inner.write(lba, data)
+    }
+}
+
+#[test]
+fn a_block_the_image_does_not_take_is_not_lost() {
+    let (_, image) = shared_card(1);
+    let (reads, writes) = (Rc::new(RefCell::new(false)), Rc::new(RefCell::new(false)));
+    let store = FailingStore {
+        inner: SharedStore(image.clone()),
+        reads: reads.clone(),
+        writes: writes.clone(),
+    };
+    let mut card = SdCard::new(WIRING, Box::new(store)).unwrap();
+    init(&mut card);
+    card.install(losing(1, Left::Unreadable, Some(1)));
+    card.install(losing(2, Left::Old, Some(3)));
+    // the write fails in the image: no busy time, and nothing to lose
+    *writes.borrow_mut() = true;
+    assert_eq!(write_single(&mut card, 3, 0x77), DATA_WRITE_ERROR);
+    assert_eq!(xfer(&mut card, &[0xff]), [0xff], "not busy");
+    assert_eq!(card.power_off(1), None);
+    *writes.borrow_mut() = false;
+    init(&mut card);
+    // the old block cannot be kept: the write is refused, and the block stays
+    *reads.borrow_mut() = true;
+    assert_eq!(write_single(&mut card, 3, 0x77), DATA_WRITE_ERROR);
+    *reads.borrow_mut() = false;
+    assert_eq!(block_of(&image, 3)[7], 3);
+    // the old block cannot go back: the new one stays, and is not said to be lost
+    assert_eq!(write_single(&mut card, 3, 0x77), DATA_ACCEPTED);
+    *writes.borrow_mut() = true;
+    assert_eq!(card.power_off(1), None);
+    assert_eq!(block_of(&image, 3), [0x77; BLOCK]);
+    *writes.borrow_mut() = false;
+    assert_eq!(card.stats.errors, 3);
+    // the rule for unreadable blocks reads nothing first
+    init(&mut card);
+    *reads.borrow_mut() = true;
+    assert_eq!(write_single(&mut card, 4, 0x77), DATA_ACCEPTED);
+    assert_eq!(card.power_off(1).unwrap().left, Left::Unreadable);
 }

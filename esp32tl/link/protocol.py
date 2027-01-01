@@ -37,6 +37,8 @@ SD_COUNT_MAX = 2**63 - 1
 # What an `sd_fault` applies to and what it does (5.20).
 SD_OPS = ("read", "write", "erase")
 SD_ACTIONS = ("error", "delay", "observe")
+# What a power cut inside a delayed write leaves of the block, when not the new one (5.20).
+SD_LEFT = ("old", "unreadable")
 # The 7-bit addresses an I2C device may have (5.27): the others are reserved (UM10204, 3.1.12).
 I2C_ADDRESS_MIN = 0x08
 I2C_ADDRESS_MAX = 0x77
@@ -171,6 +173,19 @@ class SdOp:
     action: str
     delay: int | None
     written: bool
+
+
+@dataclass(frozen=True)
+class SdLost:
+    """The SD card lost its power at `t`, with the board's supply or taken out of the slot, in the
+    middle of the write of `block` that the harness's rule `fault` delayed (5.20): `left` says what
+    the card holds now, the "old" block, or an "unreadable" one. Not an event: it has no `seq`."""
+
+    TYPE: ClassVar[str] = "sd_lost"
+    t: int
+    fault: int
+    block: int
+    left: str
 
 
 @dataclass(frozen=True)
@@ -498,7 +513,9 @@ class ChipReset:
 @dataclass(frozen=True)
 class SdFault:
     """From `t` the SD card applies the rule `id` to the block operations it matches (5.20):
-    `count` of them, or every one until cleared, on `blocks`, first and last, or any."""
+    `count` of them, or every one until cleared, on `blocks`, first and last, or any. For a
+    delayed write, `power_loss` is what a power cut inside the delay leaves of the block: the
+    "old" one, an "unreadable" one, or, with `None`, the new one."""
 
     TYPE: ClassVar[str] = "sd_fault"
     t: int
@@ -508,6 +525,7 @@ class SdFault:
     delay: int | None = None
     count: int | None = None
     blocks: tuple[int, int] | None = None
+    power_loss: str | None = None
 
 
 @dataclass(frozen=True)
@@ -597,6 +615,7 @@ RunnerMessage = (
     | Warn
     | SdCardAck
     | SdOp
+    | SdLost
     | I2cWriteOp
     | I2cReadOp
     | I2cSetAck
@@ -1031,7 +1050,12 @@ def _sd_fault(f: Fields) -> SdFault:
     count = f.opt_integer("count", 1)
     if count is not None and count > SD_COUNT_MAX:
         raise ProtocolError(f"a count of {count}; one is at most {SD_COUNT_MAX}")
-    return SdFault(f.integer("t"), f.integer("id"), op, action, delay, count, f.pair("blocks"))
+    power_loss = None if f.opt_string("power_loss") is None else f.choice("power_loss", SD_LEFT)
+    if power_loss is not None and (op, action) != ("write", "delay"):
+        raise ProtocolError("power_loss goes with a delayed write only")
+    return SdFault(
+        f.integer("t"), f.integer("id"), op, action, delay, count, f.pair("blocks"), power_loss
+    )
 
 
 def _stats(f: Fields) -> Stats:
@@ -1099,6 +1123,9 @@ DECODERS: dict[Sender, dict[str, Callable[[Fields], Message]]] = {
             f.opt_integer("bytes"),
         ),
         "sd_op": _sd_op,
+        "sd_lost": lambda f: SdLost(
+            f.integer("t"), f.integer("fault"), f.integer("block"), f.choice("left", SD_LEFT)
+        ),
         "i2c_write": lambda f: _i2c(f, I2cWriteOp),
         "i2c_read": lambda f: _i2c(f, I2cReadOp),
         "i2c_set_ack": lambda f: I2cSetAck(

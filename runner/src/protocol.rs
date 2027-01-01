@@ -2,7 +2,7 @@
 //! the messages the peer sends and the lines the runner writes. JSON is parsed with esp32sim's own
 //! parser (`esp_soc::json`, which its Cooja NDJSON link uses), so the runner adds no JSON crate.
 use crate::i2c::Transfer;
-use crate::sd_card::{Action, Fault, Faulted, Op};
+use crate::sd_card::{Action, Fault, Faulted, Left, Lost, Op};
 use esp_soc::json::{Json, parse_json};
 use esp_soc::uart::UartRoute;
 use std::fmt::Write;
@@ -420,6 +420,19 @@ fn sd_fault<'a>(field: &impl Fn(&'static str) -> Field<'a>) -> Result<Fault, Str
             ));
         }
     };
+    let power_loss = match field("power_loss").optional_string()?.as_deref() {
+        None => None,
+        Some(_) if op != Op::Write || !matches!(action, Action::Delay(_)) => {
+            return Err("sd_fault: \"power_loss\" goes with a delayed write only".into());
+        }
+        Some("old") => Some(Left::Old),
+        Some("unreadable") => Some(Left::Unreadable),
+        Some(left) => {
+            return Err(format!(
+                "sd_fault: \"power_loss\" {left:?} is not old or unreadable"
+            ));
+        }
+    };
     let count = match field("count").optional()? {
         Some(0) => return Err("sd_fault: a \"count\" of 0".into()),
         count => count,
@@ -438,6 +451,7 @@ fn sd_fault<'a>(field: &impl Fn(&'static str) -> Field<'a>) -> Result<Fault, Str
         id: field("id").time()?,
         op,
         action,
+        power_loss,
         blocks,
         count,
     })
@@ -647,6 +661,17 @@ pub fn sd_op(t: u64, f: &Faulted) -> String {
         f.blocks.0,
         f.blocks.1,
         f.written
+    )
+}
+
+/// The SD card lost its power at `t` in the middle of a write that a rule of the peer's delayed, and
+/// what is left of the block is not what the guest wrote (5.20): not an event.
+pub fn sd_lost(t: u64, lost: &Lost) -> String {
+    format!(
+        r#"{{"type":"sd_lost","t":{t},"fault":{},"block":{},"left":"{}"}}"#,
+        lost.fault,
+        lost.block,
+        lost.left.name()
     )
 }
 

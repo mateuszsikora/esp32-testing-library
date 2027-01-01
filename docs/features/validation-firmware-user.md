@@ -705,7 +705,9 @@ sd_remount: wrote 4
 
 `tests/test_sd_remount.py` takes the card out, puts another in, takes that out and puts the
 first back while it runs, and starts it with an empty slot
-([pytest plugin](pytest-plugin-user.md#taking-the-card-out-and-putting-one-in)).
+([pytest plugin](pytest-plugin-user.md#taking-the-card-out-and-putting-one-in)). It also cuts the
+power in the middle of a write and boots it again
+([pytest plugin](pytest-plugin-user.md#cutting-the-power-in-the-middle-of-a-write)).
 
 ## `nmea_reader`
 

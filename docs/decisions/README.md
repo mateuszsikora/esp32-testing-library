@@ -209,7 +209,7 @@ guide](../guides/documentation.md#decisions-docsdecisionsdomainmd) says how to a
 | [Whether a backend can drive a board's lines is not declared yet](harness.md#whether-a-backend-can-drive-a-boards-lines-is-not-declared-yet) | `harness.md` | postponed (#25) |
 | [An SD card is inserted by the test, as a model source holding an image file](harness.md#an-sd-card-is-inserted-by-the-test-as-a-model-source-holding-an-image-file) | `harness.md` | decided (#32) |
 | [Prepared cards are kept in a cache of the test's choosing](harness.md#prepared-cards-are-kept-in-a-cache-of-the-tests-choosing) | `harness.md` | decided (#132) |
-| [The test makes the SD card fail, slow down or only be watched with sd_card.fail, sd_card.delay and sd_card.observe](harness.md#the-test-makes-the-sd-card-fail-slow-down-or-only-be-watched-with-sd_cardfail-sd_carddelay-and-sd_cardobserve) | `harness.md` | decided (#107), observe added (#260) |
+| [The test makes the SD card fail, slow down or only be watched with sd_card.fail, sd_card.delay and sd_card.observe](harness.md#the-test-makes-the-sd-card-fail-slow-down-or-only-be-watched-with-sd_cardfail-sd_carddelay-and-sd_cardobserve) | `harness.md` | decided (#107), observe added (#260), on_power_loss added (#445) |
 | [Inserting and removing the SD card while the firmware runs is postponed](harness.md#inserting-and-removing-the-sd-card-while-the-firmware-runs-is-postponed) | `harness.md` | superseded (#106) |
 | [The test takes the SD card out and puts one in at the board's current instant](harness.md#the-test-takes-the-sd-card-out-and-puts-one-in-at-the-boards-current-instant) | `harness.md` | decided (#106) |
 | [The backend always gives the runner the profile's SD card slot](harness.md#the-backend-always-gives-the-runner-the-profiles-sd-card-slot) | `harness.md` | decided (#106) |
@@ -452,7 +452,8 @@ guide](../guides/documentation.md#decisions-docsdecisionsdomainmd) says how to a
 | [adc waits for an example with an analog pin](runner.md#adc-waits-for-an-example-with-an-analog-pin) | `runner.md` | postponed (#23) |
 | [The SD card is a model of SPI mode in the runner, not esp32sim's card](runner.md#the-sd-card-is-a-model-of-spi-mode-in-the-runner-not-esp32sims-card) | `runner.md` | decided (#32) |
 | [The SD card answers at once and has no CMD6](runner.md#the-sd-card-answers-at-once-and-has-no-cmd6) | `runner.md` | decided (#32), busy time by fault rules (#107) |
-| [SD faults are the peer's rules, applied by the card on the bus's clock](runner.md#sd-faults-are-the-peers-rules-applied-by-the-card-on-the-buss-clock) | `runner.md` | decided (#107) |
+| [SD faults are the peer's rules, applied by the card on the bus's clock](runner.md#sd-faults-are-the-peers-rules-applied-by-the-card-on-the-buss-clock) | `runner.md` | decided (#107), a block lost with the power added (#445) |
+| [A power cut in a delayed write leaves what the rule says](runner.md#a-power-cut-in-a-delayed-write-leaves-what-the-rule-says) | `runner.md` | decided (#445) |
 | [The SD card's fault messages keep protocol version 1](runner.md#the-sd-cards-fault-messages-keep-protocol-version-1) | `runner.md` | decided (#107) |
 | [The SD card slot changes its card between transactions, and a new card starts unpowered](runner.md#the-sd-card-slot-changes-its-card-between-transactions-and-a-new-card-starts-unpowered) | `runner.md` | decided (#106) |
 | [Under --realtime the runner waits at each block point until wall time reaches it](runner.md#under---realtime-the-runner-waits-at-each-block-point-until-wall-time-reaches-it) | `runner.md` | decided (#27) |

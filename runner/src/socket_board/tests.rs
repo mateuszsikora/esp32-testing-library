@@ -117,6 +117,7 @@ fn a_command_that_ends_a_delayed_read_takes_back_the_stall_its_polls_asked_for()
         id: 1,
         op: sd_card::Op::Read,
         action: sd_card::Action::Delay(3_000_000),
+        power_loss: None,
         blocks: None,
         count: None,
     });
@@ -148,6 +149,7 @@ fn the_card_hears_the_bus_cycle_and_its_reports_go_into_the_log() {
         id: 1,
         op: sd_card::Op::Read,
         action: sd_card::Action::Error,
+        power_loss: None,
         blocks: None,
         count: Some(1),
     });

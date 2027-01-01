@@ -16,16 +16,18 @@
 //! The peer's fault rules (`sd_fault`, protocol 5.20) change that for the block operations they
 //! apply to: a read answers an error token, a write the data response "write error" and leaves the
 //! image as it was, and a delay holds a read's data block back, or keeps the card busy after a
-//! write or an erase, for that long on the bus's clock. A rule that observes changes nothing: it
-//! only reports the operations it meets. The board gives the card its clock (`advance`), which is the
-//! bus's at every transaction, so a transaction sees the time it happens at, and a firmware that
-//! polls sees time pass between its transactions.
+//! write or an erase, for that long on the bus's clock. A rule that delays a write may say what the
+//! card holds when it loses its power before the delay is over: the block as it was, or one whose
+//! reads answer an error token from then on, rule or no rule, until it is written or erased. A rule
+//! that observes changes nothing: it only reports the operations it meets. The board gives the card
+//! its clock (`advance`), which is the bus's at every transaction, so a transaction sees the time it
+//! happens at, and a firmware that polls sees time pass between its transactions.
 use crate::protocol::cycles;
 use esp_periph::sdmmc::SdStore;
 use esp_periph::sdmmc::card::BLOCK;
 use esp_soc::board::{BoardModel, SpiPins};
 use std::cell::RefCell;
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::rc::Rc;
 
 /// The card's GPIOs.
@@ -131,12 +133,34 @@ pub enum Action {
     Observe,
 }
 
+/// What is left of a block whose write the card lost its power in (`sd_fault`'s `power_loss`),
+/// other than the new block.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Left {
+    /// The block as it was before the write.
+    Old,
+    /// A block that fails each read, until it is written or erased.
+    Unreadable,
+}
+
+impl Left {
+    pub fn name(self) -> &'static str {
+        match self {
+            Left::Old => "old",
+            Left::Unreadable => "unreadable",
+        }
+    }
+}
+
 /// A rule of the peer's (`sd_fault`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Fault {
     pub id: u64,
     pub op: Op,
     pub action: Action,
+    /// For a delayed write, what a power cut inside the delay leaves of the block; `None` for the
+    /// new block.
+    pub power_loss: Option<Left>,
     /// The first and last block it applies to; `None` for any.
     pub blocks: Option<(u64, u64)>,
     /// The operations it applies to before it is gone; `None` until it is cleared.
@@ -159,11 +183,23 @@ pub struct Faulted {
     pub written: bool,
 }
 
+/// A block the card lost its power in the write of (`sd_lost`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Lost {
+    /// The `id` of the rule that delayed the write.
+    pub fault: u64,
+    pub block: u64,
+    pub left: Left,
+}
+
 /// The rules an operation met (`SdCard::meet`): every rule that observes it, and the one that
 /// fails or delays it, if any, each with its id and action, in the order the peer gave them.
 #[derive(Debug)]
 struct Met {
     rules: Vec<(u64, Action)>,
+    /// The id of the rule that delays it, and what a power cut leaves, when that is not the new
+    /// block.
+    power_loss: Option<(u64, Left)>,
 }
 
 impl Met {
@@ -174,6 +210,34 @@ impl Met {
             .map(|&(_, action)| action)
             .find(|&action| action != Action::Observe)
     }
+}
+
+/// A delayed write or erase under way.
+#[derive(Debug)]
+struct Busy {
+    /// The cycle it is done at: until then the card is busy.
+    until: u64,
+    /// The block a power cut before then does not leave as written.
+    programming: Option<Programming>,
+}
+
+/// A block in the image whose write is not over, and what a power cut makes of it.
+#[derive(Debug)]
+struct Programming {
+    fault: u64,
+    block: u64,
+    undo: Undo,
+}
+
+#[derive(Debug)]
+enum Undo {
+    /// The block goes back to these bytes, and to one that cannot be read if it was one.
+    Old {
+        data: Box<[u8; BLOCK]>,
+        unreadable: bool,
+    },
+    /// The block cannot be read.
+    Unreadable,
 }
 
 /// What the card does with the bytes that come in.
@@ -228,8 +292,10 @@ pub struct SdCard {
     faulted: Vec<Faulted>,
     /// The first bus cycle the pending read response may go out.
     access: Option<(u64, ReadResponse)>,
-    /// The cycle a delayed write or erase is done at: until then the card is busy.
-    busy_until: Option<u64>,
+    /// The delayed write or erase under way, if its end has not been seen yet.
+    busy: Option<Busy>,
+    /// The blocks a power cut left unreadable, and nothing has written or erased since.
+    unreadable: BTreeSet<u64>,
     /// The cycle the card can answer at, when all it sent in the last transaction was busy or idle
     /// bytes because it could not (`waiting_until`).
     waiting: Option<u64>,
@@ -272,7 +338,8 @@ impl SdCard {
             faults: Vec::new(),
             faulted: Vec::new(),
             access: None,
-            busy_until: None,
+            busy: None,
+            unreadable: BTreeSet::new(),
             waiting: None,
             stats: Stats::default(),
         })
@@ -283,11 +350,13 @@ impl SdCard {
         self.blocks * BLOCK as u64
     }
 
-    /// The board's supply went off: the card is back where it was when it was inserted, out of
-    /// SPI mode and uninitialised, and a block it had not received whole is lost. What it wrote
-    /// is in the image already: a block goes there whole once its CRC is in. A pending read response
-    /// and a busy time end with the power; the peer's rules are the test's, and stay.
-    pub fn power_off(&mut self) {
+    /// The card lost its power at `cycle`, with the board's supply or taken out of the slot: it is
+    /// back where it was when it was inserted, out of SPI mode and uninitialised, and a block it had
+    /// not received whole is lost. What it wrote is in the image already: a block goes there whole
+    /// once its CRC is in. Only the block of a write still under a delay whose rule says so goes
+    /// back, or cannot be read from now on: that one is returned. A pending read response and a busy
+    /// time end with the power; the peer's rules are the test's, and stay.
+    pub fn power_off(&mut self, cycle: u64) -> Option<Lost> {
         self.spi = false;
         self.ready = false;
         self.init_left = INIT_POLLS;
@@ -300,7 +369,30 @@ impl SdCard {
         self.command.clear();
         self.out.clear();
         self.access = None;
-        self.busy_until = None;
+        // the cut's cycle, not the last transaction's: nobody may have polled since the end
+        let busy = self.busy.take().filter(|busy| cycle < busy.until)?;
+        self.lose(busy.programming?)
+    }
+
+    /// The power went in the middle of `write`. `None` when the image does not take the old block
+    /// back.
+    fn lose(&mut self, write: Programming) -> Option<Lost> {
+        let Programming { fault, block, undo } = write;
+        let (left, unreadable) = match undo {
+            Undo::Old { data, unreadable } => {
+                if let Err(e) = self.store.write(block, &data) {
+                    self.stats.errors += 1;
+                    eprintln!("esp32tl-runner: SD card: putting block {block} back: {e}");
+                    return None;
+                }
+                (Left::Old, unreadable)
+            }
+            Undo::Unreadable => (Left::Unreadable, true),
+        };
+        if unreadable {
+            self.unreadable.insert(block);
+        }
+        Some(Lost { fault, block, left })
     }
 
     /// The bus has reached `cycle`: the transactions from now on happen there.
@@ -352,6 +444,10 @@ impl SdCard {
             .iter()
             .map(|&i| (self.faults[i].id, self.faults[i].action))
             .collect();
+        let power_loss = acting.and_then(|i| {
+            let fault = &self.faults[i];
+            fault.power_loss.map(|left| (fault.id, left))
+        });
         // from the last, so that the indices before it stay where they are
         for &i in met.iter().rev() {
             if let Some(left) = &mut self.faults[i].count {
@@ -367,7 +463,7 @@ impl SdCard {
         if met.len() > usize::from(acting.is_some()) {
             self.stats.observed += 1;
         }
-        Met { rules }
+        Met { rules, power_loss }
     }
 
     /// One `sd_op` for each rule the operation met, in the order the peer gave them.
@@ -421,7 +517,7 @@ impl SdCard {
         if !self.out.is_empty() {
             return None;
         }
-        if let Some(until) = self.busy_until.filter(|&until| self.now < until) {
+        if let Some(until) = self.busy_until() {
             return Some(until);
         }
         // a command coming in is heard, and ends the read
@@ -429,6 +525,12 @@ impl SdCard {
         self.access
             .map(|(at, _)| at)
             .filter(|&at| listening && self.now < at)
+    }
+
+    /// The cycle the delayed write or erase under way is done at; `None` once it is.
+    fn busy_until(&self) -> Option<u64> {
+        let until = self.busy.as_ref().map(|busy| busy.until);
+        until.filter(|&until| self.now < until)
     }
 
     /// The cycle the card can answer at, when the last transaction was a poll it had no answer to:
@@ -441,18 +543,17 @@ impl SdCard {
     /// transaction polled for it or not.
     pub fn delayed_until(&self) -> Option<u64> {
         let read = self.access.map(|(at, _)| at);
-        let over = |&at: &u64| self.now < at;
-        self.busy_until.filter(over).or(read.filter(over))
+        self.busy_until().or(read.filter(|&at| self.now < at))
     }
 
     /// One byte each way: what the card sends while `mosi` comes in.
     fn exchange(&mut self, mosi: u8) -> u8 {
         if self.out.is_empty() {
-            if self.busy_until.is_some_and(|until| self.now < until) {
+            if self.busy_until().is_some() {
                 // programming: MISO held low, and what comes in is not heard
                 return BUSY;
             }
-            self.busy_until = None;
+            self.busy = None;
             // a command coming in ends a read: no block is begun, and no rule met, for it
             if self.command.is_empty() && mosi & 0xc0 != 0x40 {
                 self.next_block();
@@ -503,18 +604,26 @@ impl SdCard {
             let met = self.meet(Op::Write, lba, lba);
             let response = if met.action() == Some(Action::Error) {
                 DATA_WRITE_ERROR
-            } else if let Err(e) = self.store.write(lba, data.try_into().unwrap()) {
-                self.stats.errors += 1;
-                eprintln!("esp32tl-runner: SD card: writing block {lba}: {e}");
-                DATA_WRITE_ERROR
             } else {
-                self.stats.blocks_written += 1;
-                self.written += 1;
-                DATA_ACCEPTED
+                match self.write_block(lba, data.try_into().unwrap(), met.power_loss) {
+                    Err(e) => {
+                        self.stats.errors += 1;
+                        eprintln!("esp32tl-runner: SD card: writing block {lba}: {e}");
+                        DATA_WRITE_ERROR
+                    }
+                    Ok(programming) => {
+                        self.stats.blocks_written += 1;
+                        self.written += 1;
+                        if let Some(Action::Delay(ns)) = met.action() {
+                            self.busy = Some(Busy {
+                                until: self.now + cycles(ns),
+                                programming,
+                            });
+                        }
+                        DATA_ACCEPTED
+                    }
+                }
             };
-            if let (Some(Action::Delay(ns)), DATA_ACCEPTED) = (met.action(), response) {
-                self.busy_until = Some(self.now + cycles(ns));
-            }
             self.report(met, Op::Write, (lba, lba), response == DATA_ACCEPTED);
             response
         };
@@ -528,6 +637,33 @@ impl SdCard {
             (true, _) => Phase::Awaiting { lba, multi },
             (false, _) => Phase::Command,
         };
+    }
+
+    /// Writes the block at `lba` to the image, which makes it readable again; with `power_loss`,
+    /// the rule's id and what it leaves, returns what a power cut inside its delay undoes. The old
+    /// block is read first, so a block the image cannot give is not overwritten.
+    fn write_block(
+        &mut self,
+        lba: u64,
+        data: &[u8; BLOCK],
+        power_loss: Option<(u64, Left)>,
+    ) -> std::io::Result<Option<Programming>> {
+        let mut old = None;
+        if let Some((_, Left::Old)) = power_loss {
+            let mut before = Box::new([0; BLOCK]);
+            self.store.read(lba, &mut before)?;
+            old = Some(before);
+        }
+        self.store.write(lba, data)?;
+        let unreadable = self.unreadable.remove(&lba);
+        Ok(power_loss.map(|(fault, _)| Programming {
+            fault,
+            block: lba,
+            undo: match old {
+                Some(data) => Undo::Old { data, unreadable },
+                None => Undo::Unreadable,
+            },
+        }))
     }
 
     /// A pending read response once its time has come, else the next block of a CMD18, once the one
@@ -557,23 +693,27 @@ impl SdCard {
     }
 
     /// The read of the block at `lba`, as a rule has it: an error token, the block later, or the
-    /// block now.
+    /// block now. A block a power cut left unreadable answers the error token whatever the rule, and
+    /// no sooner than a delay lets the block out.
     fn start_read(&mut self, lba: u64) {
         let met = self.meet(Op::Read, lba, lba);
         let action = met.action();
         self.report(met, Op::Read, (lba, lba), false);
-        match action {
-            Some(Action::Error) => {
-                // Use the CSD's TAAC (1 ms). The clock stands still within a transfer,
-                // so the token reaches poll_data_token in a later transfer, outside
-                // the bytes sdspi scans for a start token alongside the command or CRC.
-                self.access = Some((self.now + cycles(1_000_000), ReadResponse::EccError));
-                self.phase = Phase::Command;
-            }
-            Some(Action::Delay(ns)) => {
-                self.access = Some((self.now + cycles(ns), ReadResponse::Block(lba)))
-            }
-            Some(Action::Observe) | None => self.read_block(lba),
+        let delay = match action {
+            Some(Action::Delay(ns)) => Some(ns),
+            _ => None,
+        };
+        if action == Some(Action::Error) || self.unreadable.contains(&lba) {
+            // Use the CSD's TAAC (1 ms). The clock stands still within a transfer,
+            // so the token reaches poll_data_token in a later transfer, outside
+            // the bytes sdspi scans for a start token alongside the command or CRC.
+            let ns = delay.unwrap_or(0).max(1_000_000);
+            self.access = Some((self.now + cycles(ns), ReadResponse::EccError));
+            self.phase = Phase::Command;
+        } else if let Some(ns) = delay {
+            self.access = Some((self.now + cycles(ns), ReadResponse::Block(lba)));
+        } else {
+            self.read_block(lba);
         }
     }
 
@@ -803,7 +943,10 @@ impl SdCard {
                 }
                 let met = self.meet(Op::Erase, lo, hi);
                 let erased = match self.store.erase(lo, hi) {
-                    Ok(()) => true,
+                    Ok(()) => {
+                        self.unreadable.retain(|&b| b < lo || hi < b);
+                        true
+                    }
                     Err(e) => {
                         self.stats.errors += 1;
                         eprintln!("esp32tl-runner: SD card: erasing blocks {lo} to {hi}: {e}");
@@ -812,7 +955,10 @@ impl SdCard {
                 };
                 if let (Some(Action::Delay(ns)), true) = (met.action(), erased) {
                     // R1b: busy after the R1
-                    self.busy_until = Some(self.now + cycles(ns));
+                    self.busy = Some(Busy {
+                        until: self.now + cycles(ns),
+                        programming: None,
+                    });
                 }
                 self.report(met, Op::Erase, (lo, hi), erased);
                 self.r1(0);
@@ -870,8 +1016,11 @@ impl SdCard {
 /// is what a host waiting for an answer, a data token or the end of a busy time sees. The card
 /// comes and goes between two SPI transactions, never inside one; a removal drops what the card
 /// had not finished, a block coming in included, and closes the image. Every block it accepted
-/// before is in the image already: it writes through. A card that goes in starts as a card that
-/// was just powered: in SD mode until a CMD0 with its CS low, and not initialised.
+/// before is in the image already: it writes through. Only one still under a delay may go back or
+/// be unreadable, as its rule says (`SdCard::power_off`). A card that goes in starts as a card that
+/// was just powered: in SD mode until a CMD0 with its CS low, and not initialised. The blocks a
+/// power cut left unreadable are the card's, known by its image's name: they are so again when it
+/// comes back, and another card does not have them.
 pub struct Slot {
     pub wiring: Wiring,
     card: Option<SdCard>,
@@ -883,9 +1032,19 @@ pub struct Slot {
     now: u64,
     /// The peer's rules while the slot is empty: they are the test's, and go on to the next card.
     faults: Vec<Fault>,
+    /// The unreadable blocks of the cards that have left the slot, by their images.
+    unreadable: BTreeMap<String, BTreeSet<u64>>,
     /// Cards put in and taken out while the guest ran.
     pub inserted: u64,
     pub removed: u64,
+}
+
+/// A card taken out of the slot (`Slot::remove`).
+#[derive(Debug, PartialEq, Eq)]
+pub struct Removed {
+    pub image: String,
+    /// The block it was writing, when that does not stay as written.
+    pub lost: Option<Lost>,
 }
 
 pub type Shared = Rc<RefCell<Slot>>;
@@ -900,6 +1059,7 @@ impl Slot {
             retired: Stats::default(),
             now: 0,
             faults: Vec::new(),
+            unreadable: BTreeMap::new(),
             inserted: 0,
             removed: 0,
         }
@@ -915,6 +1075,7 @@ impl Slot {
         let len = card.len();
         card.now = self.now;
         card.faults = std::mem::take(&mut self.faults);
+        card.unreadable = self.unreadable.remove(image).unwrap_or_default();
         self.card = Some(card);
         self.image = Some(image.to_string());
         Ok(len)
@@ -931,12 +1092,16 @@ impl Slot {
         self.insert(image, Box::new(store))
     }
 
-    /// Takes the card out, closing its image; `false` for an empty slot.
-    pub fn remove(&mut self) -> bool {
-        let Some(mut card) = self.card.take() else {
-            return false;
-        };
-        self.image = None;
+    /// Takes the card out at `cycle`, which ends its power, and closes its image; `None` for an
+    /// empty slot.
+    pub fn remove(&mut self, cycle: u64) -> Option<Removed> {
+        let mut card = self.card.take()?;
+        let image = self.image.take().unwrap_or_default();
+        let lost = card.power_off(cycle);
+        if !card.unreadable.is_empty() {
+            let unreadable = std::mem::take(&mut card.unreadable);
+            self.unreadable.insert(image.clone(), unreadable);
+        }
         self.faults = std::mem::take(&mut card.faults);
         let s = card.stats;
         self.retired.commands += s.commands;
@@ -945,14 +1110,13 @@ impl Slot {
         self.retired.errors += s.errors;
         self.retired.faults += s.faults;
         self.retired.observed += s.observed;
-        true
+        Some(Removed { image, lost })
     }
 
-    /// The board's supply went off: the card in the slot, if any, loses its power.
-    pub fn power_off(&mut self) {
-        if let Some(card) = &mut self.card {
-            card.power_off();
-        }
+    /// The board's supply went off at `cycle`: the card in the slot, if any, loses its power
+    /// (`SdCard::power_off`).
+    pub fn power_off(&mut self, cycle: u64) -> Option<Lost> {
+        self.card.as_mut()?.power_off(cycle)
     }
 
     /// The image of the card in the slot; `None` when it is empty.

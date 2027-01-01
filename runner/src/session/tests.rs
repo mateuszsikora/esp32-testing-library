@@ -4149,6 +4149,84 @@ fn an_sd_fault_comes_due_on_the_card_and_what_it_did_goes_out_as_sd_op() {
     assert_eq!(card.borrow().stats().faults, 1);
 }
 
+/// A guest that writes 0x77 to block 5 at 0.5 ms and never polls the card after it, on a card whose
+/// rule 1 delays the write by 3 ms and leaves the old block; the peer sends `inputs`.
+fn run_with_a_write_held(seconds: f64, inputs: Vec<(u64, String)>) -> (Run, sd_card::Shared) {
+    let card = ready_card();
+    let start = MS_CYCLES / 2;
+    let data = [0x77; 512];
+    let mut block = vec![0xfe];
+    block.extend(data);
+    block.extend(sd_card::crc16(&data).to_be_bytes());
+    block.push(0xff);
+    let guest = FakeGuest::new(vec![
+        (start, Act::Spi(sd_command(24, 5, 8))),
+        (start, Act::Spi(block)),
+    ])
+    .with_card(&card);
+    let rule = sd_fault(
+        0,
+        1,
+        r#""op":"write","action":"delay","delay":3000000,"power_loss":"old""#,
+    );
+    let mut script = vec![(0, rule)];
+    script.extend(inputs);
+    let peer = FakePeer::new(&[], scripted(script));
+    let r = run_with_card(seconds, guest, peer, false, Some(&card));
+    assert!(matches!(r.end, End::MaxSeconds), "{:?}", r.end);
+    let op = r.peer.of("sd_op");
+    assert_eq!(op.len(), 1);
+    assert_eq!(op[0].get("written"), Some(&Json::Bool(true)));
+    (r, card)
+}
+
+/// Each `sd_lost` of the run: its time, rule, block and what is left.
+fn losses(r: &Run) -> Vec<(u64, u64, u64, String)> {
+    r.peer
+        .of("sd_lost")
+        .iter()
+        .map(|m| {
+            assert!(m.get("seq").is_none(), "not an event");
+            let left = m.get("left").and_then(Json::as_str).unwrap();
+            (num(m, "t"), num(m, "fault"), num(m, "block"), left.into())
+        })
+        .collect()
+}
+
+#[test]
+fn a_power_cut_inside_a_delayed_write_goes_out_as_sd_lost() {
+    let old = |t| vec![(t, 1, 5, "old".to_string())];
+    let (r, _) = run_with_a_write_held(0.006, vec![(2 * MS, power(2 * MS, false))]);
+    assert_eq!(losses(&r), old(2 * MS));
+    // on the cut's clock, not that of the card's last transaction: the delay ended at 3.5 ms
+    let (r, _) = run_with_a_write_held(0.006, vec![(4 * MS, power(4 * MS, false))]);
+    assert_eq!(losses(&r), []);
+    // a reset of the chip leaves the card its power, and the write its delay
+    let (r, _) = run_with_a_write_held(0.006, vec![(2 * MS, chip_reset(2 * MS))]);
+    assert_eq!(losses(&r), []);
+    let inputs = vec![(2 * MS, chip_reset(2 * MS)), (3 * MS, power(3 * MS, false))];
+    let (r, _) = run_with_a_write_held(0.006, inputs);
+    assert_eq!(losses(&r), old(3 * MS));
+    // nor is the end of the run a loss of power, inside the delay as it is
+    let (r, _) = run_with_a_write_held(0.002, Vec::new());
+    assert_eq!(losses(&r), []);
+}
+
+#[test]
+fn a_block_lost_by_a_removal_goes_out_before_the_slot_is_empty() {
+    let (r, card) = run_with_a_write_held(0.006, vec![(2 * MS, sd_card(2 * MS, None))]);
+    assert_eq!(losses(&r), [(2 * MS, 1, 5, "old".to_string())]);
+    assert_eq!(acks(&r.peer), [(2 * MS, None, None)]);
+    let types = r.peer.types();
+    let at = |kind: &str| types.iter().position(|t| *t == kind).unwrap();
+    assert!(at("sd_op") < at("sd_lost") && at("sd_lost") < at("sd_card_ack"));
+    assert_eq!(card.borrow().image(), None);
+    // on the removal's clock too: the delay ended at 3.5 ms, and nothing polled the card since
+    let (r, _) = run_with_a_write_held(0.006, vec![(4 * MS, sd_card(4 * MS, None))]);
+    assert_eq!(losses(&r), []);
+    assert_eq!(acks(&r.peer), [(4 * MS, None, None)]);
+}
+
 #[test]
 fn a_chip_reset_preserves_the_pending_sd_error_and_its_deadline() {
     let card = ready_card();
