@@ -164,8 +164,10 @@ LOG_POLL_SECONDS = 0.02
 # exit, before SIGKILL (protocol §9). It needs at most one emulated millisecond.
 EXIT_SECONDS = 5
 
-# The longest Unix socket path on macOS, NUL included; Linux takes 108.
+# The longest Unix socket path on macOS, NUL included.
 SUN_PATH_MAX = 104
+# The same on Linux. `listen` keeps to the shorter one everywhere.
+LINUX_SUN_PATH_MAX = 108
 
 
 # What esp32sim does not model on a chip, by the kind of interface a test asks for. The test is

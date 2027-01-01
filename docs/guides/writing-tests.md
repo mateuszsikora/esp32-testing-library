@@ -663,6 +663,9 @@ use `make setup` in an editable checkout.
   over those files of `.pio/build/<env>/` ([builds](../features/builds-user.md)).
 - A firmware built for several chips runs the suite once per chip, in a matrix job per build and
   board profile ([one suite on several chips](../features/pytest-plugin-user.md#one-suite-on-several-chips)).
+- The path of the temporary directory must be short, at most 71 bytes on macOS and 75 on Linux, and
+  CI workspaces and per-run directories often are not: see [the length of
+  `TMPDIR`](#the-length-of-tmpdir).
 
 What to cache, and on what key:
 
@@ -678,6 +681,35 @@ recording ([determinism](testing.md#determinism)). esp32tl checks that one machi
 same way twice, not that two machines agree ([`determinism`](../cicd.md#determinism)): a failure in
 CI is a run to reproduce locally from the same build and the same esp32tl commit, not one known
 to repeat there.
+
+### The length of TMPDIR
+
+Keep the path of the temporary directory to 71 bytes on macOS and 75 on Linux: that works on every
+Python. A letter outside ASCII counts as two bytes or more.
+
+The limit comes from pytest-embedded, which starts a `multiprocessing` manager once per session, and
+in each xdist worker. The manager listens on a Unix socket in the temporary directory, at
+`$TMPDIR/pymp-XXXXXXXX/listener-XXXXXXXX` on Python 3.11, and the system limits the whole path.
+With a longer directory:
+
+- Python 3.11, 3.12 and 3.13.0 to 3.13.5 cannot start the manager.
+- Python 3.13.6, 3.14.0 and newer put the socket in `/tmp` instead, but not for every directory that
+  needs it. On Linux most releases up to 3.13.18, 3.14.9 and 3.15.1 miss some lengths from 76 to 80
+  bytes, and every release counts characters, not bytes, so a path with letters outside ASCII can
+  still be too long.
+
+When the manager could not start and a selected test uses `board`, on either backend, the run stops
+before any test with exit code 4 and one line:
+
+```text
+ERROR: the temporary directory {path} is {n} bytes long, and pytest-embedded's sockets need at most {max} on this Python: set TMPDIR to a shorter directory
+```
+
+Set `TMPDIR` for the test step alone, as `TMPDIR=/tmp pytest tests/`. `--collect-only` starts no
+manager and is not stopped. Neither is a run in which no selected test uses `board`, but
+pytest-embedded starts its manager there too: every test of it then gets a bare `EOFError` at setup,
+with `OSError: AF_UNIX path too long` in the captured stderr, or on Linux from Python 3.14 that
+`OSError` itself. The remedy is the same.
 
 ## See also
 
@@ -718,12 +750,15 @@ test limit the gain. Issue #227 reported 125 s serial versus 46 s with five work
 consumer tests on macOS arm64; this is an observation, not a performance guarantee.
 
 Runner sockets use unique temporary directories, falling back to `/tmp` when the system
-temporary path is too long for a Unix socket. The shared `card_cache` locks complete operations
-across workers; each retrieval is a private clone. A cache miss followed by preparation and
-`put` is not one locked operation: workers may repeat preparation. Give different content
-different cache names. The runtime cache is read-only during tests. Prepare it before launching
-workers: pytest never downloads a missing runtime. Concurrent explicit preparations stage in
-separate directories and accept another install only after verification.
+temporary path is too long for a Unix socket. pytest-embedded's own socket, one per worker, does
+not on every Python: see [the length of `TMPDIR`](#the-length-of-tmpdir).
+
+The shared `card_cache` locks complete operations across workers; each retrieval is a private clone.
+A cache miss followed by preparation and `put` is not one locked operation: workers may repeat
+preparation. Give different content different cache names. The runtime cache is read-only during
+tests. Prepare it before launching workers: pytest never downloads a missing runtime. Concurrent
+explicit preparations stage in separate directories and accept another install only after
+verification.
 
 `--junitxml=results.xml` produces one merged report, including each test's JSON
 `esp32sim_link` property. Compare results by test name, not XML order. The default board

@@ -2569,13 +2569,14 @@ is an error there. Both are described in
 
 esp32tl chooses the backend, the app and the build of every test that uses `board`, so when at
 least one selected test uses it, these options stop the run before any test, with exit code 4 and
-one line:
+one line. So does a temporary directory too long for pytest-embedded's sockets:
 
-| Option | Message |
+| Option or setting | Message |
 |---|---|
 | `--embedded-services`, `--app-path`, `--build-dir` | ``ERROR: --{option} is set: esp32tl chooses it for every test that uses `board` (the backend through --esp32tl-backend, the app through the app_path marker or esp32tl_app_path, the build through that marker's build_dir keyword, esp32tl_build_dir or the app's build/ directory)`` |
 | `--count` with any value but 1 | `ERROR: --count is set: esp32tl runs one board in a test` |
 | An `app_path` or `board_profile` marker in a `pytest.param(..., marks=...)`, or added by a hook | `ERROR: {test id}: the {marker} marker reached the test after esp32tl read it, from a pytest.param or a hook: put it on the test, its class or its module` |
+| A temporary directory (`TMPDIR`) too long for the Python that runs the tests, never one of at most 71 bytes on macOS or 75 on Linux ([the length of `TMPDIR`](../guides/writing-tests.md#the-length-of-tmpdir)); not with `--collect-only` | `ERROR: the temporary directory {path} is {n} bytes long, and pytest-embedded's sockets need at most {max} on this Python: set TMPDIR to a shorter directory` |
 
 A test is selected when `-k` and `-m` leave it in the run: `-k test_two --app-path elsewhere`
 passes when `test_two` does not use `board`. In that case the options go to pytest-embedded as

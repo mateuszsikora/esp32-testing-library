@@ -756,7 +756,8 @@ repository makes.
 | `BT_FAILED_END` | `"bt_controller_failed"`: the runner's `stats` `end` when esp32sim could not start the firmware's Bluetooth controller under `--bt`, with esp32sim's line as `detail` (protocol §9) | `Esp32Sim._runner_reason` |
 | `bluetooth_failed(at, line)` | The reason a run under `--bt` ended at `at` ns for esp32sim's `line`, which quotes the line and says the failure is esp32sim's | `Esp32Sim._runner_reason` |
 | `EXIT_SECONDS` | `5`, wall seconds: for the runner's exit after `stop` at teardown, for its `hello`, then for its exit after `SIGTERM`, for each join of the link thread, and for the log's forwarder to be ready and to end | `close`, `_mark_end_of_run`, `_close_link`, `RunnerPopen.close` |
-| `SUN_PATH_MAX` | `104`, the longest Unix socket path on macOS with its NUL; Linux takes 108 | `listen` |
+| `SUN_PATH_MAX` | `104`, the longest Unix socket path on macOS with its NUL | `listen`, on Linux too; the plugin's `manager_socket_error` |
+| `LINUX_SUN_PATH_MAX` | `108`, the same on Linux | The plugin's `manager_socket_error` |
 
 The backend always passes `--rom`: the runner's own lookup prefers the newest release under
 `~/.espressif` instead of the pinned one. `--peer-timeout 0` lets the runner wait in a held turn

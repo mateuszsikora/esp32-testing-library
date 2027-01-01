@@ -3575,3 +3575,17 @@ What the firmware shows on the ESP32-S3's RGB panel (`board.display`, protocol 5
   `runner/src/session/tests.rs::a_power_cycle_puts_each_role_back_as_the_peer_left_it`,
   `runner/src/session/tests.rs::wifi_sta_without_both_roles_is_a_protocol_error`,
   `runner/src/session/tests.rs::on_the_emulator_each_chip_switches_the_two_roles_apart`
+
+## The length of the temporary directory
+
+- **353.** A test that uses `board` never fails because the temporary directory is too long for
+  pytest-embedded's socket with an error that does not name the directory: when the path CPython
+  chooses for that socket is over 103 bytes on macOS or 107 on Linux, the run stops with a usage
+  error that names the directory, its length and the limit. A directory of at most 71 bytes on macOS
+  or 75 on Linux, one for which this Python falls back to `/tmp`, `--collect-only`, and a run in
+  which no selected test uses `board` are not refused.
+  `tests/test_pytest_plugin.py::test_a_manager_socket_is_refused_only_past_the_limit`,
+  `tests/test_pytest_plugin.py::test_a_long_temporary_directory_is_refused_for_tests_with_a_board`,
+  `tests/test_pytest_plugin.py::test_the_longest_temporary_directory_that_fits_runs_a_test_with_a_board`,
+  `tests/test_pytest_plugin.py::test_a_long_temporary_directory_is_not_refused_without_a_board`,
+  `tests/test_pytest_plugin.py::test_a_socket_is_refused_exactly_when_a_real_manager_cannot_listen`
