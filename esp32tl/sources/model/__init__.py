@@ -11,6 +11,7 @@ from abc import ABC, abstractmethod
 from collections.abc import Callable, Iterable
 from typing import Any, cast
 
+import esp32tl
 from esp32tl.link.boardlink import is_baud
 from esp32tl.units import Duration
 
@@ -31,7 +32,8 @@ class Model(ABC):
     supply, as a source in nanoseconds with one is.
 
     On a UART, an output may be a `TimedAtRate`, which goes in at its own rate, and the model may
-    define, each found by its name as `supply` is: `transmitted(at, baud)`, the rate of the
+    define, each found by its name as `supply` is: `chip_reset(at, boot)`, each reset of the chip,
+    at the instant the `Boot` after it starts; `transmitted(at, baud)`, the rate of the
     transmission the next `receive` gets, `None` with none set; `configured(at, baud, transmits,
     receives)`, each change of the firmware's routes on the wire; and `frame_errors(at, count,
     baud)`, which takes the frame errors its bytes met on the chip's RX pin, so that they do not
@@ -127,13 +129,19 @@ class InNanoseconds:
 
 
 # The optional methods of a `Model`, each forwarded by an adapter class of its own, with its times
-# as `Duration`s: the route and the peer find them on the adapter by `isinstance`, so that an
-# adapter has a method only when its model has it.
+# as `Duration`s: the route and the peer find them on the adapter by `isinstance`, and the route
+# `chip_reset` by whether it can be called, so that an adapter has a method only when its model has
+# it.
 
 
 class _Supply(InNanoseconds):
     def supply(self, on: bool) -> None:
         self.model.supply(on)  # type: ignore[attr-defined]
+
+
+class _ChipReset(InNanoseconds):
+    def chip_reset(self, t: int, boot: "esp32tl.Boot") -> None:
+        self.model.chip_reset(Duration(t), boot)  # type: ignore[attr-defined]
 
 
 class _Transmitted(InNanoseconds):
@@ -153,6 +161,7 @@ class _FrameErrors(InNanoseconds):
 
 OPTIONAL_METHODS: dict[str, type[InNanoseconds]] = {
     "supply": _Supply,
+    "chip_reset": _ChipReset,
     "transmitted": _Transmitted,
     "configured": _Configured,
     "frame_errors": _FrameErrors,

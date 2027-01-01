@@ -3146,6 +3146,33 @@ clones, and rejection of serial distributed execution before accessing hardware.
   `tests/test_uart_rates.py::test_after_a_power_loss_the_firmware_searches_for_the_part_s_rate`,
   `tests/test_uart_rates.py::test_the_same_part_without_frame_errors_fails_the_search`
 
+## A model that hears of the chip's resets
+
+- **357.** A model on a UART with `chip_reset(at, boot)`, a `Model` or a source in nanoseconds, the
+  latter also when a proxy's `__getattr__` gives the method, hears of each reset of the chip once,
+  at its instant: one call for each of `board.boots` after the first, with the same number, cause
+  and `idf_reason`, whether the test, the firmware or a wake from deep sleep caused it, and after
+  `supply(True)` when the supply came back. What it then sends from `poll` goes in from `latency()`
+  after the reset on. An answer it returned before the reset still goes in at its time; one it kept
+  for `poll`, and drops in the method, does not. A route whose source lacks the method, or has an
+  attribute of that name that cannot be called, or that has no source, takes a reset in silence,
+  and raising in the method fails the run with the route's name.
+  `tests/test_chip_resets.py::test_the_adapter_has_chip_reset_only_when_the_model_has_it`,
+  `tests/test_chip_resets.py::test_a_source_in_nanoseconds_is_told_in_nanoseconds`,
+  `tests/test_chip_resets.py::test_a_source_in_nanoseconds_behind_a_proxy_is_told`,
+  `tests/test_chip_resets.py::test_a_route_without_the_method_takes_a_reset_in_silence`,
+  `tests/test_chip_resets.py::test_the_part_s_banner_goes_in_from_its_latency_after_the_reset_on`,
+  `tests/test_chip_resets.py::test_a_banner_sooner_than_the_latency_after_the_reset_fails_the_run`,
+  `tests/test_chip_resets.py::test_what_chip_reset_raises_fails_the_run_with_the_route_s_name`,
+  `tests/test_chip_resets.py::test_a_part_hears_each_reset_the_firmware_causes_and_says_its_banner`,
+  `tests/test_chip_resets.py::test_a_part_hears_the_test_s_reset`,
+  `tests/test_chip_resets.py::test_the_power_on_reset_comes_after_the_supply`,
+  `tests/test_chip_resets.py::test_a_part_hears_each_wake_from_deep_sleep`,
+  `tests/test_chip_resets.py::test_an_answer_returned_before_a_reset_goes_in_after_it`,
+  `tests/test_chip_resets.py::test_an_answer_kept_until_it_is_due_is_dropped_by_a_reset`,
+  `tests/test_chip_resets.py::test_the_next_boot_gets_a_slow_answer_unless_the_part_forgets_it`,
+  `tests/test_chip_resets.py::test_a_reset_about_when_a_kept_answer_is_due_leaves_the_next_boot_its_own`
+
 ## What the device does not acknowledge
 
 - **302.** A segment the device does not acknowledge goes again on its RTO, on the board's clock:

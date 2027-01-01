@@ -467,6 +467,12 @@ before the reset comes back at `0`. It goes out after every reset while `watch` 
 empty `changes` when nothing changed, after the reset's `uart_cfg`s and at the reset's `t`; the
 `reset` at the same `t` has set the block point already, so it costs no turn of its own.
 
+`BoardLink` tells no interface of a `reset`; it hands it to its `on_reset`, and the `esp32sim`
+backend calls `chip_reset` of the models that have it from there
+([how](features/esp32sim-backend-technical.md#models-that-hear-of-a-reset)). What a model sends
+because of a reset is an answer to an event, stamped `t + latency` at the earliest (rule 2 of
+section 6).
+
 The runner cannot read a pad's level: esp32sim keeps `ClassicGpio::driven` private. It takes a
 pad as driven where `GPIO_ENABLE` and `GPIO_OUT` both have its bit, which right after `reboot()`
 is the pad's state in esp32sim at the pin: `reboot()` leaves both words 0 and IO_MUX at function

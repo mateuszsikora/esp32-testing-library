@@ -205,7 +205,8 @@ clock and read those ordinary console messages. It does not use esp_modem or PPP
 `tests/test_uart_model.py` runs it on `tests/boards/aux-uart.toml` too, a profile whose UART1 on
 the same pins is `uart.aux`, with RI pulled down and no modem model: the far end is a model the
 test writes, which answers `OK` to every command ([a UART's own
-model](pytest-plugin-user.md#a-uarts-own-model)).
+model](pytest-plugin-user.md#a-uarts-own-model)). `tests/test_chip_resets.py` runs it there with a
+model that answers after 500 ms, and resets the chip before the answer.
 
 ## `uart_rate_switch`
 
@@ -352,7 +353,8 @@ timer_wake: boot=2 rom=5 wake=4
 `DEEPSLEEP_RESET`), and `wake` is `esp_sleep_get_wakeup_cause()` (0 none, 4 the timer). On its
 first two boots it prints `timer_wake: sleeping 2000 ms`, arms a 2 s timer wake and calls
 `esp_deep_sleep_start()`; on the third it prints `timer_wake: done` and returns.
-`tests/test_timer_wake.py` runs it.
+`tests/test_timer_wake.py` runs it, and `tests/test_chip_resets.py` with a model that is told of
+each wake.
 
 ## `reset_reasons`
 
@@ -381,7 +383,7 @@ the fourth boot does what ESP-IDF does when one fires with `trigger_panic`, the 
 `ESP_RST_TASK_WDT` and then the panic. The five boots take about 0.3 s of the board's time.
 `tests/test_reset_reasons.py` runs it, and `tests/test_chips.py` runs the image of each other chip:
 on the S3, the C3 and the C6 through all five boots, on the P4 and the S31 to the sleep, through
-the first four.
+the first four. `tests/test_chip_resets.py` runs it with a model that is told of each reset.
 
 ## `rtc_watchdog`
 

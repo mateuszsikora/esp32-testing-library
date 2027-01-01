@@ -610,9 +610,46 @@ Where a test can put a model of its own today:
   what the part sends unprompted: `quiet_until()` says when the next report is due, and `poll`
   returns it then. Add
   `supply(on)` for a part on the board's supply: `board.power_off()` and the `power_on()` after it
-  call it, as they switch the GNSS receiver and the modem. `model` returns the source, so the test
-  reads what it heard; the details and what the call refuses are in
-  [a UART's own model](../features/pytest-plugin-user.md#a-uarts-own-model).
+  call it, as they switch the GNSS receiver and the modem.
+
+  Add `chip_reset(at, boot)` for a part that restarts with the chip: it is called at each reset,
+  whether the test or the firmware caused it, and not at the first power-on. It returns nothing; the
+  model notes when the part is ready again, and `poll` sends what it says then. A sensor whose
+  reset line is on the board's EN, and which prints a banner 200 ms after each start:
+
+  ```python
+  class Sensor(ReactiveModel):
+      answer_after = ms(1)
+
+      def __init__(self) -> None:
+          self._banner_at: Duration | None = ms(200)  # it starts with the board
+
+      def receive(self, at: Duration, data: bytes) -> Iterable[Timed]:
+          return [(at + self.answer_after, b"OK\r\n")]
+
+      def chip_reset(self, at: Duration, boot: Boot) -> None:
+          if boot.cause == POWERON_RESET:  # a panic or a wake does not move EN
+              self._banner_at = at + ms(200)
+
+      def quiet_until(self) -> Duration | None:
+          return self._banner_at
+
+      def poll(self, now: Duration) -> Iterable[Timed]:
+          if self._banner_at is None or now < self._banner_at:
+              return []
+          banner_at, self._banner_at = self._banner_at, None
+          return [(banner_at, b"SENSOR READY\r\n")]
+  ```
+
+  `Boot` and `POWERON_RESET` come from `esp32tl` too. Without the condition it prints its banner
+  after every reset. An answer that `receive` has returned goes in at its time, also after a reset.
+  This sensor's are due 1 ms after the request, long before a firmware that restarts listens again;
+  a part that answers late, and forgets the answer when it restarts, keeps it until it is due,
+  returns it from `poll` and drops it in `chip_reset` ([a part that the chip's reset
+  restarts](../features/pytest-plugin-user.md#a-part-that-the-chips-reset-restarts)).
+
+  `model` returns the source, so the test reads what it heard; the details and what the call
+  refuses are in [a UART's own model](../features/pytest-plugin-user.md#a-uarts-own-model).
 
   Instead of a model, `board.uart(role).replay(path)` gives the route a recording: requests in AT,
   PMTK or UBX get their recorded answers, and a recording with no requests plays at its recorded

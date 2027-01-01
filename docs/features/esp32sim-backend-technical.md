@@ -91,8 +91,9 @@ without starting anything:
    them to `log.console`, in the link's thread. `_reset` puts each `reset` the runner sends into the
    run's log, `boot N: REASON, IDF_REASON (reset cause C)`, IDF_REASON the boot's `idf_reason`
    (`REASON` alone when it is `None`), through `RunLog.chip`, and calls
-   `Bluetooth.chip_reset(t)`, then `Internet.device_reset(t, "the device reset")` on every
-   simulated network the test gave (`_networks()`: the modem's, `wifi`'s), also in the link's
+   `Bluetooth.chip_reset(t)`, `chip_reset` on every I2C bus and UART of the profile
+   ([below](#models-that-hear-of-a-reset)), then `Internet.device_reset(t, "the device reset")` on
+   every simulated network the test gave (`_networks()`: the modem's, `wifi`'s), also in the link's
    thread: the connections the test opened to the device are lost, and the device has no address
    until it takes one again ([network](network-technical.md#connections-the-test-opens)). Last,
    it judges the reset for `watch_resets()` ([unexpected resets](#unexpected-resets)).
@@ -628,6 +629,34 @@ function runs in the test's thread, holding the clock's lock, which is reentrant
 of `threading.Condition`), so it reads `now`. A second interruption before a wait takes the first is
 dropped, as a second `fail` is: the first reset is the one the test is told of.
 
+### Models that hear of a reset
+
+`_reset` calls `Uart.chip_reset(t, boot)` on every UART of the profile, which hands it to a source
+whose `chip_reset` can be called: a model of the test's with that method, its own or one a proxy's
+`__getattr__` gives (`HearsResets`, `esp32tl/interfaces/uart.py`). esp32tl's own models have none,
+and a replay or a real device is not told. `boot` is the `Boot` `_reset` has just made, number,
+cause and `idf_reason` as `boots` gives them, and `uptime_zero` `None`, as the boot's first
+`uptime` comes later. So there is one call for each entry of `boots` after the first, which is a
+power-on without a `reset`. `_reset` wraps each call in the link's
+`calling(uart.name, "chip_reset")`, so that what the model raises is the link's error,
+`uart.aux.chip_reset raised ...`, and not `the board.on_reset raised ...`; the run ends there, and
+the networks are not told of that reset.
+
+The call comes in the link's thread as the `reset` is read, between two turns, before the
+`uart_cfg` and the `gpio_out` the reset brings ([protocol 5.5](../protocol.md#55-reset)), so
+`Lines.level` there is what the boot that ended drove. After a power cycle it is `None`: the
+`gpio_out` of the supply going off has come before ([protocol
+5.17](../protocol.md#517-power-ext-105)). A `reset` is an event, so the next turn is at `t +
+latency` at the latest, and `BoardLink._end_turn` polls every interface there and asks each for its
+`quiet_until()` and `latency()` again, as in every turn. An output stamped `t + latency()` of the
+model's own is therefore never before its turn; one stamped sooner may be, and `BoardLink` then
+fails the run. With `latency()` `None` nothing of the model's bounds that turn, and it may come as
+late as the test's wait lasts.
+
+A reset the test asks for comes back from the runner once the test waits. After `power_on()` that
+puts `chip_reset` behind `supply(True)`, which `_switch` calls at once. After `reset()` and
+`power_off()` with no wait between, it puts it behind `supply(False)`.
+
 ### Console taps
 
 `Esp32Sim._console` is the `ConsoleInput` below, a `Uart` registered in `BoardLink` for the
@@ -1031,7 +1060,9 @@ time and reporting a `sleep` before a wake: an unexpected reset raises at the fi
 without the condition asked there, the test's resets of every kind, a power cycle and a wake after
 a reported sleep do not, `allow` by either name, the console's 30 lines of the boot that ended, the
 untouched cursor and `next_*` conditions, and the teardown's error; with a stand-in backend under
-pytester, `esp32tl_watch_resets` and the teardown. `tests/test_reset_reasons.py` watches
+pytester, `esp32tl_watch_resets` and the teardown. `tests/test_chip_resets.py` runs `_reset` with a
+model on a UART, alone and on the emulator, where the model is told of each of `board.boots` after
+the first ([models](models-technical.md#tests)). `tests/test_reset_reasons.py` watches
 `firmware/reset_reasons` on the emulator: its `esp_restart()`, then its `abort()` with the restart
 allowed, and the whole run through the deep-sleep wake with every reset of its own allowed.
 

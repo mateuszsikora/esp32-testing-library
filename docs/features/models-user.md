@@ -115,6 +115,8 @@ class Echo(Model):
   waits or changes the run
   ([what a model may read](pytest-plugin-user.md#a-uarts-own-model)).
 - A `supply(on)` method puts it on the board's supply, as for any source. On a UART,
+  `chip_reset(at, boot)` tells it each reset of the chip, for a part that restarts with it ([a part
+  that the chip's reset restarts](pytest-plugin-user.md#a-part-that-the-chips-reset-restarts)), and
   `transmitted`, `configured` and `frame_errors` tell it the firmware's rates and the frame errors
   its bytes met, and an answer may be an `(instant, bytes, baud)` triple, `TimedAtRate`, that goes
   in at its own rate ([a model that changes its line rate](#a-model-that-changes-its-line-rate)).
@@ -268,7 +270,8 @@ class Slave(IdleFramedModel):
 - A frame not ended when the board's supply goes off is not dropped: it ends, and `on_frame` gets
   it, `gap` after its last piece, as any other. A model of a part that loses what it heard with its
   power calls `drop()` from its `supply(on)` when `on` is false: the frame heard so far is
-  forgotten, and `on_frame` never gets it.
+  forgotten, and `on_frame` never gets it. A reset of the chip does not drop it either; a model of a
+  part that restarts with the chip calls `drop()` from its `chip_reset(at, boot)`.
 
 ### A model that changes its line rate
 

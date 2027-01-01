@@ -114,7 +114,7 @@ from esp32tl.interfaces.modem import Modem
 from esp32tl.interfaces.sd_card import SdCard
 from esp32tl.interfaces.uart import Uart
 from esp32tl.interfaces.wifi import Wifi
-from esp32tl.link.boardlink import BoardLink, Wire
+from esp32tl.link.boardlink import BoardLink, Wire, calling
 from esp32tl.link.protocol import ChipReset, Power, Reset
 from esp32tl.net import Internet
 from esp32tl.net.handlers import refuse_board, refuse_wait
@@ -1418,6 +1418,9 @@ class Esp32Sim(Board):
         self._bluetooth.chip_reset(message.t)
         for bus in self._i2c.values():
             bus.chip_reset(message.t, message.cause)
+        for uart in self._uarts.values():
+            with calling(uart.name, "chip_reset"):
+                uart.chip_reset(message.t, boot)
         # The chip's TCP and address go with it: the test's connections to it are lost.
         for _, network in self._networks():
             network.device_reset(message.t, "the device reset")

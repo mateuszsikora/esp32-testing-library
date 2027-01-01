@@ -610,6 +610,10 @@ the same instants; when to prefer nanoseconds is said there.
 A `Model` defines all four, as a source in nanoseconds does. `Echo` in nanoseconds would return
 `[(t + ms(50).ns, ...)]` from `receive` and `ms(50).ns` from `latency`.
 
+Of the optional methods a UART's model may have, the peer calls `supply(on)` alone
+([a peer that leaves](#a-peer-that-leaves)). It does not call `chip_reset(at, boot)`: the peer is
+another device, not a part of the board, and a reset of the chip reaches it over the air only.
+
 The bytes the device writes come in the pieces the device wrote them in; a model that answers
 lines finds them by their terminator. Each answer goes out at its own time, never earlier; answers
 of the same time go out in the order they were given; empty bytes are dropped. What the source
