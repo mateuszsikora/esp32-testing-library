@@ -6657,3 +6657,33 @@ weeks; a budget a project does not want to enforce is one it does not set.
 
 **Rejected:** a default budget. Projects differ by orders of magnitude, from a hello world of
 millions to a modem session of billions, and any number esp32tl chose would be wrong for most.
+
+## A temporary directory too long for pytest-embedded's sockets is refused, not replaced
+
+Status: decided (#440)
+
+pytest-embedded's manager listens on a Unix socket in the temporary directory. When the path is too
+long the test gets a bare `EOFError`, or an `OSError` on Linux from Python 3.14, that does not name
+the directory. When a selected test uses `board`, the plugin stops the run with one line that names
+the directory, its length, the limit and the way out.
+
+Whether the path fits is asked of CPython: the check measures a path from
+`multiprocessing.connection.arbitrary_address`, the function the manager's listener takes its own
+from. It is not in CPython's documentation, so a test compares the check with a real manager on every
+Python CI runs. The message does not send the user to a newer Python, since those have gaps too
+([the releases](../features/pytest-plugin-technical.md#data-flow)).
+
+The manager starts in every session in which esp32tl is installed, so a run without a `board` test
+fails with the same error. It is not refused: esp32tl has no part in such a run, and its error
+is pytest-embedded's. [The guide](../guides/writing-tests.md#the-length-of-tmpdir) says what to do.
+
+**Rejected:** setting `multiprocessing`'s `tempdir` to a directory in `/tmp`. It goes behind the
+user's `TMPDIR` through a private attribute (`current_process()._config`).
+
+**Rejected:** a check in `pytest_configure`. It would refuse a run that starts no board, also one
+that only lists tests or has none to run.
+
+**Rejected:** refusing nothing on a Python that has CPython's fallback to `/tmp`
+(`multiprocessing.util._get_base_temp_dir`). Most releases that have it miss some lengths on Linux,
+3.13.18 among them, and all of them count characters where the system counts bytes, so the error
+that does not name the directory would stay.

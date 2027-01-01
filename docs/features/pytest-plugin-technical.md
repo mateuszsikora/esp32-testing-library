@@ -88,6 +88,35 @@ are in [models-technical.md](models-technical.md).
    `pytest.UsageError`. The refusal is needed because a parameter of `None`, which is what
    `SERVICES` gives `esp32sim`, falls back to the command line in pytest-embedded: a session
    started with `--embedded-services esp` would make the `esp32sim` case open a serial port.
+   Next, except under `--collect-only`, which runs no fixture, it raises what
+   `manager_socket_error(manager_socket(), sys.platform)` returns, if anything. pytest-embedded's
+   session fixture `_mp_manager` starts a `multiprocessing` manager whose socket is in the temporary
+   directory; when the path is too long the bind fails in a child process, and the session's tests
+   get a bare `EOFError`. On Linux from Python 3.14, where `multiprocessing` starts processes with
+   `forkserver`, that server's socket in the same directory fails first, in the pytest process, with
+   `OSError: AF_UNIX path too long`. Neither names the directory. `manager_socket` asks CPython for
+   such a path, with `multiprocessing.connection.arbitrary_address("AF_UNIX")`. That makes the
+   process's `pymp-` directory, which the manager inherits and the process removes at exit; a pytest
+   process killed with `SIGKILL` leaves it behind, empty. `manager_socket_error` allows
+   `SUN_PATH_MAX` (macOS) or `LINUX_SUN_PATH_MAX`, both in `esp32tl/backends/esp32sim.py`, less the
+   NUL, in bytes. What CPython adds to the directory, and when it puts the socket in `/tmp` instead
+   (`_get_base_temp_dir`, python/cpython#132124), depends on the release:
+
+   | CPython | Added | Falls back to `/tmp` | `TMPDIR` still too long on Linux |
+   |---|---|---|---|
+   | 3.11, 3.12, 3.13.0 to 3.13.5 | 32, `listener-` and 8 characters | No | From 76 |
+   | 3.13.6 to 3.13.9, 3.14.0 | 28, `sock-` and 8 | Yes, one too late (python/cpython#140734) | 80 |
+   | 3.13.10 to 3.13.13, 3.14.1 to 3.14.4 | 28 | Yes | None |
+   | 3.13.14 to 3.13.18, 3.14.5 to 3.14.9, 3.15.0, 3.15.1 | 32, `sock-` and 12 | Yes, counting 28 | 76 to 79 |
+   | 3.14.10, 3.15.2 and newer | 32 | Yes | None |
+
+   The table is read from CPython's sources. Each fallback counts characters, so a path outside ASCII
+   can be too long on all of them. On macOS it allows 92 bytes instead of 104 and leaves no other
+   gap. Under xdist each worker makes the check, and the run ends with the one line and exit code 4
+   from pytest-xdist 3.9.0; older ones turn any worker's `UsageError` into an `INTERNALERROR`.
+   `_mp_manager` is `autouse`, so a run without a `board` test meets the same error;
+   esp32tl does not refuse it
+   ([decision](../decisions/harness.md#a-temporary-directory-too-long-for-pytest-embeddeds-sockets-is-refused-not-replaced)).
    It then refuses the first remaining item that uses `board` and whose board markers
    (`app_path`, `app_recording`, `board_profile`) say something else than its definition's did:
    `late_board_marker` reads them from the item, the profile reference with `profile_reference`,
@@ -458,6 +487,7 @@ The backend's own environment variables are in
 | `--esp32tl-backend: invalid choice: 'NAME'` (argparse's wording around it varies with the Python version) | A name not in `SERVICES` | Usage error, exit code 4 |
 | ``ERROR: --{option} is set: esp32tl chooses it for every test that uses `board` (the backend through --esp32tl-backend, the app through the app_path marker or esp32tl_app_path, the build through that marker's build_dir keyword, esp32tl_build_dir or the app's build/ directory)`` | `--embedded-services`, `--app-path` or `--build-dir` set, and a selected test uses `board` | Usage error, exit code 4, no traceback |
 | `ERROR: --count is set: esp32tl runs one board in a test` | `--count` other than 1, and a selected test uses `board` | Usage error, exit code 4 |
+| `ERROR: the temporary directory {path} is {n} bytes long, and pytest-embedded's sockets need at most {max} on this Python: set TMPDIR to a shorter directory` | `manager_socket()` is longer than 103 bytes on macOS or 107 on Linux, a selected test uses `board`, and the run is not `--collect-only`; `{max}` is what this Python's socket name leaves | Usage error, exit code 4 |
 | `ERROR: {item.nodeid}: the {marker} marker reached the test after esp32tl read it, from a pytest.param or a hook: put it on the test, its class or its module` | A selected test that uses `board` carries a board marker from a `pytest.param` or a hook | Usage error, exit code 4 |
 | `ERROR: esp32tl_instruction_budget must be a whole number of guest instructions above 0, such as 5_000_000_000, not {raw!r}` | The ini option is not empty and `int()` does not read a number above 0 from it | Usage error at configure, exit code 4 |
 | `ERROR: {item.nodeid}: instruction_budget takes a whole number of guest instructions above 0, or None for no budget, not {value!r}`, or `... instruction_budget takes one argument, the whole number of guest instructions or None, not {args!r} {kwargs!r}` | A selected test that uses `board` has an `instruction_budget` marker with a `bool`, a `float`, a number below 1, a keyword, or not one argument | Usage error, exit code 4 |
@@ -533,6 +563,16 @@ pytest-embedded starts a multiprocessing manager for every session:
   the usage error for `qemu`.
 - `test_pytest_embedded_options_are_refused_for_tests_with_a_board`: exit code 4, the message, no
   traceback. `test_more_than_one_dut_is_refused`: exit code 4 and the message.
+- The temporary directory's length:
+  `test_a_manager_socket_is_refused_only_past_the_limit` (the function, at the limit and one past
+  it, per platform and per socket name CPython has used),
+  `test_a_long_temporary_directory_is_refused_for_tests_with_a_board` (and listed with
+  `--collect-only`),
+  `test_the_longest_temporary_directory_that_fits_runs_a_test_with_a_board`,
+  `test_a_long_temporary_directory_is_not_refused_without_a_board` (with `_mp_manager` replaced,
+  since the real one fails there), and
+  `test_a_socket_is_refused_exactly_when_a_real_manager_cannot_listen`, which compares the check with
+  a real `BaseManager` on the Python that runs the suite, so that a change of CPython's is noticed.
 - `test_options_are_allowed_when_no_selected_test_uses_board`: `-k` deselection before the
   refusal.
 - `test_a_parametrised_count_above_one_is_refused`, `test_app_path_marker_needs_one_path`.

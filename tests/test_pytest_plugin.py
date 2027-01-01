@@ -13,9 +13,12 @@ import os
 import re
 import shutil
 import signal
+import subprocess
 import sys
+import tempfile
 import time
 import warnings
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import cast
 from xml.etree import ElementTree
@@ -26,7 +29,7 @@ from pytest_embedded.log import MessageQueue
 from pytest_embedded.utils import Meta
 
 import esp32tl
-from esp32tl import boards, recording, runtime
+from esp32tl import boards, pytest_plugin, recording, runtime
 from esp32tl.backends import esp32sim
 from esp32tl.backends.esp32sim import BackendError
 from esp32tl.boards import I2cRoute, SdCardRoute
@@ -201,6 +204,151 @@ def test_options_are_allowed_when_no_selected_test_uses_board(pytester: pytest.P
         "-p", "no:cacheprovider", "-k", "test_two", "--app-path", "elsewhere"
     )
     result.assert_outcomes(passed=1, deselected=1)
+
+
+# The longest temporary directory pytest-embedded's manager can listen under on every Python:
+# some CPythons name the socket shorter, or fall back to /tmp.
+LONGEST_TMPDIR = {"darwin": 71, "linux": 75}
+
+
+@pytest.mark.parametrize("platform", ["darwin", "linux"])
+@pytest.mark.parametrize(
+    ("name", "shorter"), [("listener-XXXXXXXX", 0), ("sock-XXXXXXXXXXXX", 0), ("sock-XXXXXXXX", 4)]
+)
+def test_a_manager_socket_is_refused_only_past_the_limit(
+    platform: str, name: str, shorter: int
+) -> None:
+    longest = LONGEST_TMPDIR[platform] + shorter
+    directory = "/" + "t" * (longest - 1)
+    refusal = pytest_plugin.manager_socket_error
+    assert refusal(f"{directory}/pymp-XXXXXXXX/{name}", platform) is None
+    assert refusal(f"{directory}t/pymp-XXXXXXXX/{name}", platform) == (
+        f"the temporary directory {directory}t is {longest + 1} bytes long, and pytest-embedded's"
+        f" sockets need at most {longest} on this Python: set TMPDIR to a shorter directory"
+    )
+    # The system counts bytes: as many characters, one of them of two bytes, are one too many.
+    assert refusal(f"{directory[:-1]}ż/pymp-XXXXXXXX/{name}", platform) is not None
+
+
+@pytest.fixture
+def make_tmpdir(monkeypatch: pytest.MonkeyPatch) -> Iterator[Callable[..., str]]:
+    """Makes a directory whose path is that many characters long, ending in `fill`, and the TMPDIR
+    of the processes the test starts."""
+    with tempfile.TemporaryDirectory(prefix="e32-", dir="/tmp") as root:
+
+        def make(length: int, fill: str = "t") -> str:
+            directory = f"{root}/".ljust(length, fill)
+            os.mkdir(directory)
+            monkeypatch.setenv("TMPDIR", directory)
+            return directory
+
+        yield make
+
+
+# The socket's path as CPython 3.11 chooses it, whichever Python runs the suite.
+AS_ON_PYTHON_3_11 = """
+import tempfile
+
+from esp32tl import pytest_plugin
+
+pytest_plugin.manager_socket = lambda: f"{tempfile.gettempdir()}/pymp-XXXXXXXX/listener-XXXXXXXX"
+"""
+
+
+def test_a_long_temporary_directory_is_refused_for_tests_with_a_board(
+    pytester: pytest.Pytester, make_tmpdir: Callable[..., str]
+) -> None:
+    directory = make_tmpdir(93)
+    pytester.makeconftest(AS_ON_PYTHON_3_11)
+    pytester.makepyfile("def test_one(board): pass")
+    result = pytester.runpytest_subprocess("-p", "no:cacheprovider")
+    assert result.ret == pytest.ExitCode.USAGE_ERROR
+    assert [line for line in result.errlines if line] == [
+        f"ERROR: the temporary directory {directory} is 93 bytes long, and pytest-embedded's"
+        f" sockets need at most {LONGEST_TMPDIR[sys.platform]} on this Python: set TMPDIR to a"
+        " shorter directory"
+    ]
+    result.stdout.no_fnmatch_line("*Traceback*")
+    # Listing the tests starts no manager, and is not refused.
+    result = pytester.runpytest_subprocess("-p", "no:cacheprovider", "--collect-only", "-q")
+    assert result.ret == pytest.ExitCode.OK
+    result.stdout.fnmatch_lines(["*::test_one[[]esp32sim[]]"])
+
+
+def test_the_longest_temporary_directory_that_fits_runs_a_test_with_a_board(
+    pytester: pytest.Pytester, make_tmpdir: Callable[..., str]
+) -> None:
+    make_tmpdir(LONGEST_TMPDIR[sys.platform])
+    pytester.makeconftest(SHOW_PARAMS)
+    pytester.makepyfile("def test_one(board): pass")
+    pytester.runpytest_subprocess("-p", "no:cacheprovider").assert_outcomes(passed=1)
+
+
+def test_a_long_temporary_directory_is_not_refused_without_a_board(
+    pytester: pytest.Pytester, make_tmpdir: Callable[..., str]
+) -> None:
+    make_tmpdir(93)
+    # pytest-embedded starts its manager for every session, also one without a board, and on
+    # Python 3.11 it fails there by itself: what is tested is esp32tl's refusal.
+    pytester.makeconftest(
+        AS_ON_PYTHON_3_11
+        + """
+import pytest
+
+@pytest.fixture(scope="session", autouse=True)
+def _mp_manager():
+    pass
+"""
+    )
+    pytester.makepyfile("def test_one(board): pass\n\ndef test_two(): pass")
+    result = pytester.runpytest_subprocess("-p", "no:cacheprovider", "-k", "test_two")
+    result.assert_outcomes(passed=1, deselected=1)
+
+
+@pytest.mark.parametrize(
+    ("over", "fill"), [(0, "t"), (1, "t"), (4, "t"), (5, "t"), (18, "t"), (-9, "ż")]
+)
+def test_a_socket_is_refused_exactly_when_a_real_manager_cannot_listen(
+    tmp_path: Path, make_tmpdir: Callable[..., str], over: int, fill: str
+) -> None:
+    """On the Python that runs the suite. CPython's own fallback to /tmp leaves gaps that differ
+    between its releases: one to five characters over the limit on Linux, and a path whose bytes
+    are more than its characters."""
+    script = tmp_path / "manager.py"
+    script.write_text("""
+import json
+import sys
+from multiprocessing.managers import BaseManager
+
+from esp32tl.pytest_plugin import manager_socket, manager_socket_error
+
+if __name__ == "__main__":
+    error = manager_socket_error(manager_socket(), sys.platform)
+    manager = BaseManager()
+    try:
+        manager.start()
+    except (EOFError, OSError) as failure:
+        # An OSError where the start method is forkserver, whose own socket this process binds.
+        print(failure, file=sys.stderr)
+        listens = False
+    else:
+        listens = True
+        manager.shutdown()
+    print(json.dumps([error, listens]))
+""")
+    directory = make_tmpdir(LONGEST_TMPDIR[sys.platform] + over, fill)
+    run = subprocess.run(
+        [sys.executable, str(script)], capture_output=True, text=True, timeout=60, check=True
+    )
+    error, listens = json.loads(run.stdout)
+    assert (error is None) == listens, (error, run.stderr)
+    if over == 0:
+        assert listens
+    elif sys.version_info < (3, 13):
+        assert not listens
+    if error is not None:
+        assert f"the temporary directory {directory} is {len(os.fsencode(directory))} " in error
+        assert "AF_UNIX path too long" in run.stderr
 
 
 def test_app_path_marker_needs_one_path(pytester: pytest.Pytester) -> None:

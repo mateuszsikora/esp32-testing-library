@@ -50,7 +50,9 @@ CAs still held, so that a test's own CAs get the same keys alone as in the suite
 """
 
 import json
+import multiprocessing.connection
 import os
+import sys
 from collections.abc import Generator, Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -66,7 +68,13 @@ from pytest_embedded_idf.dut import IdfDut
 
 from esp32tl import boards, build
 from esp32tl.backends import SERVICES
-from esp32tl.backends.esp32sim import BackendError, Esp32Sim, ended_while_waiting
+from esp32tl.backends.esp32sim import (
+    LINUX_SUN_PATH_MAX,
+    SUN_PATH_MAX,
+    BackendError,
+    Esp32Sim,
+    ended_while_waiting,
+)
 from esp32tl.backends.serial import Artifact, PlatformioApp, Serial, check_artifact
 from esp32tl.boards import CHIPS, DEFAULT_PROFILE, BoardProfile, ProfileError
 from esp32tl.interfaces.bluetooth import Bluetooth
@@ -580,10 +588,36 @@ def serial_port_error(port: object, flash_port: object, override: object) -> str
     return None
 
 
+def manager_socket() -> str:
+    """A path as CPython chooses it for the socket of pytest-embedded's manager:
+    `pymp-XXXXXXXX/<name>` in the temporary directory, or in /tmp on a Python that falls back to
+    it. Makes the `pymp-` directory, which the manager then inherits and this process removes."""
+    # CPython's own, and not in its documentation or in typeshed.
+    return str(multiprocessing.connection.arbitrary_address("AF_UNIX"))  # type: ignore[attr-defined]
+
+
+def manager_socket_error(socket: str, platform: str) -> str | None:
+    """Why pytest-embedded's manager cannot listen at the path `socket` on `platform`
+    (`sys.platform`'s name), or None when it can. Without this the test gets an EOFError, since
+    the manager binds in a child process, or an OSError on Linux from Python 3.14, and neither names
+    the directory. The system counts bytes."""
+    longest = (LINUX_SUN_PATH_MAX if platform == "linux" else SUN_PATH_MAX) - 1
+    over = len(os.fsencode(socket)) - longest
+    if over <= 0:
+        return None
+    directory = os.path.dirname(os.path.dirname(socket))
+    length = len(os.fsencode(directory))
+    return (
+        f"the temporary directory {directory} is {length} bytes long, and pytest-embedded's sockets"
+        f" need at most {length - over} on this Python: set TMPDIR to a shorter directory"
+    )
+
+
 @pytest.hookimpl(trylast=True)
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
-    """Refuses the options esp32tl sets itself, when a selected test uses `board`: last, after
-    -k and -m have deselected theirs. Here rather than in pytest_generate_tests: raised there, a
+    """Refuses the options esp32tl sets itself, and a temporary directory too long for
+    pytest-embedded's sockets, when a selected test uses `board`: last, after -k and -m have
+    deselected theirs. Here rather than in pytest_generate_tests: raised there, a
     UsageError (or pytest.exit) is a collection error, with a traceback through pluggy and exit
     code 2; here it is one line and exit code 4."""
     if not any("board" in getattr(item, "fixturenames", ()) for item in items):
@@ -598,6 +632,11 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
             )
     if config.getoption("count", 1) != 1:
         raise pytest.UsageError("--count is set: esp32tl runs one board in a test")
+    # Listing the tests starts no manager.
+    if not config.option.collectonly:
+        error = manager_socket_error(manager_socket(), sys.platform)
+        if error:
+            raise pytest.UsageError(error)
     for item in items:
         callspec = getattr(item, "callspec", None)
         if callspec is not None and callspec.params.get("board") == Serial.name:
