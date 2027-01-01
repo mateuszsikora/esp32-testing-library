@@ -881,6 +881,14 @@ pub struct WifiStats {
     pub eth_tx_dropped: u64,
 }
 
+/// The stalls of a guest that polls a delayed SD card, for `stats` with `--sd-stall` (5.9).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SdStallStats {
+    pub count: u64,
+    /// How long they took in all, in emulated nanoseconds.
+    pub ns: u64,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Stats {
     pub resets: u64,
@@ -900,6 +908,8 @@ pub struct Stats {
     /// With `--console-port usb` only: the bytes of `console_rx` that came due while the board's
     /// supply was off, which no USB device took.
     pub console_rx_lost: Option<u64>,
+    /// With `--sd-stall` only.
+    pub sd_stall: Option<SdStallStats>,
 }
 
 /// `end` and its extra fields: `stop` and `detail` for `emulator`, `detail` for `protocol_error`.
@@ -942,6 +952,13 @@ pub fn stats(t: u64, end: &str, extra: &[(&str, &str)], s: &Stats) -> String {
     }
     if let Some(lost) = s.console_rx_lost {
         let _ = write!(out, r#","console_rx_lost":{lost}"#);
+    }
+    if let Some(stall) = s.sd_stall {
+        let _ = write!(
+            out,
+            r#","sd_stall":{{"count":{},"ns":{}}}"#,
+            stall.count, stall.ns
+        );
     }
     out.push('}');
     out

@@ -1026,6 +1026,13 @@ class BoardLink:
                 f" {counted(stats.turns, 'turn')}, {counted(stats.resets, 'reset')}"
             )
             lines.append(f"  guest instructions {stats.instructions:_}")
+            if stats.sd_stall is not None:
+                stall = stats.sd_stall
+                times = "1 time" if stall.count == 1 else f"{stall.count:_} times"
+                lines.append(
+                    "  SD card stall: "
+                    + (f"{times}, for {stall.ns / 1e9:.6f} s" if stall.count else "never")
+                )
             if stats.rt_resyncs is not None:
                 lines.append(
                     f"  {counted(stats.rt_resyncs, 'resync')}: stretches of wall time the guest did"

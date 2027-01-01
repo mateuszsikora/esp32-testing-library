@@ -463,6 +463,12 @@ A poll asks for its stall before anything knows whether the chip will allow it, 
 second core that runs, still ends the slice at the poll. That costs up to 4 % of the CPU time while the card
 delays ([measured](../stage0-findings.md#stalling-a-guest-that-polls-a-slow-sd-card)).
 
+`CardWait::stalled` counts the stalls that moved the clock, and their bus cycles, in `CardWait::stats`, which neither a
+reset nor another card clears. `Session::finish` puts them in `Stats::sd_stall`, the cycles as nanoseconds
+(`protocol::ns`): `Some` whenever the option was given, zeros and a run under `--realtime` included, and `None` without
+it. `protocol::stats` writes it last, and `main.rs` prints its line from the same field, also for a run that ends
+without `stats` because the peer is gone.
+
 On the S3, whose bus gathers its devices' ticks, a stall ends with `flush_ticks` as `run_until` does, so that the
 boundary after it reads SYSTIMER, and from it the firmware's uptime, at the bus's time. On the Xtensa chips an NMI ends a
 stall whatever INTENABLE has (`Core::irq_pending`).
@@ -472,8 +478,7 @@ the 64 instructions after its poll, while the other one ran, would have the othe
 slice's end. A driver that polls does not sleep between its polls, and FreeRTOS takes longer than that to
 switch to its idle task.
 
-`CardWait::forget` drops the wait at a reset of the chip and when the peer changes the card. `CardWait::stats`
-counts the stalls and their cycles for the line at the end of the run.
+`CardWait::forget` drops the wait at a reset of the chip and when the peer changes the card.
 
 ### I2C devices
 
@@ -1012,10 +1017,11 @@ specifies it:
    ([decision](../decisions/runner.md#a-deep-sleep-runs-in-long-steps-of-the-rtc-to-just-short-of-its-alarm)).
    With `--sd-stall`, `stall_for_card` comes next, in the same way
    ([above](#a-guest-that-polls-a-delayed-card)).
-3. `finish` calls `Link::closing`, puts `Guest::instructions` in `Stats::instructions`, also for a
-   run whose peer is gone and gets no `stats`, sends what is left where the end calls for it (after
-   a last `collect` for `max_seconds`, a signal and an emulator stop), adds up the station link's
-   drops, and sends `stats`, then `Link::close`.
+3. `finish` calls `Link::closing`, puts `Guest::instructions` in `Stats::instructions` and, with
+   `--sd-stall`, the stalls in `Stats::sd_stall`, both also for a run whose peer is gone and gets no
+   `stats`, sends what is left where the end calls for it (after a last `collect` for `max_seconds`,
+   a signal and an emulator stop), adds up the station link's drops, and sends `stats`, then
+   `Link::close`.
    `Guest::instructions` is, on the classic ESP32 and the S3, `esp_soc::Machine::insns` of the
    machine (`Target::machine_ref`), the sum of every core's `insn_count`. On the C3, C6, P4 and S31
    it is the sum of every core's `retired_count`: their `insn_count` also takes the cycles
@@ -1667,7 +1673,7 @@ The command line and the usage text: [runner-user.md](runner-user.md#run-an-imag
     in: {inserted}, taken out: {removed}` when the peer changed the card, before the stop or end
     line
   - `esp32tl-runner: SD card: the guest stalled {count} times, for {seconds:.6} s` after it, with
-    `--sd-stall` (`CardWait::stats`)
+    `--sd-stall` (`Stats::sd_stall`)
   - `esp32tl-runner: stop: {VARIANT} at {seconds:.6} s ({wall:.1} s wall, {reboots} resets)`
   - `esp32tl-runner: the emulator stopped before --max-seconds: {stop:?}`
   - with `--board`, instead of the last two: `esp32tl-runner: end: {cause} at {seconds:.6} s
@@ -2117,8 +2123,8 @@ and in `tests/test_runner_link.py` against the real binary. The rest:
   `wifi_ap` with `on` of `1` or missing, `power` without `on` or `t` or with `on` a string,
   `chip_reset` without `t` or with a negative one, `sd_card` without `t` or with an `image` that
   is not a string; 1518 bytes taken and 1519 refused), the exact text of the runner's messages,
-  `eth_tx`, `sd_card_ack` and `stats` with `instructions` and `wifi` among them, `hci_rx` with an empty `data`,
-  bad base64 or no `t`, and `hci_packets_both_ways_and_the_limits_of_the_vhci` (the text of
+  `eth_tx`, `sd_card_ack` and `stats` with `instructions`, `wifi` and `sd_stall` (zeros too) among them, `hci_rx` with
+  an empty `data`, bad base64 or no `t`, and `hci_packets_both_ways_and_the_limits_of_the_vhci` (the text of
   `hci_tx`, 1 and 496 bytes taken, 0 and 497 refused with their message),
   and `the_esp32sim_revision_is_the_one_cargo_builds`, which checks that the revision `hello`
   reports is the one in `runner/Cargo.toml`.
@@ -2132,10 +2138,11 @@ and in `tests/test_runner_link.py` against the real binary. The rest:
   of the second poll's round, one per slice, and the token at the poll it comes to without a stall),
   `a_stall_ends_where_something_comes_for_the_guest_and_the_next_poll_asks_again`,
   `a_guest_with_other_work_between_two_polls_is_not_stalled` (at the limit and a cycle past it, at two CPU
-  clocks, with the slices of a run without the option) and `a_paced_run_stalls_no_guest`. In
-  `runner/src/chip/tests.rs`, on the four machines, `a_classic_guest_is_stalled_to_what_comes_first` and the S3's,
-  C3's and C6's: to the cycle asked for with no instruction run, to a CCOMPARE or a SYSTIMER alarm, and not at all
-  with a masked interrupt waiting or the core asleep; `an_nmi_ends_the_stall_of_an_xtensa_guest_that_enabled_no_interrupt`;
+  clocks, with the slices of a run without the option), `a_paced_run_stalls_no_guest` and
+  `stats_carry_the_stalls_with_the_option_only_zeros_included`. In `runner/src/chip/tests.rs`, on the four machines,
+  `a_classic_guest_is_stalled_to_what_comes_first` and the S3's, C3's and C6's: to the cycle asked for with no
+  instruction run, to a CCOMPARE or a SYSTIMER alarm, and not at all with a masked interrupt waiting or the core asleep;
+  `an_nmi_ends_the_stall_of_an_xtensa_guest_that_enabled_no_interrupt`;
   `an_s3_stall_ends_with_the_devices_at_the_buss_time`;
   `a_classic_guest_whose_other_core_runs_is_not_stalled` and the S3's, whose other core, asleep, keeps its counter and
   its own CCOMPARE; and `the_classic_cpu_clock_scales_the_limit_of_a_stall`. On the emulator,

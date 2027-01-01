@@ -28,9 +28,11 @@ board's supply off (5.25), and #308 `sleep`, when each boot went into deep sleep
 to wake it (5.26). #378 adds `i2c_set`, `i2c_set_ack`, `i2c_write` and `i2c_read`, the register devices of
 `--i2c-device` on the chip's I2C buses (5.27). #379 adds `lcd_frame`, `lcd_read` and `lcd_read_ack`, the
 frames of the ESP32-S3's RGB panel and their pixels on request (5.28). `wifi_sta` switches the
-virtual station of `--wifi-sta` beside the access point of `--wifi` (5.29). `console_rx` and `stats.console_rx_lost` are the console on the chip's
-USB-Serial/JTAG controller, with `--console-port usb`, and since #233 on UART0 of the ESP32-P4 and
-the ESP32-S31, whose UARTs have no pins in esp32sim (5.23).
+virtual station of `--wifi-sta` beside the access point of `--wifi` (5.29). #441 adds
+`stats.sd_stall`, how often and for how long `--sd-stall` stalled the guest (5.9). `console_rx` and
+`stats.console_rx_lost` are the console on the chip's USB-Serial/JTAG controller, with
+`--console-port usb`, and since #233 on UART0 of the ESP32-P4 and the ESP32-S31, whose UARTs have no
+pins in esp32sim (5.23).
 
 ## 1. Transport
 
@@ -175,7 +177,7 @@ seen exactly the events up to the block point, however the emulator schedules it
 | runner → harness | `flash_write_ack` *ext* | `t`, `error` | #278 |
 | runner → harness | `uptime` *ext* | `t`, `earliest`, `latest` | #245 |
 | runner → harness | `sleep` *ext* | `t`, `earliest`, `latest`, `wakes` | #308 |
-| runner → harness | `stats` *ext* | `t`, `end`, `resets`, `turns`, `uart`, `unrouted_rx_bytes`, `inputs_on_output`, `inputs_not_applied`, `rx_bytes_not_paced`; `wifi` with `--wifi` or `--wifi-sta`; under `--realtime` also `rt_resyncs` (M5); with `--console-port usb`, or on the ESP32-P4 and the ESP32-S31, also `console_rx_lost` | M1 |
+| runner → harness | `stats` *ext* | `t`, `end`, `resets`, `turns`, `uart`, `unrouted_rx_bytes`, `inputs_on_output`, `inputs_not_applied`, `rx_bytes_not_paced`; `wifi` with `--wifi` or `--wifi-sta`; under `--realtime` also `rt_resyncs` (M5); with `--console-port usb`, or on the ESP32-P4 and the ESP32-S31, also `console_rx_lost`; with `--sd-stall` also `sd_stall` (#441) | M1 |
 | harness → runner | `uart_rx` | `t`, `pin`, `baud`, `data` | M1 |
 | harness → runner | `gpio_in` | `t`, `levels` | M3 |
 | harness → runner | `release` | `t`, `pins` | M3 |
@@ -259,6 +261,9 @@ harness that speaks both gives it, and without `--bt` `hci_rx` is a protocol err
 `stats.instructions` (5.9) leaves the version at 2: a peer that does not know the field ignores it
 (section 2), and the harness, which requires it, comes from one checkout with the runner; it refuses
 a `stats` without it as `stats: no instructions`.
+
+`stats.sd_stall` (5.9) leaves the version at 2 as well: it is a field added to `stats`, only on a run
+started with `--sd-stall`, and the harness takes a `stats` without it.
 
 `console_rx` and `stats.console_rx_lost` (5.23) leave the version at 2 for the same reason: the
 runner reads `console_rx` only on a run started with `--console-port usb`, which only a harness
@@ -571,6 +576,9 @@ same. Nothing changes on the wire: the warning is the same, and stays in the rep
  "unrouted_rx_bytes": 0, "inputs_on_output": 0, "inputs_not_applied": 0,
  "rx_bytes_not_paced": 0, "instructions": 2147851902,
  "wifi": {"eth_tx": 38, "eth_tx_dropped": 0, "eth_rx": 41, "eth_rx_dropped": 0, "rx_dropped": 0}}
+{"type": "stats", "t": 75000000000, "end": "stop", "resets": 0, "turns": 212, "uart": [],
+ "unrouted_rx_bytes": 0, "inputs_on_output": 0, "inputs_not_applied": 0,
+ "rx_bytes_not_paced": 0, "instructions": 1904410233, "sd_stall": {"count": 84257, "ns": 61258161000}}
 ```
 
 The last message of a run, sent just before the runner closes the socket (section 9). `t` is
@@ -603,6 +611,19 @@ stderr gives as `I instructions`, and 0 for a guest that never ran an instructio
 one schedule of inputs it is the same on every run and every host, unlike wall or CPU time, which is
 why the harness bounds a test's cost by it ([decision](decisions/harness.md#a-tests-emulation-cost-is-bounded-in-guest-instructions-not-in-time)).
 The harness requires it.
+
+`sd_stall` is there on every run given `--sd-stall`, as in the third example, zeros included, and on no other. It
+says how often the runner stalled a guest that polled a delayed SD card, over the whole run, resets and power
+cycles included:
+
+- `count`: the stalls, not the delayed operations. No stall outlasts a slice, at most one emulated millisecond, so
+  one delay can take many, and a delay that is over before the guest polls a second time takes none;
+- `ns`: how long they took in all, in emulated nanoseconds.
+
+Both are 0 when the runner never stalled the guest, as when no rule delayed or failed an operation, or under
+`--realtime` ([when it does not](features/runner-user.md#a-guest-that-polls-a-delayed-card)). They are the numbers
+of the runner's `SD card: the guest stalled` line on stderr, and for one image and one schedule of inputs the same on
+every run. `BoardLink` puts them in the test report as the line `SD card stall:`.
 
 `wifi` is there with `--wifi` or `--wifi-sta`, as in the second example, and counts the station's link over
 the whole run:

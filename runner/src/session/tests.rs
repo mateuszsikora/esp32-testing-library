@@ -4238,6 +4238,24 @@ fn a_stall_ends_where_something_comes_for_the_guest_and_the_next_poll_asks_again
     assert_eq!(r.guest.stalls[1].1, MS_CYCLES);
 }
 
+#[test]
+fn stats_carry_the_stalls_with_the_option_only_zeros_included() {
+    let field = |r: &Run| {
+        let stall = r.peer.stats().get("sd_stall")?;
+        Some((num(stall, "count"), num(stall, "ns")))
+    };
+    let r = polling(1_800, |_| {});
+    let stalled: u64 = r.guest.stalls.iter().map(|(from, to)| to - from).sum();
+    assert_eq!(field(&r), Some((4, ns(stalled))));
+    // polls too far apart, and a paced run
+    let r = polling(card_wait::LIMIT + 1, |_| {});
+    assert_eq!(field(&r), Some((0, 0)));
+    let r = polling(1_800, |g| g.realtime = true);
+    assert_eq!(field(&r), Some((0, 0)));
+    let r = polling(1_800, |g| g.sd_stall = false);
+    assert_eq!(field(&r), None);
+}
+
 /// An LEDC duty or an RMT level changes a watched pin with no instruction of the guest's: the event
 /// ends the stall, and nothing carries the guest past the event's block point, 100 µs on.
 #[test]

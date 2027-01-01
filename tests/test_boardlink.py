@@ -46,6 +46,7 @@ from esp32tl.link.protocol import (
     Reset,
     RunnerHello,
     RunnerMessage,
+    SdStallStats,
     Sleep,
     Stats,
     Stop,
@@ -496,6 +497,35 @@ def test_warnings_and_stats_go_into_the_report() -> None:
     assert properties["stats"]["inputs_not_applied"] == 2
     assert properties["watch"] == [4, 5]
     assert properties["error"] is None
+
+
+@pytest.mark.parametrize(
+    ("stall", "line", "value"),
+    [
+        (
+            SdStallStats(84_257, 61_258_161_000),
+            "  SD card stall: 84_257 times, for 61.258161 s",
+            {"count": 84_257, "ns": 61_258_161_000},
+        ),
+        (
+            SdStallStats(1, 20_000_000),
+            "  SD card stall: 1 time, for 0.020000 s",
+            {"count": 1, "ns": 20_000_000},
+        ),
+        (SdStallStats(0, 0), "  SD card stall: never", {"count": 0, "ns": 0}),
+        (None, None, None),
+    ],
+)
+def test_the_stalls_of_a_delayed_card_go_into_the_report(
+    stall: SdStallStats | None, line: str | None, value: dict[str, int] | None
+) -> None:
+    link = started(Peer())
+    link.receive(Stats(12 * MS, "stop", 0, 1, (), 0, 0, 0, 0, 7, sd_stall=stall))
+    lines = link.report().splitlines()
+    assert [text for text in lines if "stall" in text] == ([] if line is None else [line])
+    if line is not None:
+        assert lines[lines.index("  guest instructions 7") + 1] == line
+    assert link.properties()["stats"].get("sd_stall") == value
 
 
 @pytest.mark.parametrize(

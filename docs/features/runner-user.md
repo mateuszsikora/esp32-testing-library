@@ -415,7 +415,9 @@ What it changes for the guest:
   option off for such a guest.
 
 There is no stall while another core has instructions to run, while an interrupt waits, or under `--realtime`. At the
-end of the run the runner says how often it stalled the guest.
+end of the run the runner says how often it stalled the guest and for how long, `0 times` included: on stderr
+([what it prints](#what-it-prints)) and to the peer, as `sd_stall` in `stats`
+([protocol 5.9](../protocol.md#59-stats-ext)).
 
 The harness passes the option for a test with the `sd_card_stall` marker
 ([pytest plugin](pytest-plugin-user.md#stalling-a-firmware-that-polls-a-slow-card)).
@@ -778,8 +780,8 @@ instead. Everything the runner says goes to stderr, on lines that start with
   `esp32tl-runner: SD card: reading block N: ERROR` (or `writing block N`, or
   `erasing blocks LO to HI`) when it happens, and the guest gets the error a card reports for it.
 - `esp32tl-runner: SD card: the guest stalled N times, for S s` after it, with `--sd-stall`; S in emulated
-  seconds with six decimals. `0 times` when nothing was delayed, the guest's polls were too far apart, or the run
-  was paced.
+  seconds with six decimals. `0 times` when nothing was delayed, the guest's polls were too far apart,
+  another core had instructions to run at each of them, or the run was paced.
 
 esp32sim can print lines of its own on stderr; it does with its debug switches set
 ([technical side](runner-technical.md#configuration)).

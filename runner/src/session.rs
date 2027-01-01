@@ -66,7 +66,7 @@ use crate::event_stop::{EventStop, STOP_WITHIN};
 use crate::hci;
 use crate::i2c;
 use crate::protocol::{
-    self, Incoming, Stats, Warn, WarnKind, WifiStats, char_ns, cycles, ns, ns_up,
+    self, Incoming, SdStallStats, Stats, Warn, WarnKind, WifiStats, char_ns, cycles, ns, ns_up,
 };
 use crate::sd_card;
 use crate::socket_board::{Recorded, Shared, touches};
@@ -2388,8 +2388,15 @@ impl<'a, G: Guest, L: Link> Session<'a, G, L> {
     /// that fails here changes nothing: the first cause decides the exit code.
     fn finish(&mut self, end: End) -> End {
         self.link.closing();
-        // before the returns below: the caller prints the count of a run without `stats` too
+        // before the returns below: the caller prints the counts of a run without `stats` too
         self.stats.instructions = self.guest.instructions();
+        self.stats.sd_stall = self.opts.sd_stall.then(|| {
+            let stalls = self.shared.borrow().card_wait.stats;
+            SdStallStats {
+                count: stalls.count,
+                ns: ns(stalls.cycles),
+            }
+        });
         let t = match &end {
             End::PeerGone(_) => return end,
             End::MaxSeconds

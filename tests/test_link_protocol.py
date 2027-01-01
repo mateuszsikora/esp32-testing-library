@@ -3,6 +3,7 @@
 import base64
 import json
 import re
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -37,6 +38,7 @@ from esp32tl.link.protocol import (
     SdClear,
     SdFault,
     SdOp,
+    SdStallStats,
     Sender,
     Sleep,
     Stats,
@@ -427,6 +429,29 @@ def test_stats_has_console_rx_lost_with_the_console_on_usb_only() -> None:
     lost = Stats(5, "stop", 0, 2, (), 0, 0, 0, 0, 7, console_rx_lost=5)
     assert as_json(lost)["console_rx_lost"] == 5
     assert decode(encode(lost), "runner") == lost
+
+
+def test_stats_has_sd_stall_with_the_option_only_zeros_included() -> None:
+    stats = Stats(5, "stop", 0, 2, (), 0, 0, 0, 0, 7)
+    assert "sd_stall" not in as_json(stats)
+    for stall in (SdStallStats(84_257, 61_258_161_000), SdStallStats(0, 0)):
+        stalled = replace(stats, sd_stall=stall)
+        assert as_json(stalled)["sd_stall"] == {"count": stall.count, "ns": stall.ns}
+        assert decode(encode(stalled), "runner") == stalled
+
+
+@pytest.mark.parametrize(
+    ("field", "error"),
+    [
+        ("3", "sd_stall holds 3, not an object"),
+        ('{"count":3}', "no ns"),
+        ('{"count":-1,"ns":0}', "count is -1"),
+    ],
+)
+def test_an_sd_stall_that_is_not_two_counts_does_not_decode(field: str, error: str) -> None:
+    line = encode(Stats(5, "stop", 0, 2, (), 0, 0, 0, 0, 7)).removesuffix(b"}\n")
+    with pytest.raises(ProtocolError, match=error):
+        decode(line + f',"sd_stall":{field}}}'.encode(), "runner")
 
 
 def test_console_rx_comes_from_the_harness_only_and_carries_base64() -> None:

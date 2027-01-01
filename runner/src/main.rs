@@ -278,7 +278,7 @@ fn run_with_board<T: Target>(
     let session = session::Session::new(
         m,
         &mut link,
-        shared.clone(),
+        shared,
         session::Options {
             end_cycle: end_cycle(opts),
             console: opts.console != cli::Console::Stdout,
@@ -303,12 +303,11 @@ fn run_with_board<T: Target>(
     // whatever the guest printed before the end comes out before what the runner says
     m.machine().drain_console();
     report_card(card.as_ref());
-    if opts.sd_stall {
-        let stalls = shared.borrow().card_wait.stats;
+    if let Some(stall) = stats.sd_stall {
         eprintln!(
             "esp32tl-runner: SD card: the guest stalled {} times, for {:.6} s",
-            stalls.count,
-            protocol::ns(stalls.cycles) as f64 / 1e9
+            stall.count,
+            stall.ns as f64 / 1e9
         );
     }
     // Retain upstream's radio diagnostics, including why a virtual station never joined.
