@@ -398,6 +398,7 @@ guide](../guides/documentation.md#decisions-docsdecisionsdomainmd) says how to a
 | [board.write_partition writes raw bytes into a named partition, in the order of the test's writes](harness.md#boardwrite_partition-writes-raw-bytes-into-a-named-partition-in-the-order-of-the-tests-writes) | `harness.md` | decided (#418) |
 | [A test's emulation cost is bounded in guest instructions, not in time](harness.md#a-tests-emulation-cost-is-bounded-in-guest-instructions-not-in-time) | `harness.md` | decided (#420) |
 | [A temporary directory too long for pytest-embedded's sockets is refused, not replaced](harness.md#a-temporary-directory-too-long-for-pytest-embeddeds-sockets-is-refused-not-replaced) | `harness.md` | decided (#440) |
+| [A callable of the test's refuses a subscription, filter by filter](harness.md#a-callable-of-the-tests-refuses-a-subscription-filter-by-filter) | `harness.md` | decided (#444) |
 
 ## The runner crate and esp32sim
 

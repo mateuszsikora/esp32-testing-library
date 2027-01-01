@@ -4825,13 +4825,14 @@ bookkeeping the issue's tests repeated, and got wrong when they took the boundar
 
 Status: decided (#242)
 
-The MQTT broker grants every filter, so a test is the only place that can check a device asks for no
-more than a production broker's ACL would grant. Until now it could read only the subscriptions that
-hold now, through `subscribed(topic)` (`is_subscribed(topic)` since #292) and
-`session(client_id).subscriptions`: a filter unsubscribed later, or lost when a CleanSession=1
-CONNECT discarded the stored session, left no trace, and neither the QoS asked for and granted nor
-the time was kept, so "subscribed before it published" or "subscribed again after the reconnect"
-could not be asserted.
+The MQTT broker grants every filter ([unless the test's policy refuses
+it](#a-callable-of-the-tests-refuses-a-subscription-filter-by-filter), since #444), so a test is the
+only place that can check a device asks for no more than a production broker's ACL would grant.
+Until now it could read only the subscriptions that hold now, through `subscribed(topic)`
+(`is_subscribed(topic)` since #292) and `session(client_id).subscriptions`: a filter unsubscribed
+later, or lost when a CleanSession=1 CONNECT discarded the stored session, left no trace, and
+neither the QoS asked for and granted nor the time was kept, so "subscribed before it published" or
+"subscribed again after the reconnect" could not be asserted.
 
 `broker.subscribe_requests` is a list of frozen `SubscribeRequest` records, one per SUBSCRIBE and
 UNSUBSCRIBE packet, in arrival order: `at`, `client`, `connection_id`, `packet_id`, `kind`
@@ -6687,3 +6688,39 @@ that only lists tests or has none to run.
 (`multiprocessing.util._get_base_temp_dir`). Most releases that have it miss some lengths on Linux,
 3.13.18 among them, and all of them count characters where the system counts bytes, so the error
 that does not name the directory would stay.
+
+## A callable of the test's refuses a subscription, filter by filter
+
+Status: decided (#444)
+
+A production broker with an access control list answers a filter it refuses with `0x80` in SUBACK
+and keeps the connection. The test's broker granted every filter, so a test could not see what the
+firmware does then, and esp-mqtt makes it easy to get wrong: it posts `MQTT_EVENT_SUBSCRIBED` for a
+refusal too.
+
+`Broker.subscription_policy` is a replaceable callable, `None` by default, as
+[`connection_policy`](#mqtt-connect-policy-runs-before-accepted-session-state-is-installed) is. It
+gets the client ID and one topic filter and returns whether to grant it; anything but a `bool` is a
+`TypeError`, so that a lambda that forgot to return, or returned a QoS, does not pass for an answer.
+It is asked once the whole packet has been parsed and before anything is recorded or changed. What
+it raises is the test's error and fails the link, as `connection_policy`'s does. The error closes
+the connection, unless the policy has disconnected the client already, and sends no Will, which
+would be a message of the device's that nothing of the device's caused.
+
+A refusal leaves a subscription the session already has to the same filter as it was. MQTT 3.1.1
+says that a SUBSCRIBE to a filter the session has replaces that subscription (section 3.8.4) and
+does not say what a refused one does. mosquitto 2.0.18 keeps it: `handle__subscribe` calls
+`sub__add` only for a filter its ACL allows.
+
+`RequestedFilter.granted_qos` is `None` for a refused filter. `SubscribeRequest.kind` tells it from
+an UNSUBSCRIBE, and the `0x80` of SUBACK is not a QoS, so it is not put in a field that holds one.
+
+**Rejected:** `broker.refuse_subscriptions(filter)`. Whether a wildcard in it means the same filter,
+every filter under it or every one that overlaps it is a question the callable does not raise.
+
+**Rejected:** dropping a PUBLISH the list denies. MQTT 3.1.1 (section 3.3.5) gives a server no way
+to tell the client, so a firmware sees nothing of it. The other thing a server may do, close the
+connection, is `broker.disconnect(client)` from an `on_publish` handler.
+
+**Rejected:** removing the subscription the session has when its filter is refused. A list that
+changed while the client was away is `broker.forget_session(client_id)` and a policy.

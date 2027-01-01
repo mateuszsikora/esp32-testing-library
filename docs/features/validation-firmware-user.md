@@ -45,7 +45,7 @@ whatever `FIRMWARE_OUT` the shell exports, because the tests read the images the
 | `modem_at` | `firmware/modem_at`: AT dialogue, PWRKEY and RI on the LilyGO profile, without a network ([below](#modem_at)) |
 | `modem_recovery` | `firmware/modem_recovery`: PPP through `esp_modem`; recovers a modem that answers nothing and redials ([below](#modem_recovery)) |
 | `pppos_client` | esp-protocols `modem-v1.4.1`, unchanged except sdkconfig: PPP and plain MQTT on the LilyGO modem route ([below](#pppos_client)) |
-| `mqtt_session` | `firmware/mqtt_session`: esp-mqtt with CleanSession=0, a 60 s keepalive and a retained Will over the LilyGO modem route, which prints Session Present and each message's DUP, and publishes a QoS 1 backlog on command ([below](#mqtt_session)) |
+| `mqtt_session` | `firmware/mqtt_session`: esp-mqtt with CleanSession=0, a 60 s keepalive and a retained Will over the LilyGO modem route, which prints Session Present, each subscription's `error_type` and each message's DUP, and publishes a QoS 1 backlog on command ([below](#mqtt_session)) |
 | `http_request` | ESP-IDF's `examples/protocols/http_request`, unmodified, with its default `sdkconfig`, for target `esp32`: joins a Wi-Fi access point and fetches `http://example.com/` over and over ([below](#http_request)) |
 | `http_server` | `firmware/http_server`, this repository's own project, for target `esp32`: a Wi-Fi station that serves `GET /status`, `POST /echo`, `PUT /echo`, `DELETE /echo` and `POST /refuse` as JSON on port 80 with ESP-IDF's `esp_http_server`, for a test that opens the connection ([below](#http_server)) |
 | `websocket_client` | `firmware/websocket_client`, this repository's own project, for target `esp32`: a Wi-Fi station whose `esp_websocket_client` 1.4.0, from the pinned esp-protocols archive, connects to `ws://10.64.0.1/ws`, says `hello`, prints what it receives, answers `ping-app` with `pong-app` and connects again 2 s after the connection drops ([below](#websocket_client)) |
@@ -988,12 +988,18 @@ connection, as a client that does not trust the session would. It prints:
 
 ```text
 mqtt_session: connected session_present=0
+mqtt_session: subscribed id=56841 error_type=0
 mqtt_session: data dup=0 qos=1 id=1 topic=session/commands payload=hello
 mqtt_session: disconnected
 ```
 
 `session_present` is `event->session_present` of `MQTT_EVENT_CONNECTED`, and `dup`, `qos` and `id`
-are those of `MQTT_EVENT_DATA` (ESP-IDF v5.3.6, `components/mqtt/esp-mqtt/include/mqtt_client.h`).
+of the `data` line are those of `MQTT_EVENT_DATA` (ESP-IDF v5.3.6,
+`components/mqtt/esp-mqtt/include/mqtt_client.h`). The `subscribed` line is `MQTT_EVENT_SUBSCRIBED`:
+`id` is the SUBSCRIBE's packet ID and `error_type` is `event->error_handle->error_type`, 0
+(`MQTT_ERROR_TYPE_NONE`) when the broker granted the filter and 3
+(`MQTT_ERROR_TYPE_SUBSCRIBE_FAILED`) when it
+[refused it](network-user.md#refuse-a-subscription).
 Told `backlog <n>` on `session/commands`, it publishes `report 1` to `report <n>` on
 `session/reports` at QoS 1, one at a time, waiting for `MQTT_EVENT_PUBLISHED` of each, and prints
 `mqtt_session: published <k> of <n>`, then `mqtt_session: backlog done`. A command that comes with
@@ -1001,6 +1007,7 @@ DUP starts nothing.
 
 `tests/test_mqtt_session.py` runs it against the test's broker
 ([keep a session across connections](network-user.md#keep-a-session-across-connections),
+[refuse a subscription](network-user.md#refuse-a-subscription),
 [give the network a round trip and a rate](network-user.md#give-the-network-a-round-trip-and-a-rate),
 [a lost link and the Will](network-user.md#a-lost-link-and-the-will)).
 

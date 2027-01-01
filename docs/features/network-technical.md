@@ -533,8 +533,10 @@ threads; a connect in progress ends within `CONNECT_SECONDS`. The backend calls 
   board's time. `Connection.on_close`, which the TCP flow (`_notify`) and the TLS layer call, is
   `_lose("closed")`; `Broker.poll` passes `"keepalive"`, `Broker.disconnect` `"test"`, `_connect`
   `"takeover"` for the old connection, and `on_data` `"malformed"` for a refused packet and for a
-  remaining length over 1 MiB or longer than four bytes; a rejected CONNECT and a policy that
-  raises close with `_end()` and no cause. `_end` appends a frozen `ConnectionEnd`
+  remaining length over 1 MiB or longer than four bytes; a rejected CONNECT closes with
+  `_end()` and no cause, and a policy that raises with `_end("test")`, which sends no Will, records
+  nothing for a CONNECT, and does nothing when the policy has called `Broker.disconnect` for the
+  client, whose Will went then. `_end` appends a frozen `ConnectionEnd`
   (board time, client ID, connection ID, `by`, `will_sent`) to `Broker.connection_ends` only when
   `connected` is set, so a stream refused before or at its CONNECT records none. It appends once
   the session is cleaned up and before it closes the stream; `_lose` routes the Will after that,
@@ -544,14 +546,23 @@ threads; a connect in progress ends within `CONNECT_SECONDS`. The backend calls 
   from its length at the call, filtered by client ID.
   QoS 2 publication is unsupported. Credentials are observed by default;
   authentication is performed only by an installed test policy, with no external auth service.
-  SUBSCRIBE and UNSUBSCRIBE parse every filter of the packet into a `RequestedFilter` before they
-  touch the session, so a packet that `_handle` refuses part-way subscribes and unsubscribes
-  nothing; `_Session._record` then appends a frozen `SubscribeRequest` (board time, client ID,
-  connection ID, packet ID, `kind` and the filters in packet order) to
-  `Broker.subscribe_requests`, before the subscriptions change and SUBACK or UNSUBACK is written.
-  `granted_qos` is `min(requested_qos, 1)`, the byte SUBACK carries. The list is the broker's,
-  like `connection_attempts`, not the `_State`'s, so neither UNSUBSCRIBE, `_end` of a clean
-  session, a CleanSession=1 CONNECT nor `forget_session` removes an entry.
+  SUBSCRIBE and UNSUBSCRIBE parse every filter of the packet before they touch the session, so a
+  malformed one subscribes and unsubscribes nothing; `_Session._record` then appends a frozen
+  `SubscribeRequest` (board time, client ID, connection ID, packet ID, `kind` and the filters in
+  packet order) to `Broker.subscribe_requests`, before the subscriptions change and SUBACK or
+  UNSUBACK is written. `granted_qos` is `min(requested_qos, 1)`, the byte SUBACK carries, or `None`
+  for a filter the `subscription_policy` refused, whose byte is `0x80`. SUBSCRIBE goes as CONNECT
+  does, in two steps: `_parse_subscribe` inside `_read_packets`' malformed-packet exception handler,
+  `_subscribe` outside it, so that a `ValueError` of the policy's is not taken for malformed input.
+  `_subscribe` reads `Broker.subscription_policy` once per packet and asks it for every filter, in
+  order, before it records or changes anything. Both policies run in `_Session._policy`, which
+  closes the connection on an exception and raises it on, a `BaseException` such as `pytest.fail`'s
+  as `RuntimeError("MQTT <name> raised <Type>: <message>")`. Granted filters alone go into
+  `subscriptions` and pick the retained messages; a refused one leaves the entry it may have there.
+  A policy that calls `Broker.disconnect` for the client it is asked about leaves `closed` set: the
+  request is recorded with every `granted_qos` `None`, and nothing is subscribed or written. The
+  list is the broker's, like `connection_attempts`, not the `_State`'s, so neither UNSUBSCRIBE,
+  `_end` of a clean session, a CleanSession=1 CONNECT nor `forget_session` removes an entry.
   `next_message`, `next_connection` and `next_connection_attempt` capture the length of
   `messages`, `clients` and `connection_attempts` at construction, `next_subscribe` that of
   `subscribe_requests`, and `next_delivery` captures `deliveries`, filtering as `next_message`
@@ -796,7 +807,8 @@ the handler raises before it reaches the clock, through `handlers.refuse_wait`, 
 `ContextVar` is set only in the thread and the call that runs the handler. The broker's
 handlers go the same way to the same `test_error`
 ([Handlers and delayed publications](#handlers-and-delayed-publications)); its
-`connection_policy` runs in `handling` too, but still fails the link when it raises.
+`connection_policy` and `subscription_policy` run in `handling` too, but still fail the link when
+they raise.
 
 ## Connections the test opens
 
@@ -1132,9 +1144,9 @@ which every wait goes through, and `_ask`, under `dump_flash` and `write_flash`,
 `station_on` (in `_switch_station`) and `Lines.drive` and `release` call `refuse_board`, `… a <kind> must not call the board`. Without them, a wait or a flash
 request would hold the link's thread on the clock's condition until a turn that only that thread can
 bring, and the console's bytes, the access point's or the station's switch and a line's level would be stamped with
-the turn the test holds, which the run is past, and fail the link. `_connect` runs
-`connection_policy` inside `handling("the broker's connection_policy", "policy")`; what the policy
-raises, this included, still fails the link as before, since it ends the connection.
+the turn the test holds, which the run is past, and fail the link. `_Session._policy` runs
+`connection_policy` and `subscription_policy` inside `handling("the broker's <name>", "policy")`;
+what a policy raises, this included, fails the link, and ends the connection.
 
 `publish(..., after=)` with a positive `Duration` pushes `(due, order, topic, payload, qos,
 retain)` onto the heap `Broker._scheduled`, `due` being `now() + after`, and logs `mqtt: (test)
@@ -1227,6 +1239,11 @@ It also checks immutable wire metadata, anonymous-ID allocation only on acceptan
 empty-ID rejection precedence, malformed CONNECT exclusion and propagation of policy errors,
 both out of `on_data` and as a link failure in a `BoardLink` turn. A test through `Internet`
 covers its traced plain and TLS listeners and keeps the policy and both histories across reset.
+It also refuses a filter over TCP and TLS, and fails the link with each error of a
+`subscription_policy`. The rest of that policy is in `tests/test_net_mqtt.py`, in exact SUBACK bytes:
+one filter refused alone and among several, retained and later messages, a stored session, the
+policy changed between requests, a malformed SUBSCRIBE, what it raises or returns wrong, and one
+that disconnects the client.
 `tests/test_net_mqtt_handlers.py` drives a `Broker` with raw packets: a handler called once at
 the matching message's `at` and not for another topic, never for the test's own publications, for a
 Will and a DUP retransmission, after the PUBACK under `"immediate"` and on receipt under `"hold"`
@@ -1280,7 +1297,8 @@ a PUBACK delayed by `ms(100)` and a keepalive of 10 s, with the Will at expiry, 
 point and behind a modem in data mode, and checks that `release()` and `disconnect` at that instant
 come after them and that expiry wins a tie with a PUBACK due at the same time.
 `tests/test_boardlink.py` checks `arrive`, the hold and `poll` in that order.
-`tests/test_mqtt_session.py` also runs esp-mqtt on a path: the spacing of a backlog's exchanges at
+`tests/test_mqtt_session.py` has esp-mqtt's one filter refused, then granted on the next connection,
+and also runs esp-mqtt on a path: the spacing of a backlog's exchanges at
 200 ms and 600 ms and their ratio, the rate, and a redelivery over 600 ms.
 `tests/test_net_mqtt_sessions.py` asserts the broker's sessions in exact bytes, flags and packet
 IDs from raw packets: Session Present, the queue and its order, QoS 0 dropped, DUP and original IDs

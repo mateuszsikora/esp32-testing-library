@@ -1686,7 +1686,8 @@ that references to its number keep their meaning.
     `examples/position_tracker/tests/test_tracker_support.py::test_mqtt_timeout_names_the_expected_connection`
 - **251.** `broker.subscribe_requests` keeps one `SubscribeRequest` per SUBSCRIBE and
     UNSUBSCRIBE a connected client sent, in arrival order, with its time, client, connection,
-    packet ID and each filter's requested and granted QoS (`None` for UNSUBSCRIBE); an
+    packet ID and each filter's requested and granted QoS (both `None` for UNSUBSCRIBE, the granted
+    one for a filter refused, see 355), unless the `subscription_policy` raised; an
     UNSUBSCRIBE and a CleanSession=1 CONNECT remove nothing from it. A malformed SUBSCRIBE or
     UNSUBSCRIBE is refused whole: no entry, and no subscription added or removed.
     `next_subscribe(filter=None)` returns the first SUBSCRIBE appended after the call, naming that
@@ -1696,6 +1697,26 @@ that references to its number keep their meaning.
     `tests/test_net_mqtt.py::test_next_subscribe_sees_a_later_subscribe_to_the_filter_without_consuming`,
     `tests/test_net_mqtt.py::test_a_malformed_subscribe_or_unsubscribe_is_refused_whole`,
     `tests/test_net_mqtt.py::test_mqtt_conditions_are_named_and_reject_truth_testing`
+- **355.** A topic filter `broker.subscription_policy` refuses gets `0x80` in its place in SUBACK,
+    the granted ones of the same packet their QoS, and the connection stays. No message, retained or
+    later, reaches the client through it: it is not added to the session, and a subscription the
+    session has to the same filter stays as it was. The request is in `subscribe_requests`, the
+    refused filter's `granted_qos` `None`. The policy is asked for each filter, in order, only of a
+    SUBSCRIBE that parses whole. What it raises, a `ValueError` included, or a result that is not a
+    `bool` is the test's error, never malformed input: no SUBACK, no record and no subscription, and
+    a board's link fails naming it. A policy that disconnects the client grants nothing.
+    `tests/test_net_mqtt.py::test_a_subscription_policy_that_disconnects_the_client_grants_nothing`,
+    `tests/test_net_mqtt.py::test_a_refused_filter_gets_0x80_and_no_message_and_the_connection_stays`,
+    `tests/test_net_mqtt.py::test_one_filter_of_several_is_refused_in_its_place`,
+    `tests/test_net_mqtt.py::test_the_policy_changed_between_two_requests_answers_the_later_one`,
+    `tests/test_net_mqtt.py::test_a_refusal_leaves_a_stored_subscription_to_the_same_filter_as_it_was`,
+    `tests/test_net_mqtt.py::test_a_refused_filter_is_not_in_the_stored_session`,
+    `tests/test_net_mqtt.py::test_a_malformed_subscribe_closes_without_asking_the_policy`,
+    `tests/test_net_mqtt.py::test_what_a_subscription_policy_raises_reaches_the_test`,
+    `tests/test_net_mqtt.py::test_a_subscription_policy_returns_a_bool`,
+    `tests/test_net_mqtt_policy.py::test_subscription_policy_errors_in_a_board_run_fail_the_link_naming_them`,
+    `tests/test_net_mqtt_policy.py::test_a_filter_is_refused_over_tcp_and_tls_on_a_connection_that_stays`,
+    `tests/test_mqtt_session.py::test_a_refused_subscription_gets_no_message_on_a_connection_that_stays`
 - **258.** The end of the device's link (power off, coverage lost, a dropped or hung call, the
     access point off the air) loses the connections the test opened and leaves the broker's end of
     each the device opened open and silent: the broker's deadlines run with the link down, and the
@@ -1765,8 +1786,9 @@ that references to its number keep their meaning.
 - **272.** Each accepted MQTT connection gets one `ConnectionEnd` in `broker.connection_ends` when
     it ends, at the board time it ended, with `by` the way it did: `disconnect` (the client's
     DISCONNECT, logged `mqtt: <id> sent DISCONNECT`), `keepalive`, `takeover`, `closed` (its stream
-    closed under it), `malformed` or `test` (`broker.disconnect`), and `will_sent` whether the
-    broker published its Will then, after the end is recorded. A connection never accepted gets
+    closed under it), `malformed` or `test` (`broker.disconnect`, or the error of a
+    `subscription_policy`, which sends no Will of its own), and `will_sent` whether the broker
+    published its Will then, after the end is recorded. A connection never accepted gets
     none, and the stream's own close after the broker's adds none. A lost link
     (`modem.drop_call()`) ends the connection as `keepalive` at 1.5 times its keepalive after the
     device's last packet, Will sent; a DISCONNECT ends it at once, no Will.
@@ -1952,14 +1974,14 @@ that references to its number keep their meaning.
   `tests/test_net_mqtt_handlers.py::test_after_routes_a_publication_later_through_poll_and_quiet_until`,
   `tests/test_mqtt_handlers.py::test_a_handler_answers_each_report_as_it_is_routed_during_a_plain_wait`
 - **304.** A handler cannot wait on the board or call it: a `board.wait*` or a console expect from
-  inside a broker's handler, or its `connection_policy`, raises `RuntimeError` naming it, and so do
+  inside a broker's handler, or one of its policies, raises `RuntimeError` naming it, and so do
   `board.flash`, `board.nvs`, `board.write_partition`, `board.reset` and `board.power_*`, before they
   touch the board,
   `console.write`, `console.sendline`, `wifi.access_point_off()`, `access_point_on()`,
   `station_off()`, `station_on()`, `lines.drive` and `lines.release`, and below them any wait on the held clock. What
   a handler raises, `pytest.fail` and `pytest.skip` included, fails the test's wait it interrupted,
   with a note naming the handler, and leaves the client's connection up; a `pytest.fail` in a
-  `connection_policy` fails the link, as its other exceptions do, instead of ending its thread.
+  policy fails the link, as its other exceptions do, instead of ending its thread.
   `tests/test_net_mqtt_handlers.py::test_a_wait_on_the_board_from_a_handler_or_a_policy_raises_naming_it`,
   `tests/test_net_mqtt_handlers.py::test_an_exception_reaches_the_test_and_leaves_the_connection_up`,
   `tests/test_net_mqtt_handlers.py::test_on_the_held_clock_what_a_handler_raises_fails_the_test_s_wait_at_the_next_turn`,

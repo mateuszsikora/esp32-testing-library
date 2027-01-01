@@ -10,7 +10,7 @@ from esp32tl.interfaces.condition import Condition
 from esp32tl.interfaces.console import Console
 from esp32tl.interfaces.modem import Modem
 from esp32tl.net import Internet
-from esp32tl.net.mqtt import Broker, Message
+from esp32tl.net.mqtt import Broker, Message, RequestedFilter
 from esp32tl.units import Duration, about, kbit_s, ms, seconds
 
 pytestmark = [
@@ -90,6 +90,41 @@ def test_first_connection_finds_no_session_and_the_next_one_does(
     board.wait_until(again, within=seconds(5))
     assert broker.clients[1].session_present is True
     assert broker.connection_attempts[1].session_present is True
+    assert board.link.warnings == []
+
+
+def test_a_refused_subscription_gets_no_message_on_a_connection_that_stays(
+    board: Esp32Sim, modem: Modem, broker: Broker, console: Console
+) -> None:
+    broker.subscription_policy = lambda client, topic_filter: topic_filter != COMMANDS
+    broker.publish(COMMANDS, "retained", qos=1, retain=True)
+    subscribe = broker.next_subscribe(COMMANDS)
+    # esp-mqtt posts MQTT_EVENT_SUBSCRIBED for a refusal too: 3 is MQTT_ERROR_TYPE_SUBSCRIBE_FAILED.
+    told = console.line(r"mqtt_session: subscribed id=(\d+) error_type=3$")
+    board.power_on()
+    request = board.wait_until(subscribe, within=seconds(60))
+    assert request.filters == (RequestedFilter(COMMANDS, 1, None),)
+    line = board.wait_until(told, within=seconds(5))
+    assert int(line[1]) == request.packet_id
+    events = modem.network().transcript()["events"]
+    assert isinstance(events, list)
+    subacks = [e["data"] for e in events if str(e.get("data", "")).startswith("9003")]
+    assert subacks == [f"9003{request.packet_id:04x}80"]
+    ping = broker.next_received_packet("PINGREQ", client_id=CLIENT)
+    broker.publish(COMMANDS, "backlog 1", qos=1)
+    board.wait_until(ping, within=seconds(60))
+    assert broker.deliveries == [] and broker.find_message(REPORTS) is None
+    assert broker.connection_ends == [] and len(broker.clients) == 1
+    assert not console.lines(r"mqtt_session: (data|disconnected)")
+
+    # Granted on the next connection, the same subscription brings the retained message.
+    broker.subscription_policy = None
+    granted = console.line(r"mqtt_session: subscribed id=\d+ error_type=0$")
+    received = console.line(r"data dup=0 qos=1 id=\d+ topic=session/commands payload=retained")
+    assert broker.disconnect(CLIENT)
+    board.wait_until(granted, within=seconds(30))
+    board.wait_until(received, within=seconds(5))
+    assert [r.filters[0].granted_qos for r in broker.subscribe_requests] == [None, 1]
     assert board.link.warnings == []
 
 

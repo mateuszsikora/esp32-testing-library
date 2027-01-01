@@ -1,8 +1,9 @@
 /* esp-mqtt with CleanSession=0 over the modem's PPP: it subscribes on every connection and prints
- * what the broker tells it, Session Present and each message's DUP, for a test to read. Told
- * "backlog N" on its commands topic, it publishes N QoS 1 reports, each waiting for the last one's
- * PUBACK, so that the time they take follows the network's round trip. Its keepalive is 60 s and
- * its Will a retained "offline" on its status topic, for a test of when a broker publishes it. */
+ * what the broker tells it, Session Present, whether the subscription failed and each message's
+ * DUP, for a test to read. Told "backlog N" on its commands topic, it publishes N QoS 1 reports,
+ * each waiting for the last one's PUBACK, so that the time they take follows the network's round
+ * trip. Its keepalive is 60 s and its Will a retained "offline" on its status topic, for a test of
+ * when a broker publishes it. */
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -71,6 +72,10 @@ static void mqtt_event(void *arg, esp_event_base_t base, int32_t id, void *data)
         esp_mqtt_client_subscribe(event->client, COMMANDS, 1);
     } else if (id == MQTT_EVENT_DISCONNECTED) {
         printf("mqtt_session: disconnected\n");
+    } else if (id == MQTT_EVENT_SUBSCRIBED) {
+        // Posted for a refusal too, whose error_type is MQTT_ERROR_TYPE_SUBSCRIBE_FAILED.
+        printf("mqtt_session: subscribed id=%d error_type=%d\n", event->msg_id,
+               event->error_handle->error_type);
     } else if (id == MQTT_EVENT_DATA) {
         printf("mqtt_session: data dup=%d qos=%d id=%d topic=%.*s payload=%.*s\n", event->dup,
                event->qos, event->msg_id, event->topic_len, event->topic, event->data_len,

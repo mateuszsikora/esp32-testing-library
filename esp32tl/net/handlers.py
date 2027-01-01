@@ -1,5 +1,5 @@
 """The test's code that a service of the network calls while the board advances, as the broker's
-`on_publish` handler or its `connection_policy`, or the HTTP server's handler: it runs in the
+`on_publish` handler or one of its policies, or the HTTP server's handler: it runs in the
 link's thread, at the board's instant of what it answers, and must not wait on the board, whose
 run is what called it. `handling` marks where one runs, and `refuse_wait` is what a wait on the
 board asks first; `refuse_board` is what the board's other calls that reach the runner ask, its
