@@ -1112,7 +1112,9 @@ line `console without pins: {n} bytes of console_rx lost with the board's supply
 network of each role the test gave, two for a test with both. `_networks()` therefore discovers
 station networks for clock selection and device-reset invalidation, and the report includes
 `Wifi.report()` for them. The runner now emits the Wi-Fi lines from `StationLink::report()` at teardown: `[emu] wifi:`
-and, in station mode, `[emu] wifi-sta:`. Previously it did not call that upstream report. Both
+and, in station mode, `[emu] wifi-sta:`. Previously it did not call that upstream report.
+With both roles an `[emu] wifi-sta:` line also comes at each `wifi.station_off()`, for the station that
+left, so a report can hold several. Both
 still use stdout/stderr capture for live output and `dut.log`. After the runner and its waiter
 have exited, the backend also reads diagnostics from the raw runner log and includes them
 verbatim in the teardown report. Each diagnostic starts at the first `[emu] wifi` marker on its
