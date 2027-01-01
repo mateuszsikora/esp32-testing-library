@@ -6,7 +6,7 @@ import os
 import threading
 from collections.abc import Callable, Iterable
 from pathlib import Path
-from typing import Protocol, TypeVar, runtime_checkable
+from typing import Protocol, TypeVar, cast, runtime_checkable
 
 import esp32tl
 from esp32tl import recording
@@ -59,10 +59,12 @@ class Supplied(Protocol):
         ...
 
 
-@runtime_checkable
 class HearsResets(Protocol):
     """A source told each reset of the chip: a model of a part whose reset line the board's EN or
-    one of the chip's pins drives, or that says something again when the chip comes back."""
+    one of the chip's pins drives, or that says something again when the chip comes back.
+    `Uart.chip_reset` finds the method with `callable(getattr(...))`, as `Uart.model` finds the
+    four of a `Source`: one that a proxy's `__getattr__` gives counts, and an attribute that
+    cannot be called does not."""
 
     def chip_reset(self, t: int, boot: "esp32tl.Boot") -> None:
         """The chip reset at `t`, and `boot` starts there: every boot but the one at the first
@@ -387,8 +389,9 @@ class Uart(Interface):
     def chip_reset(self, t: int, boot: "esp32tl.Boot") -> None:
         """The chip reset at `t`, where `boot` starts: for a model that asks. A replay or a real
         device is not told, and keeps sending."""
-        if isinstance(self._driving, HearsResets):
-            self._driving.chip_reset(t, boot)
+        driving = self._driving
+        if callable(getattr(driving, "chip_reset", None)):
+            cast(HearsResets, driving).chip_reset(t, boot)
 
     def latency(self) -> int | None:
         return None if self._driving is None else self._driving.latency()

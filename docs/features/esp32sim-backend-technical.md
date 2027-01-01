@@ -632,11 +632,12 @@ dropped, as a second `fail` is: the first reset is the one the test is told of.
 ### Models that hear of a reset
 
 `_reset` calls `Uart.chip_reset(t, boot)` on every UART of the profile, which hands it to a source
-that `HearsResets` (`esp32tl/interfaces/uart.py`): a model of the test's with a `chip_reset` method.
-esp32tl's own models have none, and a replay or a real device is not told. `boot` is the `Boot`
-`_reset` has just made, number, cause and `idf_reason` as `boots` gives them, and `uptime_zero`
-`None`, as the boot's first `uptime` comes later. So there is one call for each entry of `boots`
-after the first, which is a power-on without a `reset`. `_reset` wraps each call in the link's
+whose `chip_reset` can be called: a model of the test's with that method, its own or one a proxy's
+`__getattr__` gives (`HearsResets`, `esp32tl/interfaces/uart.py`). esp32tl's own models have none,
+and a replay or a real device is not told. `boot` is the `Boot` `_reset` has just made, number,
+cause and `idf_reason` as `boots` gives them, and `uptime_zero` `None`, as the boot's first
+`uptime` comes later. So there is one call for each entry of `boots` after the first, which is a
+power-on without a `reset`. `_reset` wraps each call in the link's
 `calling(uart.name, "chip_reset")`, so that what the model raises is the link's error,
 `uart.aux.chip_reset raised ...`, and not `the board.on_reset raised ...`; the run ends there, and
 the networks are not told of that reset.

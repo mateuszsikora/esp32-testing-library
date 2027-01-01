@@ -3218,9 +3218,11 @@ Status: decided (#443)
 
 A model on a UART may define `chip_reset(at, boot)`, and the backend calls it at each reset the
 runner reports: the test's, the firmware's, a wake from deep sleep, and the power-on reset after the
-supply comes back. It is found by name, as `supply` and the other optional methods are, for a
-`Model` and for a source in nanoseconds
-([where it is called](../features/esp32sim-backend-technical.md#models-that-hear-of-a-reset)).
+supply comes back
+([where it is called](../features/esp32sim-backend-technical.md#models-that-hear-of-a-reset)). It is
+found with `callable(getattr(...))`, for a `Model` and for a source in nanoseconds, as `Uart.model`
+finds the four methods of a source: one a proxy's `__getattr__` gives counts, and an attribute that
+cannot be called does not.
 
 It takes the `Boot` of `board.boots` and not the bare reset cause. Whether a part restarts depends
 on the kind of reset, and the cause alone does not say it: `esp_restart()` and a panic have the
@@ -3234,7 +3236,9 @@ do not have the method: a reset of the chip alone does not restart them.
 
 **Rejected:** returning outputs from `chip_reset`, as `receive` does. `supply` returns nothing
 either, and a part that restarts says something some time later, which `quiet_until` and `poll` are
-there for.
+there for. Finding the method with `isinstance` on a `runtime_checkable` protocol, because since
+Python 3.12 that does not see what `__getattr__` gives: a source behind a proxy would be accepted by
+`Uart.model` and then never told of a reset.
 
 ## A real source keeps at most 50 ms of bytes waiting on its line, and drops the oldest
 

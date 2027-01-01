@@ -175,7 +175,7 @@ hemisphere's letter, `negative` for a value below 0.
 | `IdleFramedModel` | A `Model` with an abstract `on_frame(at, frame)` and the instance's `gap`. `receive(at, data)` sets `_first` to `at` when `_frame` is empty, appends `data` to `_frame`, sets `_last` to `at` and returns `()`; `quiet_until()` is `_last + gap` while `_frame` holds bytes, `None` otherwise; `poll(now)`, once `now` is at or after that, copies `_first` and `_last` to the public `frame_first_at` and `frame_last_at`, empties `_frame` and returns `on_frame(now, frame)`, so the two hold the frame's values while `on_frame` runs and until the next frame ends; `latency()` is `gap`; `drop()` empties `_frame` and sets `_first` and `_last` to `None`. `_frame`, `_first` and `_last` have class defaults, `b""`, `None` and `None`, so a subclass's `__init__` need not call the base's; `frame_first_at` and `frame_last_at` are annotated `Duration` with no default, absent before the first frame. `on_frame`'s signature is unchanged, so a subclass written for it before the two attributes existed needs no change. Without `gap`, `latency()` and every method that needs the frame's end raise `TypeError: {class} has no gap: set it to the silence that ends a frame, as ms(3.65)` |
 | `Timed`, `TimedAtRate` | `tuple[Duration, bytes]` and `tuple[Duration, bytes, int]`: what a `Model`'s `receive` and `poll` return, declared `Iterable[Timed \| TimedAtRate]`; the second on a UART only, with its own line rate. `Output` in the same module is the union in nanoseconds, what `InNanoseconds` returns |
 | `InNanoseconds(model, name, fail, *, rates=False)` | The `Model` as a source in nanoseconds: `receive(t, data)` and `poll(now)` give it `Duration(t)` and `Duration(now)` and return `(at.ns, bytes)`, or `(at.ns, bytes, baud)` for a triple; `quiet_until()` and `latency()` return `.ns` or `None`. It refuses, with `fail(message)`: an output that is not a `Duration` and `bytes`, `{name}.{method} returned {value!r:.80}, not a (Duration, bytes) pair`, and with `rates` (a UART's) `… not a (Duration, bytes) pair or a (Duration, bytes, baud) triple`, `baud` a positive `int` and not a `bool` (`is_baud` of `esp32tl/link/boardlink.py`); a triple without `rates`, as an `SppPeer`'s, with the first message; a `quiet_until` that is not a `Duration`, `{name}.quiet_until returned {bound!r}, not a Duration`; a `latency` that is not one, `{name} declares a latency of {bound!r}, not a Duration`, or is below 0, `{name} declares a latency of {bound}`. What the model raises goes through |
-| `in_nanoseconds(model, name, fail, *, rates=False)` | An `InNanoseconds` of a class that has each of `OPTIONAL_METHODS` (`supply`, `chip_reset`, `transmitted`, `configured`, `frame_errors`) the model has as a callable attribute, and no other: each comes from a subclass of its own (`_Supply`, `_ChipReset`, `_Transmitted`, `_Configured`, `_FrameErrors`) that forwards the call with `Duration(t)` for `t`, and the class is made with `type()` from those it needs, once for each set of methods (`_KINDS`), named after them, as `InNanoseconds[supply,transmitted]`. `Supplied`, `HearsResets`, `RateBound`, `Configured` and `TakesFrameErrors` (`esp32tl/interfaces/uart.py`) find them with `isinstance`, as for a source in nanoseconds, and a model without one is not taken for one. `Uart.model` passes the route's name, `LinkError` and `rates=True`, `SppPeer` `{name}: source` and its `_Misreturned` |
+| `in_nanoseconds(model, name, fail, *, rates=False)` | An `InNanoseconds` of a class that has each of `OPTIONAL_METHODS` (`supply`, `chip_reset`, `transmitted`, `configured`, `frame_errors`) the model has as a callable attribute, and no other: each comes from a subclass of its own (`_Supply`, `_ChipReset`, `_Transmitted`, `_Configured`, `_FrameErrors`) that forwards the call with `Duration(t)` for `t`, and the class is made with `type()` from those it needs, once for each set of methods (`_KINDS`), named after them, as `InNanoseconds[supply,transmitted]`. `Supplied`, `RateBound`, `Configured` and `TakesFrameErrors` (`esp32tl/interfaces/uart.py`) find them with `isinstance`, and `Uart.chip_reset` its method with `callable(getattr(...))`, as for a source in nanoseconds, and a model without one is not taken for one. `Uart.model` passes the route's name, `LinkError` and `rates=True`, `SppPeer` `{name}: source` and its `_Misreturned` |
 
 ## Configuration
 
@@ -266,19 +266,19 @@ The `SourceError`s of the first model call are the backend's and `Gnss`'s
   power loss with `frame_errors`, and the same part without it failing the run. The models are in
   `tests/rate_switching.py`.
 - `tests/test_chip_resets.py` (issue #443): the adapter of a `Model` with and without `chip_reset`,
-  a source in nanoseconds with it, and routes without it or without a source; on a `BoardLink`
-  whose resets go through `Esp32Sim._reset`, a banner stamped `latency()` after the reset, one
-  stamped a nanosecond sooner and one of a model without a latency, which fail the run, what
-  `chip_reset` raises, an answer returned from `receive` before the reset, which goes in after it,
-  and one kept for `poll`, which a reset up to the instant it is due drops. On the real runner
-  (needs `make firmware`), `reset_reasons` through its own four resets, through `board.reset()` of
-  three kinds and through a power cycle, with the part's banner after each in the route's tap, a
-  reset with the supply going off at its instant, `timer_wake`'s two wakes, and the level of a line
-  `gpio_echo` drives, in `chip_reset` and in `poll`, after two kinds of reset and a power cycle.
-  None of these reads the UART the part is on; `modem_at` does: after a `board.reset()` it gets the
-  answer that a part answering after 500 ms owed the boot before, and only its own answer from a
-  part that drops the old one, also with the reset 1 ms or 1 µs before the old one is due, or at
-  that instant.
+  a source in nanoseconds with it, also behind a proxy, and routes without it, with an attribute of
+  that name that cannot be called, or without a source; on a `BoardLink` whose resets go through
+  `Esp32Sim._reset`, a banner stamped `latency()` after the reset, one stamped a nanosecond sooner
+  and one of a model without a latency, which fail the run, what `chip_reset` raises, an answer
+  returned from `receive` before the reset, which goes in after it, and one kept for `poll`, which
+  a reset up to the instant it is due drops. On the real runner (needs `make firmware`),
+  `reset_reasons` through its own four resets, through `board.reset()` of three kinds and through a
+  power cycle, with the part's banner after each in the route's tap, a reset with the supply going
+  off at its instant, `timer_wake`'s two wakes, and the level of a line `gpio_echo` drives, in
+  `chip_reset` and in `poll`, after two kinds of reset and a power cycle. None of these reads the
+  UART the part is on; `modem_at` does: after a `board.reset()` it gets the answer that a part
+  answering after 500 ms owed the boot before, and only its own answer from a part that drops the
+  old one, also with the reset 1 ms or 1 µs before the old one is due, or at that instant.
 - `tests/test_model_bases.py`: `ReactiveModel` and `IdleFramedModel` on a `Uart` through a
   `BoardLink`, with the runner's messages scripted: the reactive model's answer and `wait`, and
   `at` equal to the `uart_tx`'s `t`; two Modbus RTU read requests at 9600 baud, one cut in two

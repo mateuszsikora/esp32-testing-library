@@ -3148,16 +3148,18 @@ clones, and rejection of serial distributed execution before accessing hardware.
 
 ## A model that hears of the chip's resets
 
-- **357.** A model on a UART with `chip_reset(at, boot)`, a `Model` or a source in nanoseconds,
-  hears of each reset of the chip once, at its instant: one call for each of `board.boots` after
-  the first, with the same number, cause and `idf_reason`, whether the test, the firmware or a wake
-  from deep sleep caused it, and after `supply(True)` when the supply came back. What it then sends
-  from `poll` goes in from `latency()` after the reset on. An answer it returned before the reset
-  still goes in at its time; one it kept for `poll`, and drops in the method, does not. A route
-  whose source lacks the method, or that has no source, takes a reset in silence, and raising in
-  the method fails the run with the route's name.
+- **357.** A model on a UART with `chip_reset(at, boot)`, a `Model` or a source in nanoseconds, the
+  latter also when a proxy's `__getattr__` gives the method, hears of each reset of the chip once,
+  at its instant: one call for each of `board.boots` after the first, with the same number, cause
+  and `idf_reason`, whether the test, the firmware or a wake from deep sleep caused it, and after
+  `supply(True)` when the supply came back. What it then sends from `poll` goes in from `latency()`
+  after the reset on. An answer it returned before the reset still goes in at its time; one it kept
+  for `poll`, and drops in the method, does not. A route whose source lacks the method, or has an
+  attribute of that name that cannot be called, or that has no source, takes a reset in silence,
+  and raising in the method fails the run with the route's name.
   `tests/test_chip_resets.py::test_the_adapter_has_chip_reset_only_when_the_model_has_it`,
   `tests/test_chip_resets.py::test_a_source_in_nanoseconds_is_told_in_nanoseconds`,
+  `tests/test_chip_resets.py::test_a_source_in_nanoseconds_behind_a_proxy_is_told`,
   `tests/test_chip_resets.py::test_a_route_without_the_method_takes_a_reset_in_silence`,
   `tests/test_chip_resets.py::test_the_part_s_banner_goes_in_from_its_latency_after_the_reset_on`,
   `tests/test_chip_resets.py::test_a_banner_sooner_than_the_latency_after_the_reset_fails_the_run`,

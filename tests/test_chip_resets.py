@@ -16,7 +16,7 @@ from test_uart_model import HELLO, Silent, Wrapped, aux
 from esp32tl import Board, Boot
 from esp32tl.interfaces.bluetooth import Bluetooth
 from esp32tl.interfaces.board import DEEPSLEEP_RESET, POWERON_RESET, ResetKind
-from esp32tl.interfaces.uart import HearsResets, Source, Supplied, Uart
+from esp32tl.interfaces.uart import Source, Supplied, Uart
 from esp32tl.link.boardlink import BoardLink, LinkError
 from esp32tl.link.protocol import Reset, Stop, Sync, UartRx, UartTx, Wait
 from esp32tl.sources.model import ReactiveModel, Timed, in_nanoseconds
@@ -78,6 +78,18 @@ class InNs(Silent):
 
     def chip_reset(self, t: int, boot: Boot) -> None:
         self.resets.append((t, boot))
+
+
+class NotAMethod(Silent):
+    """A source in nanoseconds whose `chip_reset` cannot be called."""
+
+    chip_reset = 0
+
+
+class PartWithNoMethod(Part):
+    """A `Model` whose `chip_reset` cannot be called."""
+
+    chip_reset = 0  # type: ignore[assignment]
 
 
 class Early(Part):
@@ -170,8 +182,9 @@ BOOT = Boot(2, ms(40), SW_CPU_RESET, idf_reason="ESP_RST_SW")
 def test_the_adapter_has_chip_reset_only_when_the_model_has_it() -> None:
     part = Part()
     adapter = in_nanoseconds(part, "uart.aux", LinkError)
-    assert isinstance(adapter, HearsResets) and isinstance(adapter, Supplied)
-    adapter.chip_reset(BOOT.at.ns, BOOT)
+    chip_reset = getattr(adapter, "chip_reset", None)
+    assert callable(chip_reset) and isinstance(adapter, Supplied)
+    chip_reset(BOOT.at.ns, BOOT)
     [(at, boot)] = part.resets
     assert at == ms(40) and boot is BOOT
 
@@ -181,7 +194,7 @@ def test_the_adapter_has_chip_reset_only_when_the_model_has_it() -> None:
         def receive(self, at: Duration, data: bytes) -> Iterable[Timed]:
             return ()
 
-    assert not isinstance(in_nanoseconds(Without(), "uart.aux", LinkError), HearsResets)
+    assert not hasattr(in_nanoseconds(Without(), "uart.aux", LinkError), "chip_reset")
 
 
 def test_a_source_in_nanoseconds_is_told_in_nanoseconds(tmp_path: Path) -> None:
@@ -192,7 +205,17 @@ def test_a_source_in_nanoseconds_is_told_in_nanoseconds(tmp_path: Path) -> None:
     assert t == 40_000_000 and isinstance(t, int) and boot is BOOT
 
 
-@pytest.mark.parametrize("give", [None, Silent, lambda: Wrapped(Silent())])
+def test_a_source_in_nanoseconds_behind_a_proxy_is_told(tmp_path: Path) -> None:
+    uart, _ = aux(tmp_path)
+    source = InNs()
+    uart.model(Wrapped(source))  # type: ignore[type-var]
+    link = reset_at(uart, BOOT.at.ns)
+    assert source.resets == [(40_000_000, BOOT)] and link.error is None
+
+
+@pytest.mark.parametrize(
+    "give", [None, Silent, lambda: Wrapped(Silent()), NotAMethod, PartWithNoMethod]
+)
 def test_a_route_without_the_method_takes_a_reset_in_silence(
     tmp_path: Path, give: Callable[[], Source] | None
 ) -> None:

@@ -129,8 +129,9 @@ class InNanoseconds:
 
 
 # The optional methods of a `Model`, each forwarded by an adapter class of its own, with its times
-# as `Duration`s: the route and the peer find them on the adapter by `isinstance`, so that an
-# adapter has a method only when its model has it.
+# as `Duration`s: the route and the peer find them on the adapter by `isinstance`, and the route
+# `chip_reset` by whether it can be called, so that an adapter has a method only when its model has
+# it.
 
 
 class _Supply(InNanoseconds):
