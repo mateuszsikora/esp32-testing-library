@@ -2,8 +2,9 @@
 
 The network the device reaches lives in the test process and on the board's emulated clock. It is
 the same network behind a modem over PPP, a virtual Wi-Fi access point over Ethernet, or a
-[virtual station joining the device's SoftAP](#joining-the-devices-own-access-point), and what a test
-has of [both at once](#a-devices-station-beside-a-client-of-its-softap).
+[virtual station joining the device's SoftAP](#joining-the-devices-own-access-point). With
+[both at once](#a-devices-station-beside-a-client-of-its-softap) it is the access point's, and the
+station beside it carries no traffic of the test's: what follows does not hold for that one.
 All provide DNS, NTP, an MQTT broker on TCP 1883, an HTTP server on TCP 80 and custom TCP services;
 behind the virtual station these listen only on its leased host address. On every link the test can
 [open a TCP connection to the device](#open-a-tcp-connection-to-the-device). The firmware keeps its Wi-Fi,
@@ -2673,7 +2674,10 @@ A virtual station waits for the Wi-Fi data link before starting DHCP. No DHCP re
 ## A device's station beside a client of its SoftAP
 
 A device in AP+STA has two networks at once: the one its station joins and its own SoftAP. A test
-gives both sides, the access point first:
+gives both sides, the access point first. The firmware here is one that starts its SoftAP when its
+network is missing and tries that network again only while no client is on the SoftAP, as
+[`softap_fallback`](validation-firmware-user.md#softap_fallback) does; AP+STA alone does not hold a
+device back:
 
 ```python
 home = wifi.access_point("home", password="homepassword")
@@ -2684,7 +2688,7 @@ board.power_on()
 board.wait_until(joined, within=seconds(10))  # on the device's SoftAP
 wifi.access_point_on()
 board.wait(seconds(7))
-assert not home.dhcp.leases  # the device leaves the network alone while the client is there
+assert not home.dhcp.leases  # this firmware leaves the network alone while the client is there
 leased = home.dhcp.next_lease()
 wifi.station_off()
 board.wait_until(leased, within=seconds(10))

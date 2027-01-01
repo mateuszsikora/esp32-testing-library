@@ -1227,6 +1227,6 @@ After `access_point()`, `station()` returns a `net.presence.Presence` kept in `W
 access point's, so `receive`, `arrive`, `poll`, `quiet_until` and `latency` are unchanged.
 `station_off()` and `station_on()` go through `_switch_station`, which queues a `WifiSta` in the same list
 as the access point's `WifiAp`, so that the two leave in the order the test made them. `runner_args()` gives
-`--wifi`, `--wifi-nearby` and `--wifi-sta`; `report()` has the station's lines after the access point's;
+`--wifi`, a `--wifi-nearby` per `nearby()` and `--wifi-sta`; `report()` has the station's lines after the access point's;
 `properties()["station"]` gains `switches` and `network`, and the top-level ones stay the access
 point's. `DEFAULT_BSSID` is esp32sim's, for the check that `mac` is not it.

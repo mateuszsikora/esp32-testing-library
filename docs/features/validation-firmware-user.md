@@ -1072,9 +1072,10 @@ bootloader offset.
 `esp32c6`, builds `firmware/softap_fallback`, this repository's own project, with ESP-IDF's default
 `sdkconfig`: a device that keeps a way in when its network is missing. It joins `home` with
 `homepassword`. When that fails it goes to `WIFI_AP_STA` and starts the SoftAP `setup`, WPA2-PSK with
-`setuppassword`, on channel 1. Every 2 s from then on it tries `home` again, but only while no client is
-on `setup`, because a scan takes the radio off the SoftAP's channel. The SoftAP stays up once `home` is
-joined, and every 2 s with an address there it fetches `http://fallback.test/`. It prints:
+`setuppassword`, on channel 1. From then on it waits 2 s between its steps. Each step tries `home`
+again, but only while no client is on `setup`, because a scan takes the radio off the SoftAP's channel.
+The SoftAP stays up once `home` is joined, and with an address there each step fetches
+`http://fallback.test/`; the next 2 s start when the fetch has ended. It prints:
 
 | When | Line |
 |---|---|

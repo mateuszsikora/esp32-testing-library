@@ -1082,8 +1082,8 @@ that the local build builds it from `firmware/http_server`.
 `firmware/softap_fallback/main/main.c`, one file. The event handler prints the lines of its table
 ([user document](validation-firmware-user.md#softap_fallback)) and keeps four atomics for the main
 task: `clients`, `connecting`, `has_address` and `failed`. `app_main` creates the default station and
-SoftAP interfaces, starts Wi-Fi in `WIFI_MODE_STA` and calls `join_home`; its loop wakes every `RETRY_MS`
-(2000) and does the first that applies: `start_setup` after the first failure (`WIFI_MODE_APSTA`
+SoftAP interfaces, starts Wi-Fi in `WIFI_MODE_STA` and calls `join_home`; its loop waits `RETRY_MS`
+(2000) and then does the first that applies, the fetch to its end before the next wait: `start_setup` after the first failure (`WIFI_MODE_APSTA`
 and the SoftAP's configuration), `fetch` with an address, nothing while a try is under way, a line
 while a client is there, `join_home`. The SoftAP takes protected management frames as optional, as
 `softap`'s does, which esp32sim's virtual station needs. `IMAGES` holds it after `websocket_client`,
