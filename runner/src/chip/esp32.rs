@@ -296,13 +296,35 @@ impl Guest for esp32::Machine {
         SocBus::receive_ethernet_frame(&mut self.bus, frame).is_ok()
     }
     fn wifi_access_point(&mut self, wifi: &cli::Wifi) {
-        if let Some(cfg) = wifi.station() {
-            SocBus::attach_wifi_station(&mut self.bus, cfg)
-                .expect("exclusive Wi-Fi mode checked by CLI");
-            return;
-        }
         // a fresh access point, as at power-on: the station must join it again
-        super::ap_on_air(&mut self.bus.periph.wifi.link, wifi, &self.bus.debug);
+        if wifi.access_point().is_some() {
+            super::ap_on_air(&mut self.bus.periph.wifi.link, wifi, &self.bus.debug);
+        }
+        // after it, as esp32sim's `attach` drops a station
+        self.station_on(wifi);
+    }
+    fn wifi_back(&mut self, wifi: &cli::Wifi) {
+        super::ap_back(&mut self.bus.periph.wifi.link, wifi, &self.bus.debug);
+    }
+    fn wifi_hush(&mut self) {
+        super::ap_hush(&mut self.bus.periph.wifi.link);
+    }
+    fn station_on(&mut self, wifi: &cli::Wifi) {
+        if let Some(cfg) = wifi.station() {
+            SocBus::attach_wifi_station(&mut self.bus, cfg).expect("checked by cli::parse");
+        }
+    }
+    fn station_leaves(&mut self) {
+        let now_us = self.bus.cycles / (esp32::periph::CPU_HZ / 1_000_000);
+        super::station_leaves(&mut self.bus.periph.wifi.link, now_us);
+    }
+    fn station_off(&mut self, wifi: &cli::Wifi) -> bool {
+        let gone = super::station_gone(&mut self.bus.periph.wifi.link);
+        if gone && let Some(cfg) = wifi.station() {
+            SocBus::attach_wifi_station(&mut self.bus, super::absent(cfg))
+                .expect("checked by cli::parse");
+        }
+        gone
     }
     fn wifi_leave(&mut self) -> bool {
         let now_us = self.bus.cycles / (esp32::periph::CPU_HZ / 1_000_000);

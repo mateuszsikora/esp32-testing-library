@@ -110,7 +110,9 @@ usage: esp32tl-runner --chip CHIP --flash-at OFFSET=FILE... --max-seconds S [opt
                         optional; the network behind it is the peer's, over the
                         socket (eth_tx, eth_rx): needs --board
   --wifi-sta ssid=…[,psk=…][,mac=…]   a virtual station joining the guest's
-                        access point; needs --board; exclusive with --wifi and --wifi-nearby
+                        access point, the peer the host behind it; needs --board. With --wifi
+                        both are on the air: the network stays the access point's, and the
+                        station is esp32sim's own host, which the peer switches (wifi_sta)
   --wifi-nearby ssid=…,chan=…,rssi=…,secure=0|1,bssid=…   a network around the
                         station that a scan lists and nothing can join; repeatable,
                         needs --wifi
@@ -148,7 +150,7 @@ usage: esp32tl-runner --chip CHIP --flash-at OFFSET=FILE... --max-seconds S [opt
 | `--sd-rw IMAGE` | none: an empty slot | a path, valid UTF-8, to an image file of a whole number of 512 KiB units, from 512 KiB to 2 TiB; only with `--sd-spi` |
 | `--sd-spi sclk=N,mosi=N,miso=N,cs=N` | none: no slot | the four pins in any order, each once, four different GPIOs of the chip ([Chips](#chips)); `sclk`, `mosi` and `cs` not input-only (34 to 39 on the classic ESP32) |
 | `--sd-stall` | off: the guest polls through the peer's delays | Stalls a guest that polls a card the peer delays ([below](#a-guest-that-polls-a-delayed-card)). Only with `--sd-spi` and `--board`: `--sd-stall stalls a guest that polls a card the peer delays: it needs --sd-spi and --board` (exit 2) |
-| `--wifi SPEC` | none: no access point | esp32sim's `key=value,...`, every key optional, an empty `SPEC` included: `ssid` (default `esp32sim`), `psk` (also `password` or `pass`; WPA2-PSK with it, open without), `chan` (also `channel` or `ch`; 1 to 14, default 6), `bssid` (default `02:53:49:4d:00:01`). `epoch` is refused. Only with `--board` |
+| `--wifi SPEC` | none: no access point | esp32sim's `key=value,...`, every key optional, an empty `SPEC` included: `ssid` (default `esp32sim`), `psk` (also `password` or `pass`; WPA2-PSK with it, open without), `chan` (also `channel` or `ch`; 1 to 14, default 6), `bssid` (default `02:53:49:4d:00:01`, not all zeros). `epoch` is refused. Only with `--board` |
 | `--wifi-nearby SPEC` | none | esp32sim's `key=value,...`: `ssid` (1 to 32 bytes, required), `chan` (1 to 14, default 1), `rssi` in dBm (-128 to 127, default -60), `secure` (`0` or `1`, also `false`/`true` or `no`/`yes`; default `1`), `bssid` (default: one derived from the SSID, the same every run). Repeatable, at most 32, each on a BSSID of its own and not the access point's SSID or BSSID. Only with `--wifi` |
 | `--realtime` | off: the guest runs as fast as it can | Paces the run to wall time. Only with `--board`: `--realtime paces a run for the peer's real device: it needs --board` |
 | `--flash-out PATH` | none: the flash stays in the runner | A file to write the whole flash to, created or replaced; its directory must exist. With or without `--board` |
@@ -823,7 +825,7 @@ given to `--board`, and nothing after it.
 | 1 | the emulator stopped for any other reason | the stop line, then `esp32tl-runner: the emulator stopped before --max-seconds: STOP`, the stop with its fields; with `--board`, `end: the emulator stopped before --max-seconds: STOP at ...` |
 | 2 | a usage error | `esp32tl-runner: MESSAGE`, then `run esp32tl-runner --help for the usage` |
 | 2 | an input that cannot be loaded: no ROM found, a file that cannot be read, a ROM that is not an ELF, an image that does not fit in flash, a `--bt` ELF that is not an ELF or lacks the controller's symbols, a `--no-bt` ELF that is not an ELF, an SD card image that cannot be opened for writing or is not a whole number of 512 KiB units | `esp32tl-runner: MESSAGE`, no stop line |
-| 3 | with `--board`: a protocol error by the peer, such as a malformed line, a version or chip mismatch, an input stamped before its turn's `sync`, an `eth_rx` without `--wifi` or `--wifi-sta`, or `wifi_ap` without `--wifi` (including station mode), an `hci_rx` on a run without `--bt` or outside 1 to 496 bytes, an `sd_card` on a run without `--sd-spi` | `end: protocol error by the peer at BOARD: WHAT: LINE at ...`, `LINE` cut after 200 characters |
+| 3 | with `--board`: a protocol error by the peer, such as a malformed line, a version or chip mismatch, an input stamped before its turn's `sync`, an `eth_rx` without `--wifi` or `--wifi-sta`, `wifi_ap` without `--wifi` (including station mode), `wifi_sta` without both `--wifi` and `--wifi-sta`, an `hci_rx` on a run without `--bt` or outside 1 to 496 bytes, an `sd_card` on a run without `--sd-spi` | `end: protocol error by the peer at BOARD: WHAT: LINE at ...`, `LINE` cut after 200 characters |
 | 4 | with `--board`: the connection failed, or the peer is gone: it closed the socket, a read or write failed, `--peer-timeout` ran out, or `--parent-fd` reached end of file | `end: cannot connect to the peer at ...`, or `end: the peer at BOARD is gone: WHY at ...` |
 | 5 | with `--no-bt`: the guest called `esp_bt_controller_init` | `end: the guest called esp_bt_controller_init, and the run has no --bt: it has no Bluetooth controller at ...` |
 | 6 | with `--bt`: esp32sim could not start the guest's Bluetooth controller ([above](#a-controller-esp32sim-cannot-start)) | `end: esp32sim could not start the guest's Bluetooth controller: LINE at ...`, `LINE` esp32sim's |
@@ -1035,11 +1037,9 @@ esp32tl-runner: virtual station for 'SSID' (MAC), its network on the socket
 ```
 
 The runner parses the spec with `StaConfig::parse` and prefixes its errors with `--wifi-sta: `.
-It refuses `--wifi-sta` twice, alongside `--wifi` (esp32sim takes both since
-mikroverk/esp32sim#389, but its relay then carries only the access point's network, so the harness
-cannot be the host behind the station), or alongside `--wifi-nearby` (those networks need a virtual AP). `eth_tx`, `eth_rx`
-and `stats.wifi` use the existing relay; `wifi_ap` is a protocol error because there is no virtual
-AP to switch. Identical DHCP requests held before association occupy one pending queue entry;
+It refuses `--wifi-sta` twice, or alongside `--wifi-nearby` without `--wifi` (those networks need a
+virtual AP). `eth_tx`, `eth_rx` and `stats.wifi` use the existing relay; without `--wifi`, `wifi_ap`
+is a protocol error because there is no virtual AP to switch. Identical DHCP requests held before association occupy one pending queue entry;
 once handed to esp32sim, subsequent retries are separate requests.
 
 The classic ESP32, the ESP32-S3, the ESP32-C3 and the ESP32-C6 have the virtual station; on the
@@ -1060,3 +1060,31 @@ In relay mode the upstream diagnostic's `lease none` refers to esp32sim's disabl
 not to the harness: read `network.lease` for the address the test acquired. A last join failure
 is shown while the station is listening between attempts; during a new handshake the line
 shows `Handshake` and its attempt count instead.
+
+### With an access point as well
+
+`--wifi` and `--wifi-sta` together put both roles on the air, for a guest in AP+STA: its station can
+join the access point while the virtual station joins the guest's own. The start-up lines are:
+
+```text
+esp32tl-runner: virtual station for 'SSID' (MAC), esp32sim's own host on the guest's network
+esp32tl-runner: Wi-Fi access point 'SSID' bssid BSSID channel N (WPA2-PSK), its network on the socket
+```
+
+The network on the socket is the access point's alone: `eth_tx` and `eth_rx` are the frames of the
+guest's station. The virtual station is esp32sim's own host on the guest's network, which takes a
+lease from the guest's DHCP server and answers ARP, so here `[emu] wifi-sta:` names its lease. None of its
+frames reaches the peer, which has its joins and leaves as `wifi_link`. `wifi_ap` and `wifi_sta` switch the two apart
+([protocol, 5.29](../protocol.md#529-wifi_sta-ext-apsta)): the station stays joined while the access
+point leaves and comes back, and tells the guest when it leaves itself. `--wifi-nearby` is allowed.
+
+A station that is switched off has its `[emu] wifi-sta:` line then, with its joins, its lease and why it
+never joined, ending `; then switched off by the peer`, unless it never heard the guest's access point.
+The line at the end of the run is for the time since it was last switched on, or, with the station off,
+for what stands in its place: `'SSID (off the air, as the peer switched it)' Listening, 0 joins in 0
+attempts`. The access point's counts in `[emu] wifi:` are of the whole time since power-on.
+
+A `mac` that is the access point's BSSID is a usage error: `--wifi-sta: its MAC 02:53:49:4d:00:01 is
+the access point's BSSID`. The chips are those that have each role, the classic ESP32, the S3, the
+C3 and the C6; on the P4 and the S31 the run is refused with the reason for `--wifi`
+([decision](../decisions/harness.md#one-test-has-a-virtual-access-point-and-a-virtual-station-whose-host-is-esp32sims)).

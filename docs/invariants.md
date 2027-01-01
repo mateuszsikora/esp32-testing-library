@@ -1956,7 +1956,7 @@ that references to its number keep their meaning.
   `board.flash`, `board.nvs`, `board.write_partition`, `board.reset` and `board.power_*`, before they
   touch the board,
   `console.write`, `console.sendline`, `wifi.access_point_off()`, `access_point_on()`,
-  `lines.drive` and `lines.release`, and below them any wait on the held clock. What
+  `station_off()`, `station_on()`, `lines.drive` and `lines.release`, and below them any wait on the held clock. What
   a handler raises, `pytest.fail` and `pytest.skip` included, fails the test's wait it interrupted,
   with a note naming the handler, and leaves the client's connection up; a `pytest.fail` in a
   `connection_policy` fails the link, as its other exceptions do, instead of ending its thread.
@@ -2493,8 +2493,8 @@ diffs and unknown refs cannot take the shortcut. The bump validates all files be
 
 ## A host behind a virtual Wi-Fi station
 
-The virtual station and virtual access point are exclusive, and station mode cannot switch an
-access point. `tests/test_wifi.py::test_station_flags_properties_and_exclusions`,
+A virtual station alone cannot switch an access point, nor be switched, and an access point is given
+before it. `tests/test_wifi.py::test_station_flags_properties_and_exclusions`,
 `runner/src/cli/tests.rs::wifi_station_parses_and_refuses_conflicting_modes` and
 `runner/src/session/tests.rs::virtual_station_relays_frames_and_refuses_access_point_switches`
 enforce this.
@@ -2516,7 +2516,7 @@ this with staggered destinations, two retry batches and replies releasing the qu
   at `192.168.4.1` within 5 s of power-on, and with a wrong password it takes no lease, the device
   sees no station join and the run goes on. `--wifi-sta` is a usage error on the P4 and the S31,
   with `--wifi`'s reason (`has no Wi-Fi in esp32sim` on the P4, `has no Ethernet relay in esp32sim`
-  on the S31), and with `--wifi` on every chip.
+  on the S31).
   `tests/test_chips.py::TestOnESP32S3::test_a_station_joins_the_softap_and_takes_a_lease` (and on
   the C3 and C6),
   `tests/test_chips.py::TestOnESP32S3::test_a_station_with_the_wrong_password_takes_no_lease`
@@ -3140,7 +3140,7 @@ clones, and rejection of serial distributed execution before accessing hardware.
   '/': a handler must not wait`; `the board's clock: …` from any wait on the clock that names
   itself nowhere above it; `board.reset: … a handler must not call the board`, and the same from
   `console.write`, `console.sendline`, `wifi.access_point_off()`, `access_point_on()`,
-  `lines.drive` and `lines.release`), gives the device
+  `station_off()`, `station_on()`, `lines.drive` and `lines.release`), gives the device
   `500 Internal Server Error`; on a board the test's wait raises the error at the next turn and
   the run goes on, and without one `on_data` raises it once the `500` is written.
   `tests/test_net_http.py::test_a_handler_answers_each_request_from_the_request`,
@@ -3549,3 +3549,29 @@ What the firmware shows on the ESP32-S3's RGB panel (`board.display`, protocol 5
   `tests/test_sdspi.py::test_a_read_slower_than_the_driver_s_timeout_fails_the_mount_on_the_board_s_clock`,
   `tests/test_pytest_plugin.py::test_the_sd_card_stall_marker_reaches_the_runner`,
   `tests/test_determinism.py::test_sd_card_faults`
+
+## A virtual access point beside a virtual station
+
+- **352.** On the classic ESP32, the S3, the C3 and the C6 a test has both virtual Wi-Fi roles at
+  once, each switched on its own. A client of the device's SoftAP takes its lease from the device,
+  stays joined while the test's access point goes off the air and comes back, and leaves with a
+  deauthentication the device sees at once; the device's station gets DHCP, DNS and HTTP from the
+  network behind the access point with the client there. No frame of the one is dropped for the
+  other's joins and leaves, each role is after a reset and a power cycle as the test left it, and
+  whatever would carry the test's traffic through the client raises an error that says why. On the
+  P4 and the S31 the run is refused.
+  `tests/test_softap_fallback.py::test_the_network_is_not_tried_while_a_client_is_there`,
+  `tests/test_softap_fallback.py::test_each_role_is_as_the_test_left_it_after_a_reset`,
+  `tests/test_chips.py::TestOnESP32S3::test_the_network_is_not_tried_while_a_client_is_on_the_softap`
+  (and on the C3 and C6),
+  `tests/test_wifi.py::test_a_station_beside_the_access_point_joins_and_leaves`,
+  `tests/test_wifi.py::test_a_station_beside_the_access_point_refuses_traffic`,
+  `tests/test_wifi.py::test_every_public_member_of_a_network_is_told_apart_behind_a_presence`,
+  `tests/test_boardlink.py::test_a_station_s_link_drops_the_frames_held_for_it_and_no_others`,
+  `tests/test_determinism.py::test_device_station_beside_a_softap_client`,
+  `runner/src/cli/tests.rs::the_access_point_and_the_station_are_taken_together_where_the_chip_has_both`,
+  `runner/src/session/tests.rs::beside_an_access_point_the_station_s_link_leaves_the_network_s_frames_alone`,
+  `runner/src/session/tests.rs::the_station_beside_an_access_point_is_switched_on_its_own`,
+  `runner/src/session/tests.rs::a_power_cycle_puts_each_role_back_as_the_peer_left_it`,
+  `runner/src/session/tests.rs::wifi_sta_without_both_roles_is_a_protocol_error`,
+  `runner/src/session/tests.rs::on_the_emulator_each_chip_switches_the_two_roles_apart`

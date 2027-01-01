@@ -170,8 +170,133 @@ pub(crate) fn ap_on_air(
     wifi: &cli::Wifi,
     debug: &esp_soc::DebugFlags,
 ) {
-    link.attach_new(wifi.access_point(), None, debug);
+    let cfg = wifi.access_point().expect("asked with --wifi only");
+    link.attach_new(cfg, None, debug);
     link.set_beacons(wifi.nearby().to_vec());
+}
+
+/// `Guest::wifi_back` on such a chip. Without a virtual station beside it the access point is
+/// attached afresh. With one it takes the silent one's place in the link (`ap_silent`), as
+/// esp32sim's `attach` would drop the station, and with it the guest's client.
+pub(crate) fn ap_back(
+    link: &mut esp_soc::wifi::StationLink,
+    wifi: &cli::Wifi,
+    debug: &esp_soc::DebugFlags,
+) {
+    let Some(mac) = link.station().map(|s| s.cfg.mac) else {
+        return ap_on_air(link, wifi, debug);
+    };
+    let cfg = wifi.access_point().expect("asked with --wifi only");
+    let mut fresh = esp_soc::wifi::VirtualAp::new(cfg, debug.has("wifi-frames"));
+    let ap = link
+        .ap_mut()
+        .expect("attached with the station beside it (`attach_wifi`)");
+    fresh.stats = ap.stats;
+    fresh.queue = std::mem::take(&mut ap.queue);
+    fresh.queue.retain(|f| sent_by(&f.frame, mac));
+    *ap = fresh;
+    link.set_beacons(wifi.nearby().to_vec());
+}
+
+/// Puts an access point in the link's first place that no guest hears: no beacon, and a BSSID and
+/// an SSID no frame names, so that only a probe request gets an answer (esp32sim reads the frame's
+/// empty FCS slot as an empty SSID, so any of them), which `ap_hush` takes back before it is due.
+/// esp32sim removes an access point only together with the virtual station (`StationLink::attach`),
+/// which has to stay. The counts of esp32sim's line at the end of the run go on with the one that
+/// comes back (`ap_back`).
+fn ap_silent(ap: &mut esp_soc::wifi::VirtualAp) {
+    let mut cfg = ap.cfg.clone();
+    (cfg.ssid, cfg.bssid, cfg.psk) = (String::new(), SILENT, None);
+    let stats = ap.stats;
+    *ap = esp_soc::wifi::VirtualAp::new(cfg, false);
+    ap.stats = stats;
+    (ap.next_beacon_us, ap.wake_us) = (u64::MAX, u64::MAX);
+}
+
+/// The BSSID of `ap_silent`'s access point, which `cli::parse` takes for no other.
+pub(crate) const SILENT: [u8; 6] = [0; 6];
+
+/// `Guest::wifi_hush` on such a chip: takes back what the silent access point of `ap_silent`
+/// answered in the slice that ended. A probe response is due 1500 µs after its probe
+/// (`VirtualAp::on_station_tx`), and a slice of a guest that is awake lasts 1 ms at most
+/// (`Session::slice_end`), so none is delivered, and none counts as an answer.
+pub(crate) fn ap_hush(link: &mut esp_soc::wifi::StationLink) {
+    let Some(mac) = link.station().map(|s| s.cfg.mac) else {
+        return;
+    };
+    if let Some(ap) = link.ap_mut().filter(|ap| ap.cfg.bssid == SILENT) {
+        let answered = ap.queue.len();
+        ap.queue.retain(|f| sent_by(&f.frame, mac));
+        let taken = (answered - ap.queue.len()) as u64;
+        ap.stats.1 = ap.stats.1.saturating_sub(taken);
+    }
+}
+
+/// Whether the 802.11 frame's transmitter address (A2) is `mac`: of the frames an access point's
+/// queue holds, the virtual station's deauthentication (`station_leaves`).
+fn sent_by(frame: &[u8], mac: [u8; 6]) -> bool {
+    frame.get(10..16) == Some(&mac[..])
+}
+
+/// `Guest::station_leaves` on such a chip, at `now_us` of the bus's time: the virtual station
+/// tells the guest's access point that it is leaving, as a phone whose Wi-Fi is switched off does.
+/// esp32sim's station has no such call and lets nobody at its queue, so the frame goes through the
+/// queue of the access point beside it, whose frames reach the same radio; the link marks it by
+/// its addresses as one for the guest's access point (`StationLink::rx_match`). One that is not
+/// joined or joining has nobody to tell.
+pub(crate) fn station_leaves(link: &mut esp_soc::wifi::StationLink, now_us: u64) {
+    let Some((mac, bssid)) = link
+        .station()
+        .filter(|s| s.state != esp_soc::wifi::sta::StaLink::Listening)
+        .map(|s| (s.cfg.mac, s.bssid()))
+    else {
+        return;
+    };
+    if let Some(ap) = link.ap_mut() {
+        ap.queue.push(esp_soc::wifi::AirFrame {
+            at_us: now_us,
+            frame: crate::session::deauthentication(bssid, mac, bssid, 0),
+        });
+    }
+}
+
+/// `Guest::station_off` on such a chip: whether the virtual station's deauthentication is on its
+/// way, or has nobody to go to any more, as the station lost the guest's access point meanwhile.
+/// Then nothing of it is left in the queue, and the caller takes it off the air.
+pub(crate) fn station_gone(link: &mut esp_soc::wifi::StationLink) -> bool {
+    let Some((mac, listening)) = link.station().map(|s| {
+        let listening = s.state == esp_soc::wifi::sta::StaLink::Listening;
+        (s.cfg.mac, listening)
+    }) else {
+        return true;
+    };
+    let Some(ap) = link.ap_mut() else {
+        return true;
+    };
+    if listening {
+        ap.queue.retain(|f| !sent_by(&f.frame, mac));
+    }
+    let gone = !ap.queue.iter().any(|f| sent_by(&f.frame, mac));
+    if gone && let Some(line) = link.station().and_then(station_line) {
+        eprintln!("{line}");
+    }
+    gone
+}
+
+/// esp32sim's line on a virtual station that is about to be replaced, and its counts, its lease
+/// and why it never joined with it: what the end of the run prints of one still in the link
+/// (`Target::wifi_report`). `None` for one that never heard the guest's access point.
+pub(crate) fn station_line(sta: &esp_soc::wifi::sta::VirtualSta) -> Option<String> {
+    (sta.attempts > 0 || sta.problem.is_some())
+        .then(|| format!("{}; then switched off by the peer", sta.report()))
+}
+
+/// What stands in the link for the virtual station while it is off the air: esp32sim replaces a
+/// station beside access points, but does not remove one. Its SSID is longer than the 32 bytes a
+/// beacon's can be, so it never joins, and a station that is not joined sends nothing.
+pub(crate) fn absent(mut cfg: esp_soc::wifi::sta::StaConfig) -> esp_soc::wifi::sta::StaConfig {
+    cfg.ssid = format!("{} (off the air, as the peer switched it)", cfg.ssid);
+    cfg
 }
 
 /// `Guest::station_state` on a chip whose Wi-Fi is esp32sim's shared `StationLink`: whether the
@@ -187,16 +312,20 @@ pub(crate) fn station_state(link: &esp_soc::wifi::StationLink) -> Option<(bool, 
 /// down does: a deauthentication ahead of anything it had queued but beacons, then no more
 /// beacons. Until it has left it still answers a station that tries again, which the next slice
 /// boundary deauthenticates again; it goes off the air once the deauthentication, or what it
-/// answered before it, is on its way.
+/// answered before it, is on its way. With a virtual station beside it, it leaves a silent one in
+/// its place (`ap_silent`).
 pub(crate) fn ap_leave(link: &mut esp_soc::wifi::StationLink, now_us: u64) -> bool {
     use esp_soc::wifi::{self, StaState};
+    let mac = link.station().map(|s| s.cfg.mac);
     let Some(ap) = link.ap_mut() else {
         return true;
     };
     if ap.state != StaState::Idle {
-        let deauth = crate::session::deauthentication(ap.sta, ap.cfg.bssid, ap.seq);
+        let bssid = ap.cfg.bssid;
+        let deauth = crate::session::deauthentication(ap.sta, bssid, bssid, ap.seq);
         ap.seq = ap.seq.wrapping_add(1);
-        ap.queue.retain(|f| wifi::is_beacon(&f.frame));
+        ap.queue
+            .retain(|f| wifi::is_beacon(&f.frame) || mac.is_some_and(|mac| sent_by(&f.frame, mac)));
         ap.queue.push(wifi::AirFrame {
             at_us: now_us,
             frame: deauth,
@@ -208,7 +337,11 @@ pub(crate) fn ap_leave(link: &mut esp_soc::wifi::StationLink, now_us: u64) -> bo
     if ap.queue.iter().any(|f| !wifi::is_beacon(&f.frame)) {
         return false;
     }
-    link.attach(None, None);
+    if mac.is_some() {
+        ap_silent(ap);
+    } else {
+        link.attach(None, None);
+    }
     true
 }
 

@@ -491,14 +491,20 @@ fn setup<T: Target>(
     m.install_board(board);
     if let Some(wifi) = &opts.wifi {
         m.attach_wifi(wifi)?;
+        let ap = wifi.access_point();
         if let Some(sta) = wifi.station() {
             eprintln!(
-                "esp32tl-runner: virtual station for '{}' ({}), its network on the socket",
+                "esp32tl-runner: virtual station for '{}' ({}), {}",
                 sta.ssid,
-                esp_soc::wifi::mac_str(&sta.mac)
+                esp_soc::wifi::mac_str(&sta.mac),
+                if ap.is_some() {
+                    "esp32sim's own host on the guest's network"
+                } else {
+                    "its network on the socket"
+                }
             );
-        } else {
-            let ap = wifi.access_point();
+        }
+        if let Some(ap) = ap {
             eprintln!(
                 "esp32tl-runner: Wi-Fi access point '{}' bssid {} channel {} ({}), its network on the socket",
                 ap.ssid,

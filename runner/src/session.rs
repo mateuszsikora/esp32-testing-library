@@ -190,7 +190,8 @@ pub trait Guest {
     }
     // Wi-Fi, asked with `--wifi` or `--wifi-sta`: the defaults are a chip without it.
 
-    /// Data readiness and completed joins; absent outside virtual station mode.
+    /// Whether the virtual station has joined the guest's access point, and its completed joins;
+    /// `None` without `--wifi-sta`.
     fn station_state(&self) -> Option<(bool, u64)> {
         None
     }
@@ -204,9 +205,27 @@ pub trait Guest {
     fn eth_input(&mut self, _frame: &[u8]) -> bool {
         false
     }
-    /// Puts the selected virtual Wi-Fi role on the air afresh. The relay
+    /// Puts the selected virtual Wi-Fi roles on the air afresh, the access point first. The relay
     /// to the peer stays.
     fn wifi_access_point(&mut self, _wifi: &cli::Wifi) {}
+    /// Puts an access point that has left (`wifi_leave`) back on the air as a fresh one; the
+    /// virtual station beside it stays as it is.
+    fn wifi_back(&mut self, wifi: &cli::Wifi) {
+        self.wifi_access_point(wifi);
+    }
+    /// At every slice boundary: takes back what an access point that has left would answer, with
+    /// a virtual station beside it, before the guest hears it.
+    fn wifi_hush(&mut self) {}
+    /// Puts the virtual station on the air afresh, beside the access point: it joins the guest's
+    /// own when it hears it.
+    fn station_on(&mut self, _wifi: &cli::Wifi) {}
+    /// The virtual station tells the guest's access point that it is leaving, if it has joined it.
+    fn station_leaves(&mut self) {}
+    /// Takes the virtual station off the air once the guest has had what it told it: `true` then;
+    /// asked again at every slice boundary until then.
+    fn station_off(&mut self, _wifi: &cli::Wifi) -> bool {
+        true
+    }
     /// Takes the access point, and the networks around, off the air, as one that shuts down: it
     /// deauthenticates a station that has joined it, and leaves once the station has had the
     /// frame. `true` once it has left; asked again at every slice boundary until then.
@@ -218,8 +237,8 @@ pub trait Guest {
     fn wifi_drops(&self) -> (u64, u64) {
         (0, 0)
     }
-    /// Takes the access point, and the networks around, off the station's air at once, without
-    /// a word: the station has lost its power, and with it what it knew of them.
+    /// Takes the access point, the networks around and the virtual station off the air at once,
+    /// without a word: the guest has lost its power, and with it what it knew of them.
     fn wifi_forget(&mut self) {}
     // Pacing, asked only with `--realtime`: the defaults are a guest that never falls behind.
 
@@ -586,6 +605,7 @@ enum Input {
     Hci(Vec<u8>),
     Console(Vec<u8>),
     WifiAp(bool),
+    WifiSta(bool),
     Power(bool),
     /// EN with `None`; a warm reset with its cause and hint.
     ChipReset(Option<(u32, u32)>),
@@ -651,6 +671,10 @@ pub struct Session<'a, G: Guest, L: Link> {
     ap_on: bool,
     /// Whether the access point is on its way off the air (`Guest::wifi_leave`).
     leaving: bool,
+    /// The same two of the virtual station of `--wifi-sta`, which the peer switches beside
+    /// `--wifi` (`wifi_sta`).
+    sta_on: bool,
+    sta_leaving: bool,
     /// Frames for the station that came due and that its link has not taken yet: its queue
     /// holds 64.
     eth: VecDeque<Vec<u8>>,
@@ -709,6 +733,8 @@ impl<'a, G: Guest, L: Link> Session<'a, G, L> {
             lines: BTreeMap::new(),
             ap_on: opts.wifi.is_some(),
             leaving: false,
+            sta_on: opts.wifi.is_some(),
+            sta_leaving: false,
             eth: VecDeque::new(),
             console_rx: VecDeque::new(),
             station_state: None,
@@ -948,6 +974,8 @@ impl<'a, G: Guest, L: Link> Session<'a, G, L> {
             }
             self.close_after_gap(ns(now))?;
             self.leave();
+            self.leave_station();
+            self.guest.wifi_hush();
             if !self.apply_inputs(now)? {
                 break;
             }
@@ -1173,11 +1201,18 @@ impl<'a, G: Guest, L: Link> Session<'a, G, L> {
         }
         let cause = self.guest.power_on_reset(self.opts.rom);
         if let Some(wifi) = self.opts.wifi {
-            self.leaving = false;
-            if self.ap_on {
+            (self.leaving, self.sta_leaving) = (false, false);
+            if self.ap_on || self.both() {
                 self.guest.wifi_access_point(wifi);
             } else {
                 self.guest.wifi_forget();
+            }
+            // nobody has joined either yet, so each leaves at once
+            if self.both() && !self.ap_on {
+                self.guest.wifi_leave();
+            }
+            if self.both() && !self.sta_on {
+                self.guest.station_off(wifi);
             }
         }
         // a power-on clears the RTC registers, the hint's among them
@@ -1226,7 +1261,7 @@ impl<'a, G: Guest, L: Link> Session<'a, G, L> {
             self.acknowledge(cycle, &held, false);
         }
         if self.opts.wifi.is_some() {
-            self.leaving = false;
+            (self.leaving, self.sta_leaving) = (false, false);
             self.guest.wifi_forget();
         }
         let routes = self.routes();
@@ -1386,7 +1421,8 @@ impl<'a, G: Guest, L: Link> Session<'a, G, L> {
             let cycle = self.guest.cycles();
             let state = self.guest.station_state();
             if state != self.station_state {
-                if let Some((ready, _)) = state {
+                // beside the access point the frames are its network's, whatever the station does
+                if !self.both() && state.is_some() {
                     let queued = self.eth.len();
                     let scheduled = self
                         .inputs
@@ -1400,6 +1436,8 @@ impl<'a, G: Guest, L: Link> Session<'a, G, L> {
                     self.inputs
                         .retain(|_, input| !matches!(input, Input::Eth(_)));
                     self.guest.clear_station_relay();
+                }
+                if let Some((ready, _)) = state {
                     self.pending.push_back(Item::WifiLink { cycle, ready });
                 }
                 self.station_state = state;
@@ -1747,6 +1785,16 @@ impl<'a, G: Guest, L: Link> Session<'a, G, L> {
                     }
                     inputs.push((t, Input::WifiAp(on)));
                 }
+                Incoming::WifiSta { t, on } => {
+                    check(t, Vec::new())?;
+                    if !self.both() {
+                        return Err(protocol_error(
+                            "wifi_sta without --wifi and --wifi-sta together",
+                            &line,
+                        ));
+                    }
+                    inputs.push((t, Input::WifiSta(on)));
+                }
                 Incoming::Power { t, on } => {
                     check(t, Vec::new())?;
                     inputs.push((t, Input::Power(on)));
@@ -2022,6 +2070,7 @@ impl<'a, G: Guest, L: Link> Session<'a, G, L> {
                     }
                 }
                 Input::WifiAp(on) => self.switch_access_point(on),
+                Input::WifiSta(on) => self.switch_station(on),
                 Input::Power(on) if on == self.off => {
                     if on {
                         self.power_on_reset();
@@ -2160,7 +2209,11 @@ impl<'a, G: Guest, L: Link> Session<'a, G, L> {
             if !self.ap_on
                 || self.leaving
                 || self.off
-                || self.guest.station_state().is_some_and(|s| !s.0)
+                || self
+                    .opts
+                    .wifi
+                    .is_some_and(|w| matches!(w, cli::Wifi::Station { .. }))
+                    && self.guest.station_state().is_some_and(|s| !s.0)
             {
                 wifi.eth_rx_dropped += 1;
             } else if self.guest.eth_input(frame) {
@@ -2197,7 +2250,7 @@ impl<'a, G: Guest, L: Link> Session<'a, G, L> {
                 return;
             }
             // the old one has left already, and its counts with it
-            self.guest.wifi_access_point(wifi);
+            self.guest.wifi_back(wifi);
         } else {
             self.leaving = true;
             self.leave();
@@ -2214,7 +2267,10 @@ impl<'a, G: Guest, L: Link> Session<'a, G, L> {
         let (rx, tx) = self.guest.wifi_drops();
         if self.guest.wifi_leave() {
             self.leaving = false;
-            if let Some(wifi) = &mut self.stats.wifi {
+            // beside a virtual station the link stays, and goes on with its counts
+            if !self.both()
+                && let Some(wifi) = &mut self.stats.wifi
+            {
                 wifi.rx_dropped += rx;
                 wifi.eth_tx_dropped += tx;
             }
@@ -2222,7 +2278,48 @@ impl<'a, G: Guest, L: Link> Session<'a, G, L> {
             if self.ap_on
                 && let Some(wifi) = self.opts.wifi
             {
-                self.guest.wifi_access_point(wifi);
+                self.guest.wifi_back(wifi);
+            }
+        }
+    }
+
+    /// Whether the run has both virtual roles, `--wifi` with `--wifi-sta`.
+    fn both(&self) -> bool {
+        self.opts
+            .wifi
+            .is_some_and(|w| matches!(w, cli::Wifi::Both { .. }))
+    }
+
+    /// The virtual station beside the access point goes off the air (`Guest::station_leaves`), or
+    /// comes back on it as a fresh one, which one still leaving holds up as an access point does
+    /// (`switch_access_point`).
+    fn switch_station(&mut self, on: bool) {
+        let Some(wifi) = self.opts.wifi else {
+            return;
+        };
+        if on == std::mem::replace(&mut self.sta_on, on) || self.off {
+            return;
+        }
+        if !on {
+            // one put back while it is still leaving has said so already
+            if !std::mem::replace(&mut self.sta_leaving, true) {
+                self.guest.station_leaves();
+            }
+            self.leave_station();
+        } else if !self.sta_leaving {
+            self.guest.station_on(wifi);
+        }
+    }
+
+    /// Asks a leaving virtual station whether it has left.
+    fn leave_station(&mut self) {
+        if self.sta_leaving
+            && let Some(wifi) = self.opts.wifi
+            && self.guest.station_off(wifi)
+        {
+            self.sta_leaving = false;
+            if self.sta_on {
+                self.guest.station_on(wifi);
             }
         }
     }
@@ -2386,12 +2483,13 @@ pub fn write_flash_at_end(path: &Path, flash: &[u8]) {
     }
 }
 
-/// A deauthentication from the access point at `bssid` to the station `sta`, reason 3: "the
-/// sending station is leaving" (IEEE 802.11-2020 9.3.3.12 and Table 9-49).
-pub(crate) fn deauthentication(sta: [u8; 6], bssid: [u8; 6], seq: u16) -> Vec<u8> {
+/// A deauthentication `to` one end of the network at `bssid` from the other, its access point or
+/// a station, reason 3: "the sending station is leaving" (IEEE 802.11-2020 9.3.3.12 and Table
+/// 9-49).
+pub(crate) fn deauthentication(to: [u8; 6], from: [u8; 6], bssid: [u8; 6], seq: u16) -> Vec<u8> {
     let mut frame = vec![0xc0, 0, 0, 0];
-    frame.extend_from_slice(&sta);
-    frame.extend_from_slice(&bssid);
+    frame.extend_from_slice(&to);
+    frame.extend_from_slice(&from);
     frame.extend_from_slice(&bssid);
     frame.extend_from_slice(&(seq << 4).to_le_bytes());
     frame.extend_from_slice(&3u16.to_le_bytes());

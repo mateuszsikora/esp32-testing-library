@@ -1301,12 +1301,12 @@ class Esp32Sim(Board):
         if self._sd_card is not None and self._sd_card.image_path is not None:
             set_up.append(f"a card in {self._sd_card.name}")
         set_up += [f"the devices on {bus.name}" for bus in self._i2c.values() if bus.devices]
-        if self._wifi.configuration is not None:
-            set_up.append(
-                "the station of wifi"
-                if "--wifi-sta" in self._wifi.runner_args()
-                else "the access point of wifi"
-            )
+        flags = self._wifi.runner_args()
+        set_up += [
+            f"the {role} of wifi"
+            for flag, role in (("--wifi", "access point"), ("--wifi-sta", "station"))
+            if flag in flags
+        ]
         if self._bluetooth.devices():
             set_up.append("the devices on the Bluetooth air")
         if self._console.tapped is not None:
@@ -1335,7 +1335,7 @@ class Esp32Sim(Board):
             if isinstance(uart, Modem) and uart.lossless
         ]
         if self._wifi.configuration is not None:
-            networks.append(("wifi", self._wifi.network))
+            networks += [("wifi", network) for network in self._wifi._networks()]
         return [(name, network) for name, network in networks if isinstance(network, Internet)]
 
     def _run_clock(self) -> str:

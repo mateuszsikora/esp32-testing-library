@@ -43,7 +43,8 @@ the containers, and once inside each, which builds. With `IDF_LOCAL=1` it runs o
    `CHIP_IMAGES`: `IMAGE@CHIP` for each of `hello_world`, `console_repl`, `gpio_echo`,
    `nmea_reader`, `nvs_reader` and `http_request` on each of `esp32s3`, `esp32c3` and `esp32c6`,
    then `hello_world_psram@esp32s3`, then `softap` on each of `esp32s3`, `esp32c3` and `esp32c6`
-   (`project_of`: `$PWD/firmware/softap`), then `gatt_server`, `gatt_client` and
+   (`project_of`: `$PWD/firmware/softap`), then `softap_fallback` on the same three (`project_of`:
+   `$PWD/firmware/softap_fallback`), then `gatt_server`, `gatt_client` and
    `gatt_security_server` on `esp32s3`, then the same three on `esp32c3` and on `esp32c6` (`project_of`:
    `$IDF_PATH/examples/bluetooth/bluedroid/ble/<image>`), then `hello_world_8mb` on each of
    `esp32s3`, `esp32c3` and `esp32c6`, then `console_repl_usb@esp32s3`, `@esp32c3` and `@esp32c6`
@@ -140,7 +141,7 @@ the containers, and once inside each, which builds. With `IDF_LOCAL=1` it runs o
      `$out/.sdspi-$idf_version` ([`http_request`](#http_request)), `pppos_client` what `firmware/pppos_client/prepare.py`
      prints ([Pinned esp-protocols source](#pinned-esp-protocols-source)), `nmea_reader` is `$PWD/firmware/nmea_reader`,
      `gpio_echo` `$PWD/firmware/gpio_echo`, `sd_remount` `$PWD/firmware/sd_remount`, `modem_at`
-     `$PWD/firmware/modem_at`, `modem_recovery` `$PWD/firmware/modem_recovery`, `nvs_reader` `$PWD/firmware/nvs_reader`, `websocket_client` `$PWD/firmware/websocket_client`, `uart_rate_switch` `$PWD/firmware/uart_rate_switch`, `reset_reasons` `$PWD/firmware/reset_reasons`, `rtc_watchdog` `$PWD/firmware/rtc_watchdog`, `i2c_devices` `$PWD/firmware/i2c_devices`, `rgb_panel`, `rgb_panel_psram` and `rgb_panel_bounce` `$PWD/firmware/rgb_panel`, and `softap` `$PWD/firmware/softap`, the working directory being the repository's
+     `$PWD/firmware/modem_at`, `modem_recovery` `$PWD/firmware/modem_recovery`, `nvs_reader` `$PWD/firmware/nvs_reader`, `websocket_client` `$PWD/firmware/websocket_client`, `uart_rate_switch` `$PWD/firmware/uart_rate_switch`, `reset_reasons` `$PWD/firmware/reset_reasons`, `rtc_watchdog` `$PWD/firmware/rtc_watchdog`, `i2c_devices` `$PWD/firmware/i2c_devices`, `rgb_panel`, `rgb_panel_psram` and `rgb_panel_bounce` `$PWD/firmware/rgb_panel`, `softap` `$PWD/firmware/softap`, and `softap_fallback` `$PWD/firmware/softap_fallback`, the working directory being the repository's
      root: in
      the container `/project/firmware/nmea_reader`, in a local build the checkout's own path), the
      build directory `$out/IMAGE/build`, or `$out/IMAGE/build-CHIP` for `IMAGE@CHIP`, whose
@@ -188,7 +189,7 @@ next build is still incremental; the marker, removed first, is what says it fini
 
 The Makefile's `firmware` target runs `FIRMWARE_OUT= firmware/build.sh`; the pattern rule
 `firmware/%/build/esp32tl-built` runs `FIRMWARE_OUT= firmware/build.sh $*`, and `test` depends on
-`$(FIRMWARE_IMAGES:%=firmware/%/build/esp32tl-built)` with `FIRMWARE_IMAGES := hello_world console_repl nmea_reader gpio_echo sdspi sd_remount modem_at modem_recovery nvs_reader pppos_client mqtt_session http_request http_server websocket_client persistence ota_state timer_wake reset_reasons rtc_watchdog i2c_devices deep_sleep bt_spp_initiator bt_spp_initiator_psram bt_spp_ota bt_spp_ota_v2 hello_world_8mb uart_rate_switch`. `determinism` depends on
+`$(FIRMWARE_IMAGES:%=firmware/%/build/esp32tl-built)` with `FIRMWARE_IMAGES := hello_world console_repl nmea_reader gpio_echo sdspi sd_remount modem_at modem_recovery nvs_reader pppos_client mqtt_session http_request http_server websocket_client softap_fallback persistence ota_state timer_wake reset_reasons rtc_watchdog i2c_devices deep_sleep bt_spp_initiator bt_spp_initiator_psram bt_spp_ota bt_spp_ota_v2 hello_world_8mb uart_rate_switch`. `determinism` depends on
 the markers of `nmea_reader`, `pppos_client`, `mqtt_session`, `http_request` and `bt_spp_initiator`,
 and of the `position_tracker` example. `firmware/bt_spp_ota_v2/build/esp32tl-built` has
 `firmware/bt_spp_ota/build/esp32tl-built` as an order-only prerequisite, so that `make -j` builds
@@ -207,7 +208,7 @@ among them. GNU make 3.81, macOS's, takes the rule whose pattern matches:
 firmware` runs `firmware/build.sh --chips` between the classic chip's images and the PlatformIO
 ones.
 
-`nmea_reader`, `gpio_echo`, `sd_remount`, `modem_at`, `mqtt_session`, `nvs_reader`, `uart_rate_switch`, `i2c_devices`, `rgb_panel` and `softap` are built from the read-only `/project`
+`nmea_reader`, `gpio_echo`, `sd_remount`, `modem_at`, `mqtt_session`, `nvs_reader`, `uart_rate_switch`, `i2c_devices`, `rgb_panel`, `softap` and `softap_fallback` are built from the read-only `/project`
 mount like any other project. They take no components from the component manager, and with `sdkconfig` and the
 build in the build directory ESP-IDF v5.3.6 writes nothing into their directories.
 
@@ -1076,6 +1077,18 @@ it against the access point of the `wifi` fixture
 ([network](network-technical.md#connections-the-test-opens)). `tests/test_firmware_build.py` checks
 that the local build builds it from `firmware/http_server`.
 
+## `softap_fallback`
+
+`firmware/softap_fallback/main/main.c`, one file. The event handler prints the lines of its table
+([user document](validation-firmware-user.md#softap_fallback)) and keeps four atomics for the main
+task: `clients`, `connecting`, `has_address` and `failed`. `app_main` creates the default station and
+SoftAP interfaces, starts Wi-Fi in `WIFI_MODE_STA` and calls `join_home`; its loop waits `RETRY_MS`
+(2000) and then does the first that applies, the fetch to its end before the next wait: `start_setup` after the first failure (`WIFI_MODE_APSTA`
+and the SoftAP's configuration), `fetch` with an address, nothing while a try is under way, a line
+while a client is there, `join_home`. The SoftAP takes protected management frames as optional, as
+`softap`'s does, which esp32sim's virtual station needs. `IMAGES` holds it after `websocket_client`,
+which leaves `bt_spp_ota_v2` four places after `bt_spp_ota`, and `CHIP_IMAGES` its three after `softap`'s.
+
 ## `websocket_client`
 
 `firmware/websocket_client/main/main.c`, one file; `main/CMakeLists.txt` asks for `esp_wifi`,
@@ -1289,7 +1302,7 @@ top of each build directory, `config/sdkconfig.json`, and the `.bin` and `.elf` 
 |---|---|---|---|
 | `IDF_VERSION` | script constant | `v5.3.6` | the ESP-IDF tag of the container |
 | `CONTAINER` | script constant | `espressif/idf:$IDF_VERSION@sha256:cee52f0c4fdaf088992a7a739f5993154e95cf1d3ab61c24f5b40e6d56a3a070` | the image the build runs in, pinned by digest (a multi-arch index) |
-| `IMAGES` | script constant | `hello_world console_repl nmea_reader gpio_echo sdspi sd_remount modem_at modem_recovery nvs_reader pppos_client mqtt_session http_request http_server websocket_client persistence ota_state timer_wake reset_reasons rtc_watchdog i2c_devices deep_sleep bt_spp_initiator bt_spp_ota bt_spp_initiator_psram hello_world_8mb uart_rate_switch bt_spp_ota_v2` | the images, in build order; `project_of` maps each to its project |
+| `IMAGES` | script constant | `hello_world console_repl nmea_reader gpio_echo sdspi sd_remount modem_at modem_recovery nvs_reader pppos_client mqtt_session http_request http_server websocket_client softap_fallback persistence ota_state timer_wake reset_reasons rtc_watchdog i2c_devices deep_sleep bt_spp_initiator bt_spp_ota bt_spp_initiator_psram hello_world_8mb uart_rate_switch bt_spp_ota_v2` | the images, in build order; `project_of` maps each to its project |
 | `FIRMWARE_OUT` | environment | `firmware/` | where `IMAGE/build/` goes; empty means the default; `/out` inside the container |
 | `IDF_LOCAL` | environment | unset | `1` builds with the ESP-IDF of the calling shell |
 | `ESP32TL_CONTAINER` | environment, set by the host side | unset | marks the container side and names the image it records |
@@ -1315,7 +1328,7 @@ of PlatformIO's core directory hashes the same lines. Changing any of them, or a
 
 | Message | Cause |
 |---|---|
-| `unknown image 'NAME'; the images are: hello_world console_repl nmea_reader gpio_echo sdspi sd_remount modem_at modem_recovery nvs_reader pppos_client mqtt_session http_request http_server websocket_client persistence ota_state timer_wake reset_reasons rtc_watchdog i2c_devices deep_sleep bt_spp_initiator bt_spp_ota bt_spp_initiator_psram hello_world_8mb uart_rate_switch bt_spp_ota_v2` | an argument not in `IMAGES`; nothing written |
+| `unknown image 'NAME'; the images are: hello_world console_repl nmea_reader gpio_echo sdspi sd_remount modem_at modem_recovery nvs_reader pppos_client mqtt_session http_request http_server websocket_client softap_fallback persistence ota_state timer_wake reset_reasons rtc_watchdog i2c_devices deep_sleep bt_spp_initiator bt_spp_ota bt_spp_initiator_psram hello_world_8mb uart_rate_switch bt_spp_ota_v2` | an argument not in `IMAGES`; nothing written |
 | `ESP32TL_CONTAINER is set outside a container; unset it` | `ESP32TL_CONTAINER` set and no `/.dockerenv`; nothing written |
 | `IDF_LOCAL=1 needs ESP-IDF in the environment: source $IDF_PATH/export.sh first` | `IDF_LOCAL=1` without `idf.py` on `PATH` or without `IDF_PATH`; nothing written |
 | `needs Docker, or IDF_LOCAL=1 to build with a local ESP-IDF` | no `docker` on `PATH`; nothing written |
@@ -1377,7 +1390,7 @@ write their arguments to `$FAKE_LOG`, with a `PATH` holding only them and `cat`,
 - `test_local_build_runs_idf_py_and_records_how`: with no image named, every image in order,
   `hello_world` from the fake `IDF_PATH`, `sdspi` from its copy, `.sdspi-v9.9.9`, `nmea_reader`, `gpio_echo`, `sd_remount`,
   `modem_at`, `modem_recovery` and `nvs_reader` from `firmware/`, `pppos_client` from what a fake `python3` prints,
-  `mqtt_session`, `http_server`, `websocket_client`, `persistence`, `ota_state`, `timer_wake`,
+  `mqtt_session`, `http_server`, `websocket_client`, `softap_fallback`, `persistence`, `ota_state`, `timer_wake`,
   `reset_reasons`, `rtc_watchdog` and `i2c_devices` from `firmware/`,
   `http_request`
   from its copy, `.http_request-v9.9.9` in the output directory, which holds the fake example's

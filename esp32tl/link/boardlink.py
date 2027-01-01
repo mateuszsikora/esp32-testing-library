@@ -120,6 +120,7 @@ from esp32tl.link.protocol import (
     Warn,
     WifiAp,
     WifiLink,
+    WifiSta,
     as_json,
     decode_harness,
     decode_runner,
@@ -179,15 +180,18 @@ class Interface:
         nanoseconds, `1500 ns`, unless the interface states its times otherwise."""
         return in_ns(t)
 
-    def _station_link(self, t: int, ready: bool) -> None:
-        """A virtual station's data-link transition; other interfaces ignore it."""
+    def _station_link(self, t: int, ready: bool) -> bool:
+        """A virtual station's data-link transition; other interfaces ignore it. Whether the
+        frames the interface sent, and the link holds until their time, were for that station: it
+        has not heard them, and they are dropped."""
+        return False
 
     @property
     def ethernet(self) -> bool:
         """Whether the interface is the network behind the Wi-Fi access point: it has no wire,
         `receive` gets each Ethernet frame the station sends (`eth_tx`), and each output it
         returns is one frame for the station (`eth_rx`). Its `inputs` may switch the access
-        point (`wifi_ap`)."""
+        point (`wifi_ap`) and the virtual station beside it (`wifi_sta`)."""
         return False
 
     @property
@@ -579,9 +583,8 @@ class BoardLink:
             self._uart_tx(message)
         elif isinstance(message, WifiLink):
             for interface in self.interfaces:
-                if interface.ethernet:
+                if interface.ethernet and interface._station_link(message.t, message.ready):
                     self._answers = [a for a in self._answers if a[0] is not interface]
-                    interface._station_link(message.t, message.ready)
         elif isinstance(message, EthTx | HciTx):
             self._packet(message)
         elif isinstance(message, UartCfg):
@@ -925,6 +928,7 @@ class BoardLink:
             | HciRx
             | ConsoleRx
             | WifiAp
+            | WifiSta
             | SdCardChange
             | SdFault
             | SdClear
@@ -943,7 +947,7 @@ class BoardLink:
                 f"{source} sent {message.TYPE} stamped {message.t} ns in the turn at {now} ns:"
                 " it held it back past its quiet_until"
             )
-        if isinstance(message, EthRx | WifiAp):
+        if isinstance(message, EthRx | WifiAp | WifiSta):
             if not interface.ethernet:
                 raise LinkError(
                     f"{source} sent {message.TYPE}, and is not the network behind the access point"

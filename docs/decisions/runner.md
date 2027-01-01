@@ -708,9 +708,10 @@ builds it.
   change (upstream's S3 station golden went from 29371317 to 29373280 instructions), the same in
   every run.
 - **AP+STA, mikroverk/esp32sim#389:** `attach_station` beside access points keeps them and makes
-  the station a host of its own on the guest's network. The runner still refuses `--wifi-sta` with
-  `--wifi`, and the harness refuses both roles in one test
-  ([why](harness.md#a-virtual-access-point-and-a-virtual-station-together-wait-for-esp32sims-apsta)).
+  the station a host of its own on the guest's network. The runner takes `--wifi-sta` with `--wifi`
+  on it, and a test both roles, the station for its presence alone: the relay carries the access
+  points' network only, so the harness is not the host behind the station
+  ([decision](harness.md#one-test-has-a-virtual-access-point-and-a-virtual-station-whose-host-is-esp32sims)).
   With no access point attached `attach_station` does what it did, now with `air` set; the
   station-alone and access-point-alone paths of `station_tx`, `next_rx`, `nothing_due` and
   `rx_meta` are the same.
@@ -1855,7 +1856,8 @@ Status: decided (#215)
 
 `cli::Wifi` is an enum, with `AccessPoint` and `Station` variants. `--wifi-sta` is parsed by
 esp32sim's `StaConfig::parse`, is exclusive with `--wifi` and `--wifi-nearby`, and requires
-`--board`. The same session path carries Ethernet and counts `stats.wifi`; `wifi_ap` in station
+`--board`. (Since then a third variant, `Both`, takes it with `--wifi`:
+[decision](harness.md#one-test-has-a-virtual-access-point-and-a-virtual-station-whose-host-is-esp32sims).) The same session path carries Ethernet and counts `stats.wifi`; `wifi_ap` in station
 mode is a protocol error. Power-on reset attaches a fresh virtual station; guest resets use
 esp32sim's station restart. Pending identical DHCP client frames are coalesced only in station
 mode, while backpressure holds them, so retries before association do not accumulate. Other

@@ -136,6 +136,10 @@ fn parses_the_peer_messages() {
         Ok(Incoming::WifiAp { t: 8, on: false })
     );
     assert_eq!(
+        parse(r#"{"type": "wifi_sta", "t": 8, "on": true}"#),
+        Ok(Incoming::WifiSta { t: 8, on: true })
+    );
+    assert_eq!(
         parse(r#"{"type": "power", "t": 9, "on": true}"#),
         Ok(Incoming::Power { t: 9, on: true })
     );
@@ -274,6 +278,8 @@ fn refuses_malformed_messages() {
         r#"{"type":"console_rx","data":"aGVscAo="}"#,
         r#"{"type":"wifi_ap","t":0,"on":1}"#,
         r#"{"type":"wifi_ap","t":0}"#,
+        r#"{"type":"wifi_sta","t":0,"on":1}"#,
+        r#"{"type":"wifi_sta","t":0}"#,
         r#"{"type":"power","t":0}"#,
         r#"{"type":"power","t":0,"on":"off"}"#,
         r#"{"type":"power","on":false}"#,

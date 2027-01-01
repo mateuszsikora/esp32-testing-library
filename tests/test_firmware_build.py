@@ -156,7 +156,8 @@ def test_build_refuses_an_unknown_image(tmp_path: Path) -> None:
         "firmware/build.sh: unknown image 'nope'; the images are:"
         " hello_world console_repl nmea_reader gpio_echo sdspi sd_remount modem_at"
         " modem_recovery nvs_reader"
-        " pppos_client mqtt_session http_request http_server websocket_client persistence"
+        " pppos_client mqtt_session http_request http_server websocket_client"
+        " softap_fallback persistence"
         " ota_state timer_wake reset_reasons rtc_watchdog i2c_devices deep_sleep"
         " bt_spp_initiator bt_spp_ota bt_spp_initiator_psram hello_world_8mb uart_rate_switch"
         " bt_spp_ota_v2\n"
@@ -279,6 +280,7 @@ def test_local_build_runs_idf_py_and_records_how(tmp_path: Path, local_idf: dict
         "http_request": f"{(tmp_path / 'out').resolve()}/.http_request-v9.9.9",
         "http_server": str(ROOT / "firmware" / "http_server"),
         "websocket_client": str(ROOT / "firmware" / "websocket_client"),
+        "softap_fallback": str(ROOT / "firmware" / "softap_fallback"),
         "persistence": str(ROOT / "firmware" / "persistence"),
         "ota_state": str(ROOT / "firmware" / "ota_state"),
         "timer_wake": str(ROOT / "firmware" / "timer_wake"),
@@ -494,6 +496,8 @@ def test_chip_images_build_their_projects_for_the_chip(
     entries.append(("hello_world_psram", "esp32s3", hello))
     softap = str(ROOT / "firmware" / "softap")
     entries += [("softap", chip, softap) for chip in ("esp32s3", "esp32c3", "esp32c6")]
+    fallback = str(ROOT / "firmware" / "softap_fallback")
+    entries += [("softap_fallback", chip, fallback) for chip in ("esp32s3", "esp32c3", "esp32c6")]
     ble = f"{tmp_path}/idf/examples/bluetooth/bluedroid/ble"
     entries += [
         (image, chip, f"{ble}/{image}")

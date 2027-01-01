@@ -1128,10 +1128,10 @@ called from <name>: a <kind> must not wait")` while one is set, and below them `
 which every wait goes through, and `_ask`, under `dump_flash` and `write_flash`, call
 `refuse_wait("the board's clock")`, so that a wait that names itself nowhere above raises too;
 `Esp32Sim.flash`, `nvs`, `write_partition`, `reset`, `power_on` and `power_off`, `Console.write` and
-`sendline`, `Wifi.access_point_off` and `access_point_on` (in `_switch`) and `Lines.drive` and
-`release` call `refuse_board`, `… a <kind> must not call the board`. Without them, a wait or a flash
+`sendline`, `Wifi.access_point_off` and `access_point_on` (in `_switch`), `station_off` and
+`station_on` (in `_switch_station`) and `Lines.drive` and `release` call `refuse_board`, `… a <kind> must not call the board`. Without them, a wait or a flash
 request would hold the link's thread on the clock's condition until a turn that only that thread can
-bring, and the console's bytes, the access point's switch and a line's level would be stamped with
+bring, and the console's bytes, the access point's or the station's switch and a line's level would be stamped with
 the turn the test holds, which the run is past, and fail the link. `_connect` runs
 `connection_policy` inside `handling("the broker's connection_policy", "policy")`; what the policy
 raises, this included, still fails the link as before, since it ends the connection.
@@ -1729,3 +1729,19 @@ identical event lists and nanosecond timestamps for each security mode. The regr
 asserts the DISCOVER/readiness timestamp equality, not these firmware-dependent values
 or a subsecond lease bound. These measurements use the pinned container firmware and
 the development-profile runner on macOS; they do not establish cross-platform timing.
+
+## A virtual station beside an access point
+
+`net/presence.py` has `Presence`, the `Internet(link="station")` that `Wifi.station()` returns after
+`access_point()`. It is never started: no DHCP client runs, and no frame reaches it.
+`Presence.__getattribute__` raises `SourceError` for the names in `CARRIES`, every member that carries or
+serves traffic, once `__init__` has set `_sealed`, so `Internet`'s own construction is untouched. A new
+public member of `Internet` that carries traffic goes into `CARRIES`;
+`tests/test_wifi.py::test_every_public_member_of_a_network_is_told_apart_behind_a_presence` fails
+on a member it does not know. `Presence._station_link(t, ready)` and `device_reset`
+record the link's changes and nothing else.
+
+`Wifi` hands the runner's `wifi_link` to the `Presence` and returns `False` from `_station_link`:
+`BoardLink` drops the interface's held answers only on `True`, and here they are frames of the access
+point's network for the device's own station. `Wifi._networks()` gives both networks to the backend's
+reset notifications.

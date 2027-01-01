@@ -49,6 +49,7 @@ whatever `FIRMWARE_OUT` the shell exports, because the tests read the images the
 | `http_request` | ESP-IDF's `examples/protocols/http_request`, unmodified, with its default `sdkconfig`, for target `esp32`: joins a Wi-Fi access point and fetches `http://example.com/` over and over ([below](#http_request)) |
 | `http_server` | `firmware/http_server`, this repository's own project, for target `esp32`: a Wi-Fi station that serves `GET /status`, `POST /echo`, `PUT /echo`, `DELETE /echo` and `POST /refuse` as JSON on port 80 with ESP-IDF's `esp_http_server`, for a test that opens the connection ([below](#http_server)) |
 | `websocket_client` | `firmware/websocket_client`, this repository's own project, for target `esp32`: a Wi-Fi station whose `esp_websocket_client` 1.4.0, from the pinned esp-protocols archive, connects to `ws://10.64.0.1/ws`, says `hello`, prints what it receives, answers `ping-app` with `pong-app` and connects again 2 s after the connection drops ([below](#websocket_client)) |
+| `softap_fallback` | `firmware/softap_fallback`, this repository's own project: joins `home`, and without it starts the SoftAP `setup` in `WIFI_AP_STA` and tries `home` again only while no client is on `setup` ([below](#softap_fallback)) |
 | `persistence` | `firmware/persistence`: counts its boots in NVS, RTC memory, RAM and on an SD card, prints them with its reset reason and the `note` a test wrote in NVS, and restarts itself once ([below](#persistence)) |
 | `ota_state` | `firmware/ota_state`: copies its app to the next OTA slot, boots it, marks it valid, then does it again and rolls back, reporting its state at each step ([below](#ota_state)) |
 | `timer_wake` | `firmware/timer_wake`: sleeps in deep sleep twice with a 2 s timer wake, counting its boots in RTC memory ([below](#timer_wake)) |
@@ -88,6 +89,7 @@ profile:
 | `nvs_reader` | the three | Nothing |
 | `http_request` | the three | Nothing |
 | `softap` | the three | Not built for the classic ESP32, whose SoftAP tests run `arduino_shell`: `firmware/softap`, an ESP-IDF SoftAP that a virtual station joins ([below](#softap)) |
+| `softap_fallback` | the three | Nothing ([below](#softap_fallback)) |
 | `hello_world_psram` | `esp32s3`, `esp32p4`, `esp32s31` | ESP-IDF's `hello_world` with `firmware/hello_world_psram/sdkconfig.defaults`, `CONFIG_SPIRAM=y`, and on the S3 `sdkconfig.defaults.esp32s3`, `CONFIG_SPIRAM_MODE_OCT=y`, the octal PSRAM of the S3 devkit's N8R8 module. On the P4 and the S31 the build names the PSRAM driver (`-DCOMPONENTS=main;esp_psram`), which `hello_world`'s minimal build leaves out from ESP-IDF v5.5 on |
 | `hello_world_8mb` | the three | Nothing: as on the classic ESP32, `hello_world` built for an 8 MB flash |
 | `gatt_server` | the three | ESP-IDF's `examples/bluetooth/bluedroid/ble/gatt_server`, unmodified, with its own `sdkconfig.defaults`: a BLE GATT server that advertises as `ESP_GATTS_DEMO` ([below](#gatt_server-gatt_client-and-gatt_security_server)) |
@@ -1063,6 +1065,32 @@ WPA3-SAE only, which the station does not take: not joining`
 password="mypassword")` takes the lease `192.168.4.2` from `192.168.4.1`, and a wrong password
 takes none, with the run going on. `tests/test_firmware_images.py` checks each build's chip and
 bootloader offset.
+
+## `softap_fallback`
+
+`firmware/build.sh softap_fallback`, and `--chips softap_fallback@CHIP` for `esp32s3`, `esp32c3` and
+`esp32c6`, builds `firmware/softap_fallback`, this repository's own project, with ESP-IDF's default
+`sdkconfig`: a device that keeps a way in when its network is missing. It joins `home` with
+`homepassword`. When that fails it goes to `WIFI_AP_STA` and starts the SoftAP `setup`, WPA2-PSK with
+`setuppassword`, on channel 1. From then on it waits 2 s between its steps. Each step tries `home`
+again, but only while no client is on `setup`, because a scan takes the radio off the SoftAP's channel.
+The SoftAP stays up once `home` is joined, and with an address there each step fetches
+`http://fallback.test/`; the next 2 s start when the fetch has ended. It prints:
+
+| When | Line |
+|---|---|
+| It tries the network | `fallback: trying home` |
+| The try failed, or the network went | `fallback: no home, reason <reason>`: 201 with no such network on the air, 3 when the access point deauthenticates it |
+| The SoftAP is configured | `fallback: access point setup up` |
+| A client joins, gets an address, leaves | `fallback: client <mac> joined`, `fallback: client <mac> leased 192.168.4.2`, `fallback: client <mac> left, reason <reason>` |
+| It is time to try, and a client is there | `fallback: not trying home, 1 clients on setup` |
+| It joined the network, got an address | `fallback: joined home on channel 6`, `fallback: address 10.64.0.2 on home` |
+| It fetched | `fallback: GET http://fallback.test/: 200, 1 clients`, the status and the clients on `setup`, or the error's name |
+
+`tests/test_softap_fallback.py` runs it with both virtual Wi-Fi roles in one test
+([both roles](pytest-plugin-user.md#both-roles-in-one-test)): the harness's access point is `home`, the
+virtual station the client of `setup`. `tests/test_chips.py` runs the same case on the three chips, and
+`tests/test_determinism.py::test_device_station_beside_a_softap_client` a shorter one twice.
 
 ## `http_server`
 

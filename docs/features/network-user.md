@@ -2,7 +2,9 @@
 
 The network the device reaches lives in the test process and on the board's emulated clock. It is
 the same network behind a modem over PPP, a virtual Wi-Fi access point over Ethernet, or a
-[virtual station joining the device's SoftAP](#joining-the-devices-own-access-point).
+[virtual station joining the device's SoftAP](#joining-the-devices-own-access-point). With
+[both at once](#a-devices-station-beside-a-client-of-its-softap) it is the access point's, and the
+station beside it carries no traffic of the test's: what follows does not hold for that one.
 All provide DNS, NTP, an MQTT broker on TCP 1883, an HTTP server on TCP 80 and custom TCP services;
 behind the virtual station these listen only on its leased host address. On every link the test can
 [open a TCP connection to the device](#open-a-tcp-connection-to-the-device). The firmware keeps its Wi-Fi,
@@ -428,8 +430,8 @@ path's one way down later, as every publication of the test's does
   `board.reset`, `board.power_on` and `board.power_off`, which reach the runner through the link the
   handler is running on, raise `board.flash: called from the broker's on_publish handler for
   'dev/+/req': a handler must not call the board`, and so do `console.write`, `console.sendline`,
-  `wifi.access_point_off()`, `wifi.access_point_on()`, `lines.drive` and `lines.release`, whose
-  input would be stamped with a turn the run is past. Either fails the test as below. The calls of
+  `wifi.access_point_off()`, `wifi.access_point_on()`, `wifi.station_off()`, `wifi.station_on()`,
+  `lines.drive` and `lines.release`, whose input would be stamped with a turn the run is past. Either fails the test as below. The calls of
   the board's other interfaces, a modem's or a model's, are made for the test's thread between
   waits, not for a handler.
 - **What it raises** fails the test at the wait it interrupted, at the link's next turn, with the
@@ -1088,7 +1090,7 @@ board, nor call it. These raise `RuntimeError` at once when a handler calls them
 | Called from a handler | Message |
 |---|---|
 | `board.wait`, `board.wait_until`, `board.wait_for_wake`, `console.expect`, `console.expect_exact` | `board.wait_until: called from the HTTP server's handler for '/fw': a handler must not wait`, with the call's own name |
-| `board.flash()`, `board.nvs()`, `board.write_partition()`, `board.reset()`, `board.power_off()`, `board.power_on()`, `console.write`, `console.sendline`, `wifi.access_point_off()`, `wifi.access_point_on()`, `lines.drive`, `lines.release` | `board.reset: called from the HTTP server's handler for '/fw': a handler must not call the board`, with the call's own name, as `wifi.access_point_off` |
+| `board.flash()`, `board.nvs()`, `board.write_partition()`, `board.reset()`, `board.power_off()`, `board.power_on()`, `console.write`, `console.sendline`, `wifi.access_point_off()`, `wifi.access_point_on()`, `wifi.station_off()`, `wifi.station_on()`, `lines.drive`, `lines.release` | `board.reset: called from the HTTP server's handler for '/fw': a handler must not call the board`, with the call's own name, as `wifi.access_point_off` |
 
 A helper that waits through `board.wait_on_clock` gets that name, and anything else that would
 wait on the board's clock, which the handler's own thread runs, gets
@@ -2662,9 +2664,53 @@ Not yet: renewal at T1. At expiry the host loses its connections and acquires a 
 it never uses the expired address. There are no conflict probes or gratuitous ARP announcements.
 esp32sim's station sends the access point a keep-alive, a null data frame, once it has sent
 nothing for 8 s, so an idle station is not disassociated as inactive (ESP-IDF's SoftAP takes 10 s
-as its shortest inactive time). Explicit station leave/rejoin, simultaneous virtual AP and station, the ESP32-P4 and
-the ESP32-S31, WPA3-SAE, required PMF and hidden SSIDs are not supported. Renewal needs a client state
+as its shortest inactive time). A switch for a station without an access point beside it, the
+ESP32-P4 and the ESP32-S31, WPA3-SAE, required PMF and hidden SSIDs are not supported. Renewal needs a client state
 machine; the radio features need esp32sim support. See the
 [decision](../decisions/harness.md#a-test-joins-the-devices-access-point-through-esp32sims-virtual-station-with-the-harness-as-the-host-behind-it).
 
 A virtual station waits for the Wi-Fi data link before starting DHCP. No DHCP retries run while disconnected. Rejoining starts a fresh exchange with the initial 4 s retry interval; it does not inherit the power-on backoff. Disconnection invalidates `network.lease`, ARP and queued traffic and marks the TCP connections the test opened lost. The device, the access point here, keeps its own stack when the station leaves: its connections stay as they were, and what a service writes or closes while the station is away waits for it, and reaches the device in order, its FIN last, once the station holds a lease again; one still in its handshake is dropped, as its SYN-ACK is not sent again, and so is one with bytes or a FIN the device had not acknowledged when the station left, or whose FIN it acknowledged without sending its own, as the retransmission timer is stopped while the station is away and no timer gives up waiting for that FIN. Reset and power cycling follow the same rule for the test's connections, and leave the device's open until their service gives up, as [behind the modem](#a-lost-link-and-the-will).
+
+## A device's station beside a client of its SoftAP
+
+A device in AP+STA has two networks at once: the one its station joins and its own SoftAP. A test
+gives both sides, the access point first. The firmware here is one that starts its SoftAP when its
+network is missing and tries that network again only while no client is on the SoftAP, as
+[`softap_fallback`](validation-firmware-user.md#softap_fallback) does; AP+STA alone does not hold a
+device back:
+
+```python
+home = wifi.access_point("home", password="homepassword")
+client = wifi.station("setup", password="setuppassword")
+wifi.access_point_off()
+joined = client.next_link_up()
+board.power_on()
+board.wait_until(joined, within=seconds(10))  # on the device's SoftAP
+wifi.access_point_on()
+board.wait(seconds(7))
+assert not home.dhcp.leases  # this firmware leaves the network alone while the client is there
+leased = home.dhcp.next_lease()
+wifi.station_off()
+board.wait_until(leased, within=seconds(10))
+```
+
+`home` is the network behind the access point as in any other test. `client` is only there: the host
+behind it is esp32sim's own, which takes a lease from the device's DHCP server, so the device sees a
+client with an address, and answers ARP. None of its traffic reaches the test. It has the station's
+joins and leaves: `link_changes`, `next_link_up()` and `next_link_down()`, with the causes `station
+joined`, `station left`, `device reset` and `device lost its power`. Every member that carries or serves
+traffic (`connect`, `http_client`, `websocket`, `is_leased`, `lease`, `next_lease()`, `http`, `dns`,
+`broker`, `listen` and the others) raises `SourceError`:
+
+```text
+network.connect: wifi.station() beside wifi.access_point() carries no traffic of the test's:
+esp32sim relays only the frames of the device's station, and is itself the host behind this one. It
+joins and leaves: link_changes, next_link_up(), next_link_down(). For its traffic give
+wifi.station() without wifi.access_point()
+```
+
+The client's address is the device's to tell, on its console for one. A test of what the device
+serves on its SoftAP gives `wifi.station()` alone ([above](#joining-the-devices-own-access-point)).
+`wifi.station_off()` and `wifi.station_on()` switch the client
+([the plugin](pytest-plugin-user.md#both-roles-in-one-test)). Traffic for both waits for esp32sim
+([decision](../decisions/harness.md#one-test-has-a-virtual-access-point-and-a-virtual-station-whose-host-is-esp32sims)).

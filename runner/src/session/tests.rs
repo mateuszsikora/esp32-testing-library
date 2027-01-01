@@ -3030,6 +3030,12 @@ struct WifiGuest {
     /// How many times the access point is asked to leave before it has.
     leave_after: usize,
     asked_to_leave: usize,
+    /// The virtual station's switches beside the access point, as `switches`, and how many times
+    /// it said it was leaving.
+    station_switches: Vec<(u64, bool)>,
+    station_said: usize,
+    station_off_after: usize,
+    asked_station_off: usize,
 }
 
 impl WifiGuest {
@@ -3045,6 +3051,10 @@ impl WifiGuest {
             switches: Vec::new(),
             leave_after: 1,
             asked_to_leave: 0,
+            station_switches: Vec::new(),
+            station_said: 0,
+            station_off_after: 1,
+            asked_station_off: 0,
         }
     }
 }
@@ -3135,6 +3145,21 @@ impl Guest for WifiGuest {
         }
         self.switches.push((self.inner.now, false));
         self.queued = 0;
+        true
+    }
+    fn station_on(&mut self, _wifi: &cli::Wifi) {
+        self.station_switches.push((self.inner.now, true));
+        self.asked_station_off = 0;
+    }
+    fn station_leaves(&mut self) {
+        self.station_said += 1;
+    }
+    fn station_off(&mut self, _wifi: &cli::Wifi) -> bool {
+        self.asked_station_off += 1;
+        if self.asked_station_off < self.station_off_after {
+            return false;
+        }
+        self.station_switches.push((self.inner.now, false));
         true
     }
     fn wifi_drops(&self) -> (u64, u64) {
@@ -5267,6 +5292,260 @@ fn station_disconnect_drops_backpressure_and_future_ethernet() {
     assert_eq!(num(events[0], "t"), 0);
     assert_eq!(num(events[1], "t"), 2 * MS);
     assert_eq!(num(events[2], "t"), 4 * MS);
+}
+
+fn wifi_sta(t: u64, on: bool) -> String {
+    format!(r#"{{"type":"wifi_sta","t":{t},"on":{on}}}"#)
+}
+
+/// `--wifi` with `--wifi-sta`: the specs of the emulator tests below.
+fn both_roles() -> cli::Wifi {
+    cli::Wifi::Both {
+        spec: "ssid=home,bssid=02:00:00:00:00:01".into(),
+        nearby: vec![wifi::BeaconAp::parse("ssid=cafe").unwrap()],
+        station: "ssid=setup,mac=02:00:00:00:00:09".into(),
+    }
+}
+
+/// Beside the access point the frames are its network's: the virtual station's joins and leaves
+/// are told, and neither stops a frame, drops one or empties the relay.
+#[test]
+fn beside_an_access_point_the_station_s_link_leaves_the_network_s_frames_alone() {
+    let mut guest = WifiGuest::new(vec![(cycles(2 * MS) - 1, frame(8))], 64);
+    guest.station_states = vec![(0, false, 0), (cycles(2 * MS), true, 1)];
+    let mut first = true;
+    let mut peer = FakePeer::new(&[], move |turn| {
+        let mut out = Vec::new();
+        if std::mem::take(&mut first) {
+            out.push(eth_rx(MS, &frame(1))); // the station has not joined
+            out.push(eth_rx(4 * MS, &frame(2))); // scheduled before it joins
+        }
+        out.push(wait(turn.seq, None, Some(MS)));
+        out
+    });
+    let (end, stats) = run_wifi_mode(cycles(6 * MS), &mut guest, &mut peer, &both_roles());
+    assert!(matches!(end, End::MaxSeconds), "{end:?}");
+    assert_eq!(
+        guest.taken,
+        [(cycles(MS), frame(1)), (cycles(4 * MS), frame(2))]
+    );
+    // sent in the slice that ended with the join
+    assert_eq!(data(peer.of("eth_tx")[0]), frame(8));
+    let stats = stats.wifi.unwrap();
+    assert_eq!((stats.eth_rx, stats.eth_rx_dropped), (2, 0));
+    let links: Vec<_> = peer.of("wifi_link").iter().map(|m| num(m, "t")).collect();
+    assert_eq!(links, [0, 2 * MS]);
+}
+
+/// The two roles are switched apart; a station put back while it is leaving comes back once it
+/// has left, and says once that it leaves.
+#[test]
+fn the_station_beside_an_access_point_is_switched_on_its_own() {
+    let mut first = true;
+    let mut peer = FakePeer::new(&[], move |turn| {
+        let mut out = Vec::new();
+        if std::mem::take(&mut first) {
+            out.push(wifi_sta(MS, false));
+            out.push(wifi_sta(MS, false));
+            out.push(wifi_sta(MS, true));
+            out.push(wifi_sta(MS, false));
+            out.push(wifi_sta(MS, true));
+            out.push(wifi_ap(4 * MS, false));
+        }
+        out.push(wait(turn.seq, None, None));
+        out
+    });
+    let mut guest = WifiGuest::new(Vec::new(), 64);
+    guest.station_off_after = 3;
+    let (end, stats) = run_wifi_mode(cycles(5 * MS), &mut guest, &mut peer, &both_roles());
+    assert!(matches!(end, End::MaxSeconds), "{end:?}");
+    assert_eq!(guest.station_said, 1);
+    assert_eq!(
+        guest.station_switches,
+        [(cycles(2 * MS), false), (cycles(2 * MS), true)]
+    );
+    assert_eq!(guest.switches, [(cycles(4 * MS), false)]);
+    // the link went on with its counts when the access point left: read once, at the end
+    let stats = stats.wifi.unwrap();
+    assert_eq!((stats.rx_dropped, stats.eth_tx_dropped), (2, 1));
+}
+
+#[test]
+fn a_power_cycle_puts_each_role_back_as_the_peer_left_it() {
+    let mut first = true;
+    let mut peer = FakePeer::new(&[], move |turn| {
+        let mut out = Vec::new();
+        if std::mem::take(&mut first) {
+            out.push(wifi_ap(MS, false));
+            out.push(power(2 * MS, false));
+            out.push(wifi_sta(3 * MS, false));
+            out.push(power(4 * MS, true));
+        }
+        out.push(wait(turn.seq, None, None));
+        out
+    });
+    let mut guest = WifiGuest::new(Vec::new(), 64);
+    let (end, _) = run_wifi_mode(cycles(5 * MS), &mut guest, &mut peer, &both_roles());
+    assert!(matches!(end, End::MaxSeconds), "{end:?}");
+    // off at 1 ms, gone with the power, then attached afresh and off again at once
+    let at = |ms: u64, on| (cycles(ms * MS), on);
+    assert_eq!(
+        guest.switches,
+        [at(1, false), at(2, false), at(4, true), at(4, false)]
+    );
+    assert_eq!(guest.station_switches, [at(4, false)]);
+}
+
+#[test]
+fn wifi_sta_without_both_roles_is_a_protocol_error() {
+    for mode in [
+        cli::Wifi::Station {
+            spec: "ssid=setup".into(),
+        },
+        cli::Wifi::AccessPoint {
+            spec: "ssid=home".into(),
+            nearby: Vec::new(),
+        },
+    ] {
+        let mut guest = WifiGuest::new(Vec::new(), 64);
+        let mut peer = FakePeer::new(&[], |turn| {
+            vec![wifi_sta(turn.t, false), wait(turn.seq, None, None)]
+        });
+        let (end, _) = run_wifi_mode(cycles(MS), &mut guest, &mut peer, &mode);
+        assert!(
+            matches!(end, End::Protocol(ref m)
+                if m.contains("wifi_sta without --wifi and --wifi-sta together")),
+            "{end:?}"
+        );
+    }
+}
+
+/// On the emulator, on the chips that have both roles: the station stays in the link, as it was,
+/// when the access point leaves and comes back, and the silent one left in between names no
+/// network; what it answers a probe is taken back.
+fn the_station_outlives_the_access_point<G: Guest>(
+    m: &mut G,
+    link: impl Fn(&mut G) -> &mut wifi::StationLink,
+) {
+    let roles = both_roles();
+    m.wifi_access_point(&roles);
+    let l = link(m);
+    l.set_relay(true);
+    assert!(l.station().unwrap().host, "esp32sim is the host behind it");
+    // a station that has joined
+    let mut sta = wifi::sta::VirtualSta::new(roles.station().unwrap(), false);
+    sta.state = wifi::sta::StaLink::Joined;
+    sta.stats.0 = 1;
+    l.attach_station(sta).unwrap();
+    l.ap_mut().unwrap().stats = (3, 2, 1);
+    assert!(m.wifi_leave(), "nobody joined the access point");
+    let ap = link(m).ap().unwrap();
+    assert_eq!((ap.cfg.ssid.as_str(), ap.next_beacon_us), ("", u64::MAX));
+    assert!(ap.beacons.is_empty(), "the networks around leave with it");
+    assert_eq!(m.station_state(), Some((true, 1)));
+
+    let probe = |ssid: &[u8]| {
+        let mut f = vec![0x40, 0, 0, 0];
+        f.extend_from_slice(&[0xff; 6]);
+        f.extend_from_slice(&[2, 0, 0, 0, 0, 7]);
+        f.extend_from_slice(&[0xff; 6]);
+        f.extend_from_slice(&[0, 0, 0, ssid.len() as u8]);
+        f.extend_from_slice(ssid);
+        f.extend_from_slice(&[0; 4]); // the FCS slot
+        f
+    };
+    // esp32sim reads the empty FCS slot as an empty SSID, so a probe for "home" is one for any
+    link(m).station_tx(&probe(b"home"), 1000);
+    link(m).station_tx(&probe(b""), 1000);
+    let answers = &link(m).ap().unwrap().queue;
+    assert_eq!(answers.len(), 2);
+    let after_the_slice = |f: &wifi::AirFrame| f.at_us > 1000 + MS / 1000;
+    assert!(answers.iter().all(after_the_slice));
+    assert_eq!(link(m).ap().unwrap().stats, (3, 2 + 2, 1));
+    m.wifi_hush();
+    let ap = link(m).ap().unwrap();
+    assert!(ap.queue.is_empty());
+    assert_eq!(ap.stats, (3, 2, 1), "what it took back is no answer");
+
+    m.wifi_back(&roles);
+    let ap = link(m).ap().unwrap();
+    assert_eq!(ap.stats, (3, 2, 1), "counted over the run");
+    assert_eq!((ap.cfg.ssid.as_str(), ap.state), ("home", StaState::Idle));
+    assert_eq!(ap.beacons.len(), 1);
+    assert_eq!(m.station_state(), Some((true, 1)));
+    // on the air again, its answers stay
+    link(m).station_tx(&probe(b"home"), 1000);
+    m.wifi_hush();
+    assert_eq!(link(m).ap().unwrap().queue.len(), 2, "its own and nearby's");
+}
+
+/// On the emulator, a joined station's deauthentication goes to the guest's access point through
+/// the queue beside it, is kept through the access point's own leaving and return, and the station
+/// is replaced, by one that never joins, only once the frame is on its way.
+fn the_station_says_it_leaves<G: Guest>(
+    m: &mut G,
+    link: impl Fn(&mut G) -> &mut wifi::StationLink,
+) {
+    let roles = both_roles();
+    m.wifi_access_point(&roles);
+    m.station_leaves();
+    assert!(link(m).ap().unwrap().queue.is_empty(), "nobody to tell");
+    assert!(m.station_off(&roles));
+    assert!(
+        link(m).station().unwrap().cfg.ssid.len() > 32,
+        "no beacon's"
+    );
+    m.station_on(&roles);
+    assert_eq!(link(m).station().unwrap().cfg.ssid, "setup");
+
+    let mut sta = wifi::sta::VirtualSta::new(roles.station().unwrap(), false);
+    sta.state = wifi::sta::StaLink::Joined;
+    link(m).attach_station(sta).unwrap();
+    m.station_leaves();
+    let frame = link(m).ap().unwrap().queue[0].frame.clone();
+    assert_eq!(&frame[..2], &[0xc0, 0]);
+    assert_eq!(&frame[10..16], &[2, 0, 0, 0, 0, 9]);
+    assert_eq!(&frame[24..], &[3, 0]);
+    assert!(!m.station_off(&roles), "the guest has not had it yet");
+    let ap = link(m).ap_mut().unwrap();
+    ap.state = StaState::Associated;
+    assert!(!m.wifi_leave(), "both have a frame to go");
+    assert_eq!(link(m).ap().unwrap().queue.len(), 2);
+    link(m).ap_mut().unwrap().queue.remove(1);
+    m.wifi_back(&roles);
+    assert_eq!(link(m).ap().unwrap().queue[0].frame, frame);
+    link(m).ap_mut().unwrap().queue.clear();
+    assert!(m.station_off(&roles));
+    assert_eq!(m.station_state(), Some((false, 0)));
+
+    // one that lost the guest's access point meanwhile has nobody to tell any more
+    let mut sta = wifi::sta::VirtualSta::new(roles.station().unwrap(), false);
+    sta.state = wifi::sta::StaLink::Joined;
+    link(m).attach_station(sta).unwrap();
+    m.station_leaves();
+    m.station_on(&roles);
+    assert!(m.station_off(&roles));
+    assert!(link(m).ap().unwrap().queue.is_empty());
+
+    m.wifi_forget();
+    assert!(link(m).ap().is_none() && link(m).station().is_none());
+}
+
+#[test]
+fn on_the_emulator_each_chip_switches_the_two_roles_apart() {
+    const MAC: [u8; 6] = [0x24, 0x6f, 0x28, 0x00, 0x11, 0x22];
+    let mut m = esp32::machine(MAC, 4 << 20);
+    the_station_outlives_the_access_point(&mut m, |m| &mut m.bus.periph.wifi.link);
+    the_station_says_it_leaves(&mut m, |m| &mut m.bus.periph.wifi.link);
+    let mut m = esp32s3::machine(MAC);
+    the_station_outlives_the_access_point(&mut m, |m| &mut m.bus.periph.wifi.link);
+    the_station_says_it_leaves(&mut m, |m| &mut m.bus.periph.wifi.link);
+    let mut m = esp32c3::machine(MAC, 4 << 20);
+    the_station_outlives_the_access_point(&mut m, |m| &mut m.bus.periph.wifi.link);
+    the_station_says_it_leaves(&mut m, |m| &mut m.bus.periph.wifi.link);
+    let mut m = esp32c6::machine(MAC, 4 << 20);
+    the_station_outlives_the_access_point(&mut m, |m| &mut m.bus.periph.wifi_mac.link);
+    the_station_says_it_leaves(&mut m, |m| &mut m.bus.periph.wifi_mac.link);
 }
 
 fn console_rx(t: u64, bytes: &[u8]) -> String {

@@ -456,6 +456,15 @@ class WifiAp:
 
 
 @dataclass(frozen=True)
+class WifiSta:
+    """From `t` the virtual station beside the access point is on the air, or off it (5.29)."""
+
+    TYPE: ClassVar[str] = "wifi_sta"
+    t: int
+    on: bool
+
+
+@dataclass(frozen=True)
 class Power:
     """From `t` the board's supply is on, or off (5.17)."""
 
@@ -598,6 +607,7 @@ Input = (
     | HciRx
     | ConsoleRx
     | WifiAp
+    | WifiSta
     | Power
     | ChipReset
     | SdCardChange
@@ -1097,6 +1107,7 @@ DECODERS: dict[Sender, dict[str, Callable[[Fields], Message]]] = {
         "hci_rx": lambda f: HciRx(f.integer("t"), f.packet("data")),
         "console_rx": lambda f: ConsoleRx(f.integer("t"), f.data("data")),
         "wifi_ap": lambda f: WifiAp(f.integer("t"), f.boolean("on")),
+        "wifi_sta": lambda f: WifiSta(f.integer("t"), f.boolean("on")),
         "power": lambda f: Power(f.integer("t"), f.boolean("on")),
         "chip_reset": _chip_reset,
         "sd_fault": _sd_fault,
