@@ -363,7 +363,9 @@ MTOOLS_SKIP_CHECK=1 mtype -i card.img ::foo.txt
 ```
 
 - The card writes through: every block the guest writes is in the file when the write's data
-  response goes back, and stays there after the run. Copy the image first to keep it as it was.
+  response goes back, and stays there after the run, unless a rule of the peer's has the old block
+  come back when the card loses its power (below, with `--board`). Copy the image first to keep it as
+  it was.
 - The card's size is the image's. It is a high capacity card, SDHC up to 32 GiB and SDXC above:
   block addresses, 512-byte blocks, default speed. Its CID names it `SIMSD`, by OEM `ES`, so
   ESP-IDF's `sdmmc_card_print_info` prints `Name: SIMSD`.
@@ -377,16 +379,20 @@ MTOOLS_SKIP_CHECK=1 mtype -i card.img ::foo.txt
 - With `--board`, the peer takes the card out and puts one in with `sd_card`, and the runner says
   what the slot holds after each with `sd_card_ack`
   ([protocol 5.19](../protocol.md#519-sd_card-and-sd_card_ack-ext-106)). The change comes between
-  two of the guest's SPI transactions. A card taken out keeps in its image every block it took,
-  and the image is closed; the guest reads `0xff` from then on. A card put in starts unpowered, in
-  SD mode, and the guest has to initialise it again. It can change with the board's supply off
-  as well. Without `--board` the card stays in from power-on to the end of the run.
+  two of the guest's SPI transactions. A card taken out keeps in its image every block it took, but
+  for one a rule of the peer's has lost with the power (below), and the image is closed; the guest
+  reads `0xff` from then on. A card put in starts unpowered, in SD mode, and the guest has to
+  initialise it again. It can change with the board's supply off as well. Without `--board` the card
+  stays in from power-on to the end of the run.
 - With `--board`, the peer can make the card fail reads and writes, or take longer over reads,
   writes and erases, or only watch them, from an instant it chooses, on chosen blocks, for so many
   operations or until it clears the rule, and hears back what each rule did
-  ([protocol 5.20](../protocol.md#520-sd_fault-sd_clear-and-sd_op-ext-107)). Delays are on the
+  ([protocol 5.20](../protocol.md#520-sd_fault-sd_clear-sd_op-and-sd_lost-ext-107-445)). Delays are on the
   emulated clock: the guest polls the card for them as it would a slow card, and its own timeouts
-  run on the same clock. A rule that only watches changes nothing the guest sees. Without `--board`
+  run on the same clock. A rule that only watches changes nothing the guest sees. A rule that delays
+  a write can also say what is left of the block when the card loses its power before the delay is
+  over, with the board's supply or taken out of the slot: the new block, unless the rule says the
+  old one or one that cannot be read until the guest writes or erases it. Without `--board`
   the card always answers at once. The harness's way to give the rules is `sd_card.fail`,
   `sd_card.delay` and `sd_card.observe`
   ([pytest plugin](pytest-plugin-user.md#making-the-card-fail-or-slow-down)).
@@ -782,6 +788,8 @@ instead. Everything the runner says goes to stderr, on lines that start with
   `; while it ran, cards put in: I, taken out: O` when the peer changed the card. Each such failure also prints
   `esp32tl-runner: SD card: reading block N: ERROR` (or `writing block N`, or
   `erasing blocks LO to HI`) when it happens, and the guest gets the error a card reports for it.
+  `esp32tl-runner: SD card: putting block N back: ERROR` comes at a power cut whose old block the
+  image does not take, and the new block stays.
 - `esp32tl-runner: SD card: the guest stalled N times, for S s` after it, with `--sd-stall`; S in emulated
   seconds with six decimals. `0 times` when nothing was delayed, the guest's polls were too far apart,
   another core had instructions to run at each of them, or the run was paced.

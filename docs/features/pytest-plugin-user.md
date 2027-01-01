@@ -889,7 +889,7 @@ What each kind of restart keeps, on esp32sim:
 | RTC memory (`RTC_NOINIT_ATTR`) | kept, but on the ESP32-S31 | zeroed | zeroed |
 | PSRAM | zeroed | zeroed | zeroed |
 | The RTC timer | runs on; after `"rtc_wdt"` it starts at 0 on the classic ESP32, as on the chip, and runs on on the other chips | starts at 0 | starts at 0 |
-| SD card: its files | kept | kept | kept |
+| SD card: its files | kept | kept | kept, but for a block whose delayed write the power went in, if its rule says so ([below](#cutting-the-power-in-the-middle-of-a-write)) |
 | SD card: its state | kept | kept | uninitialised: the driver mounts it again |
 | GNSS receiver model | sends on | sends on | silent while off; then sends again, with the fix the test gave it |
 | Modem model | keeps its state | keeps its state | off: PPP and its TCP sessions end; it starts again on a PWRKEY pulse, or the test's `modem.power_on()` |
@@ -1310,6 +1310,11 @@ def test_logs_to_a_prepared_card(board, card_cache):
   that is on is refused, because the firmware may have files open on it:
   `card_cache: 'first-mount': PATH is in the slot of a board that is on: call board.power_off() first`.
   Nor is a missing image kept (`card_cache: 'first-mount': no image at PATH`).
+  After a power cut [in the middle of a write](#cutting-the-power-in-the-middle-of-a-write) that a
+  rule with `on_power_loss="old"` delays, call `board.wait(ms(1))` before `put`: until the board runs
+  again the image holds the new block, and that is what `put` would keep, without an error. A block
+  that the cut left `"unreadable"` is not kept as one: in the clone it is the new block, and can be
+  read.
 - **A miss costs one more boot.** A test that counts boots, or reads `board.boots`, allows for the
   boot that prepares the card, or powers the board off and asserts on what comes after. The cache
   holds the card alone: NVS and the rest of the flash start as they always do.
@@ -1353,11 +1358,12 @@ def test_writes_go_on_on_the_card_put_in(board: Board):
   pulled up with nothing on it: a command gets no answer and ESP-IDF's driver times out, and a
   file system call on the mounted card fails with an I/O error (`EIO`). The firmware learns of
   the removal that way only: the slot has no card-detect line.
-- What the card had written stays in its image: every block the card took before it came out.
-  What the firmware had not finished, a file not closed, a block on its way, a directory entry not
-  updated yet, is not written for it. The file system on the image is as the firmware left it at
-  that instant, which need not be consistent. A firmware that closes each file before it moves on
-  leaves only closed files.
+- What the card had written stays in its image: every block the card took before it came out, but for
+  one that a rule of the test's still delayed and
+  [lost with the power](#cutting-the-power-in-the-middle-of-a-write). What the firmware had not
+  finished, a file not closed, a block on its way, a directory entry not updated yet, is not written
+  for it. The file system on the image is as the firmware left it at that instant, which need not be
+  consistent. A firmware that closes each file before it moves on leaves only closed files.
 - A card that goes in is a card just powered: the firmware must initialise and mount it again
   (`esp_vfs_fat_sdspi_mount`), as after a power-on. A firmware that latches its first storage
   error, as the `sd_data_logger` example does, stays latched. The same image can go in again
@@ -1369,7 +1375,9 @@ def test_writes_go_on_on_the_card_put_in(board: Board):
   off, and reach the run when the test next waits.
 - Every insertion checks the image as before power-on, and that no route replays from it or taps
   into it. The image is the card's while it is in the slot; once it is out, the test may read it,
-  change it or delete it: the runner has closed it before the firmware runs on.
+  change it or delete it: the runner has closed it before the firmware runs on. Only with a write
+  under way that a rule with `on_power_loss="old"` delays, wait first, until `sd_card.changes` shows
+  the removal: the runner puts the old block back when the board next runs.
 - `remove()` refuses an empty slot with `SourceError` (`sd_card is empty: there is no card to
   remove`).
 - `sd_card.changes` lists what the slot held after each change made with the board on, as
@@ -1386,7 +1394,9 @@ def test_writes_go_on_on_the_card_put_in(board: Board):
   as it is on the host when they are called, whether the card is in or out. While the test is
   not waiting the firmware does not run, so the image does not change under a read; but it holds
   only what the firmware has written. Wait until the firmware has closed its file, by its console
-  or a line it drives, before you read; taking the card out does not finish a write.
+  or a line it drives, before you read; taking the card out does not finish a write. After a power
+  cut in a write that a rule with `on_power_loss="old"` delays, wait once more, `board.wait(ms(1))`:
+  only then is the old block back ([below](#cutting-the-power-in-the-middle-of-a-write)).
 
 #### Making the card fail or slow down
 
@@ -1420,12 +1430,14 @@ def test_a_failed_write_raises_the_error_pin(board: Board):
   `ESP_ERR_TIMEOUT` (`0x107`), use `sd_card.delay("read", seconds(2))` with the same `blocks`
   and `count`. When switching to `delay`, update hit assertions from `action == "error"` to
   `action == "delay"`.
-- `sd_card.delay(op, by, *, count=None, blocks=None)`, `op` `"read"`, `"write"` or `"erase"`, `by`
-  a `Duration` from 1 ns to 10 s: a read's data comes `by` after the read starts, and after a
-  write or an erase the card is busy for `by`, hearing nothing meanwhile. The time is the board's:
-  firmware that polls the card sees it pass, and gives up when its own timeout does. ESP-IDF waits
-  1 s for a read's data and 5 s for a busy write, then returns `ESP_ERR_TIMEOUT`. A delayed write
-  is in the image when it starts, also when the firmware gives up on it.
+- `sd_card.delay(op, by, *, count=None, blocks=None, on_power_loss="new")`, `op` `"read"`, `"write"` or
+  `"erase"`, `by` a `Duration` from 1 ns to 10 s: a read's data comes `by` after the read starts,
+  and after a write or an erase the card is busy for `by`, hearing nothing meanwhile. The time is
+  the board's: firmware that polls the card sees it pass, and gives up when its own timeout does.
+  ESP-IDF waits 1 s for a read's data and 5 s for a busy write, then returns `ESP_ERR_TIMEOUT`. A
+  delayed write is in the image when it starts, also when the firmware gives up on it.
+  `on_power_loss` says what the card holds of the block if it loses its power before the delay is
+  over ([below](#cutting-the-power-in-the-middle-of-a-write)).
 
   **A delay the firmware polls through costs guest instructions, and so host time.** ESP-IDF's
   `sdspi` driver and Arduino-ESP32's `SD` library ask the card again and again until it answers, so
@@ -1469,43 +1481,108 @@ def test_a_failed_write_raises_the_error_pin(board: Board):
   operation under way when a rule is given or cleared keeps what it met when it started. Rules stay
   through `board.power_off()`, `board.reset()` and a change of card: a rule lasts until it is spent
   or cleared, so clear it when the next card should be a good one. An operation under way ends with
-  the power and with the card, and goes on through a reset of the chip alone.
+  the power and with the card, and goes on through a reset of the chip alone. A write
+  under way when its rule is cleared keeps the rule's `on_power_loss`.
 - All three return a `CardFault`: `hits`, the operations it met so far; `active`, whether it
   still applies (not cleared, with operations left); `clear()`, which removes it from the board's
   current instant on and does nothing to a rule already spent or cleared; and `id`, `op`, `action`
-  (`"error"`, `"delay"` or `"observe"`), `delay` (`None` but for a delay), `count`, `blocks`, `at`
-  (when it was given) and `cleared_at`. `sd_card.clear_faults()` removes every rule,
-  `sd_card.faults` lists them in order, and `sd_card.faulted` lists what all of them did: an
-  operation two rules met is there twice, once for each, in the order the test gave them.
+  (`"error"`, `"delay"` or `"observe"`), `delay` (`None` but for a delay), `count`, `blocks`,
+  `on_power_loss` (`"new"` unless the test gave another), `at` (when it was given) and `cleared_at`.
+  `sd_card.clear_faults()` removes every rule, `sd_card.faults` lists them in order, and
+  `sd_card.faulted` lists what all of them did: an operation two rules met is there twice, once for
+  each, in the order the test gave them.
 - Each operation is a `FaultedOperation`: `at`, its start on the board's clock (a read at its
   command, or for the next block of a multiple block read when the driver clocks on for it; a
   write at its data response; an erase at its command); `fault`, the rule; `op`; `blocks`, a
-  `range`; `action` and `delay`; and `written`, whether the card wrote the image: never for a
-  read or a failed write, always for a write or erase it carried out, delayed or observed.
+  `range`; `action` and `delay`; `written`, whether the card wrote the image: never for a
+  read or a failed write, always for a write or erase it carried out, delayed or observed; and
+  `power_loss`, `"old"` or `"unreadable"` once the card has lost the block with its power, else
+  `None`. An observed write says so too when another rule's delay was what the power went in.
 - A rule is given before power-on, from the first instruction, or while the board is on; a rule
   given before the firmware has initialised the card can fail the mount. `fail`, `delay` and
   `observe` refuse, at the call: an empty slot, as the test last left it (`SourceError`:
   `sd_card.fail: the slot is empty: insert a card first`), an `op` the method does not take, a
   delay that is not a `Duration` or outside 1 ns to 10 s
-  (`sd_card.delay: a delay of 10.5 s; one is 1 ns to 10 s`), a `count` out of range, a run that
-  has ended (`RunEnded`: `sd_card.fail: the run has ended: no rule reaches the card any more`), and
-  blocks the
-  card does not have (`sd_card.fail: blocks range(2048, 2049), and the card has blocks 0 to 2047`)
-  or a range that is empty or steps.
+  (`sd_card.delay: a delay of 10.5 s; one is 1 ns to 10 s`), another `on_power_loss`
+  (`sd_card.delay: on_power_loss 'half' is not 'new', 'old' or 'unreadable'`) or one but `"new"` for
+  a read or an erase (`sd_card.delay: on_power_loss 'old' is for a write, not 'erase'`), a `count`
+  out of range, a run that has ended (`RunEnded`:
+  `sd_card.fail: the run has ended: no rule reaches the card any more`), and blocks the card does
+  not have (`sd_card.fail: blocks range(2048, 2049), and the card has blocks 0 to 2047`) or a range
+  that is empty or steps.
 - Read the image as above, between the firmware's writes: it holds every block the card
   accepted, delayed ones included, and none of a failed write, so it is never a block written in
-  part. What a failed write does to the file system is the firmware's: in
-  `examples/sd_data_logger`, a row whose data block fails leaves the file as it was before the
-  row, but a firmware that writes on after an error can leave a file system that mtools reads
-  differently, or refuses (`SourceError` naming the command). A
-  modeled block error is never on the image itself: read again, the block is what the card last
-  accepted.
+  part. The one accepted block it does not hold is a delayed one that a power cut or the card's
+  removal took back, under a rule with `on_power_loss="old"`. What a failed write does to the
+  file system is the firmware's: in `examples/sd_data_logger`, a row whose data block fails leaves
+  the file as it was before the row, but a firmware that writes on after an error can leave a file
+  system that mtools reads differently, or refuses (`SourceError` naming the command). A modeled
+  block error is never on the image itself: read on the host, the block is what the card last
+  accepted, or the old block after such a cut. That goes for a block a cut left unreadable too: the
+  firmware cannot read it, and the host reads the new one.
 - The report of the run lists each rule under `sd_card:`, with what it did
   (`fault 1: sd_card.fail('write', count=1) at 2.5 s; 1 operation`, then
   `3.0681844 s  write of block 541 failed, not written`; for a rule that observes,
-  `3.0681844 s  write of block 541 observed, written`), and `fail`, `delay`, `observe`, `clear`
+  `3.0681844 s  write of block 541 observed, written`; for a block lost with the power,
+  `3.0681844 s  write of block 541 delayed 0.5 s, written, lost with the power: the old block stays`
+  or `..., written, lost with the power, cannot be read`), and `fail`, `delay`, `observe`, `clear`
   and `clear_faults` are steps of the run. The `esp32sim_link` property's `sd_card` has `faults`,
   one entry per rule with its operations.
+
+#### Cutting the power in the middle of a write
+
+A real card that loses its power while it programs a block may hold the old block afterwards, or the
+new one, or fail to read it. A store that is meant to survive that is tested by cutting the power in
+each case. `sd_card.delay("write", ...)` keeps the card in the write long enough to cut there, and its
+`on_power_loss` says what the next boot finds of the block:
+
+| `on_power_loss` | After a cut before the delay is over |
+|---|---|
+| `"new"`, the default | The new block |
+| `"old"` | The block as it was before the write |
+| `"unreadable"` | Each read of the block fails as with `sd_card.fail("read")`, `ESP_ERR_INVALID_RESPONSE` in ESP-IDF, until the firmware has written the block again, or erased it |
+
+```python
+def test_a_power_cut_in_a_write_of_the_directory(board: Board):
+    card = board.sd_card.image(size_mb=32).build()
+    board.sd_card.insert(card)
+    (root,) = card.blocks("")  # FAT16: the fixed root region
+    board.power_on()
+    board.wait_until(board.console.line("log closed"), within=seconds(5))
+    before = card.read_bytes("LOG.TXT")  # as long as the file's directory entry says
+    held = board.sd_card.delay("write", seconds(1), count=1, blocks=root, on_power_loss="old")
+    board.wait_until(lambda: held.hits, within=seconds(5))
+    board.power_off()  # the card is still busy with the block
+    board.wait(ms(1))  # the runner applies the cut
+    (write,) = held.hits
+    assert write.power_loss == "old"
+    assert card.read_bytes("LOG.TXT") == before
+    board.power_on()
+    board.wait_until(board.console.line("log recovered"), within=seconds(5))
+```
+
+- Assert on what the lost write would have changed. Here the firmware appends to `LOG.TXT`, and the
+  directory's block gives the file its new length. `card.list_files()` returns names alone, so after
+  an append it is the same whether the old block came back or the new one stayed.
+- The card loses its power at `board.power_off()` and at `sd_card.remove()`. `board.reset()`, a reset
+  of the firmware's own and the end of the test leave the block as written.
+- The outcome holds for a cut before the delay is over. From then on the block is programmed, and the
+  card keeps the new one. Of a multiple block write only the block under way is lost, and the blocks
+  before it stay.
+- **The runner applies the cut when the board next runs.** Right after `board.power_off()` the image
+  still holds the new block and the hit's `power_loss` is still `None`. Wait first: `board.wait(ms(1))`
+  is enough, with the board off, and so is the wait after the next `board.power_on()`.
+- Make the delay longer than the wait that finds the hit. A `board.wait_until` on a function of the
+  test's, as above, looks at least every 100 ms of the board's time, so the cut comes up to 100 ms
+  after the write started.
+- `write.written` stays `True`: the card took the block. `power_loss` says that it lost it, and stays
+  `None` when it did not: after the delay, and with `"new"`.
+- Only the block being written is lost. The card does not damage others, as some real ones do, and
+  it does not leave a block half old and half new.
+- An unreadable block is the card's, not the file's. It stays so through further power cycles, and when
+  the same image goes out of the slot and in again, even if the test has rewritten the file
+  meanwhile. The image file holds the new block, so `card.read_bytes` and mtools read it, and so does
+  the firmware from a copy of the file, a clone from [`card_cache`](#keeping-a-prepared-card) included.
 
 #### Stalling a firmware that polls a slow card
 

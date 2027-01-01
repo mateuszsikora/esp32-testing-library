@@ -1652,6 +1652,7 @@ macro_rules! card_clock_test {
                     id: 1,
                     op: sd_card::Op::Read,
                     action: sd_card::Action::Delay(delay),
+                    power_loss: None,
                     blocks: None,
                     count: None,
                 });

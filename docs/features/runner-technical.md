@@ -315,21 +315,26 @@ the board's supply off
 ([protocol 5.17](../protocol.md#517-power-ext-105)), puts the card back as it was when it was
 inserted: out of SPI mode, uninitialised, CRC checking off, no erase range, `Command` phase, the
 command in progress and `out` emptied. A block in `Receiving` is dropped with its phase; every
-block written before it is in the image. A reset of the chip alone (`chip_reset`, or one the guest
-asks for) leaves the card as it is, and the host's CMD0 finds it where it was. A pending read
-response (`access`) and a busy time (`busy_until`) end with the power and survive a chip reset;
-the peer's fault rules stay through both ([below](#fault-rules)).
+block written before it is in the image, but for one still under a delay whose rule has the old
+block come back ([below](#a-write-the-power-goes-in)). `power_off` takes the cycle of the cut for
+that, and returns the block the card lost, if any. `Slot::remove` calls it too: a card taken out has
+no power. A reset of the chip alone (`chip_reset`, or one the guest asks for) leaves the card as it
+is, and the host's CMD0 finds it where it was. A pending read response (`access`) and a busy time
+(`busy`) end with the power and survive a chip reset; the peer's fault rules stay through both
+([below](#fault-rules)).
 
 #### Fault rules
 
-With `--board`, the peer's `sd_fault` and `sd_clear` ([protocol 5.20](../protocol.md#520-sd_fault-sd_clear-and-sd_op-ext-107))
-reach the slot through the run loop's input queue: `Session::apply_inputs` calls
-`Slot::install(Fault)` and `Slot::clear(Option<&[u64]>)` at the slice boundary where they come
-due, which pass them to the card in the slot, or keep them while it is empty. `Slot::remove` takes
-the rules back from the card that goes, and `Slot::insert` hands them to the next one, with the
-slot's clock: the rules are the test's, and stay until spent or cleared. A delayed read and a busy
-time are the card's own, and go with it. A `Fault` is the rule's `id`, `op` (`Op::Read`, `Op::Write`, `Op::Erase`), `action`
-(`Action::Error`, `Action::Delay(ns)` or `Action::Observe`), `blocks` (`Option<(first, last)>`) and
+With `--board`, the peer's `sd_fault` and `sd_clear`
+([protocol 5.20](../protocol.md#520-sd_fault-sd_clear-sd_op-and-sd_lost-ext-107-445)) reach the slot
+through the run loop's input queue: `Session::apply_inputs` calls `Slot::install(Fault)` and
+`Slot::clear(Option<&[u64]>)` at the slice boundary where they come due, which pass them to the card
+in the slot, or keep them while it is empty. `Slot::remove` takes the rules back from the card that
+goes, and `Slot::insert` hands them to the next one, with the slot's clock: the rules are the
+test's, and stay until spent or cleared. A delayed read and a busy time are the card's own, and end
+with its power. A `Fault` is the rule's `id`, `op` (`Op::Read`, `Op::Write`, `Op::Erase`), `action`
+(`Action::Error`, `Action::Delay(ns)` or `Action::Observe`), `power_loss` (`Option<Left>`,
+`Left::Old` or `Left::Unreadable`, for a delayed write), `blocks` (`Option<(first, last)>`) and
 `count` (`Option<u64>`, operations left). `install` appends it to `faults`; `clear` removes the ones
 with those ids, or all.
 
@@ -339,31 +344,60 @@ whose action is not `Observe` (`rposition`), and every one whose action is `Obse
 `id` and action, in their order in `faults`, which is the order the peer gave them. It counts the
 operation down in each, removes a rule when its count reaches 0, adds to `stats.faults` when a
 rule that fails or delays met it and to `stats.observed` when one or more that observe did.
-`Met::action` is the action of the rule that fails or delays, if any: what the card does. An
-`Observe` rule never takes an operation away from a rule that fails or delays it, whichever was
-given last, and changes nothing the card sends or when: the bytes and the image are those of the
-card without it (`a_rule_that_observes_changes_nothing_and_reports_what_it_meets`). The operations
-and where they ask:
+`Met::action` is the action of the rule that fails or delays, if any: what the card does, and
+`Met::power_loss` that rule's `id` and `power_loss`, if it has one. An `Observe` rule never takes an
+operation away from a rule that fails or delays it, whichever was given last, and changes nothing
+the card sends or when: the bytes and the image are those of the card without it
+(`a_rule_that_observes_changes_nothing_and_reports_what_it_meets`). The operations and where they
+ask:
 
 | Operation | Where | With `Error` | With `Delay(ns)` |
 |---|---|---|---|
 | Read | `start_read(lba)`: CMD17, CMD18's first block, and `next_block` for each next one, which `exchange` does not call for a byte of a command, so that a CMD12 begins no block and meets no rule | sets `access` to send `ReadResponse::EccError` (`0x04`) after 1 ms and stops CMD18 from advancing (`Phase::Command`) | sets `access = (now + cycles(ns), ReadResponse::Block(lba))`; `next_block` reads and queues the block once `now` has reached it, and `out` stays empty, so MISO reads 0xff, until then |
-| Write | `block_in`, after the CRC and range checks | data response `0x0d`, the image not written | the block is written, then `busy_until = now + cycles(ns)` if it was accepted |
-| Erase | CMD38, over `lo..=hi` | none: the protocol refuses it | the range is erased, then `busy_until` as for a write |
+| Write | `block_in`, after the CRC and range checks | data response `0x0d`, the image not written | the block is written (`write_block`), then `busy = Busy { until: now + cycles(ns), programming }` if it was accepted |
+| Erase | CMD38, over `lo..=hi` | none: the protocol refuses it | the range is erased, then `busy` as for a write, with nothing in `programming` |
 
 With `Observe` alone, or no rule, each goes on as the card always does: the read queues its block,
-the write and the erase go to the image.
+the write and the erase go to the image. The read of a block that a power cut left unreadable is the
+exception in each column, and with no rule: it ends in the error token
+([below](#a-write-the-power-goes-in)).
 
-`exchange` checks `busy_until` when `out` is empty: while `now` is before it, it returns `0x00`
-(`BUSY`) and drops the byte that came in, so a command sent meanwhile is not heard; once `now` has
-reached it, it clears it. A card not selected returns 0xff from `transfer` before `exchange`, as
-before. Every command clears `access` along with `out`, as it ends a read under way.
+`exchange` checks `busy_until()`, the `until` of `busy` while `now` is before it, when `out` is empty:
+until then it returns `0x00` (`BUSY`) and drops the byte that came in, so a command sent meanwhile is
+not heard; once `now` has reached it, it clears `busy`. A card not selected returns 0xff from
+`transfer` before `exchange`, as before. Every command clears `access` along with `out`, as it ends
+a read under way.
 
 `now` is the card's clock, in bus cycles: `SocketBoard::tick(cycle)` passes [the board's
 clock](#the-boards-clock) through `Slot::advance` to `SdCard::advance`. At the register write that
 starts a transaction (`run_gp_spi`, `esp32/src/bus.rs:395-398`; `deliver_spi2_transfer`,
 `esp32c3/src/bus.rs:247-252`) `now` is `bus.cycles`. `CardBoard`, without `--board`, keeps no clock:
 no rule can reach its card.
+
+#### A write the power goes in
+
+For a rule with `power_loss`, `write_block` keeps what a power cut undoes, in the write's `Busy`, as
+`Programming`: the rule's `id`, the block and an `Undo`. For `Left::Old` it reads the block before it
+overwrites it, and refuses the write, with the image as it was, when that read fails; the 512 bytes
+stay in `Undo::Old` until the busy time is over. For `Left::Unreadable`, and without `power_loss`, it
+reads nothing first. So the image holds the new block from the data response on in every case, and
+only a cut touches it again.
+
+`SdCard::power_off(cycle)` compares `Busy::until` with the cut's `cycle`, not with `now`, which is the
+clock of the board's last tick, and takes the block as programmed once `cycle` has reached it. A
+chip reset and the end of the run call neither it nor `lose`. Before the end, `lose` writes the old
+bytes back, or adds the block to `unreadable`, a set of block numbers. An old block that was in that
+set before the write goes back into it. It returns a `Lost` (`fault`, `block`, `left`), or `None` when
+the image refuses the old bytes, counted in `stats.errors`. `start_read` answers a block in
+`unreadable` as an injected failure, `ReadResponse::EccError` after the longer of 1 ms and the delay
+of the rule it met, whatever rule that is; `write_block` and CMD38 take the blocks they have written
+out of the set. The image file holds the new block all the while.
+
+The set stays with the card through `power_off`. `Slot::remove` keeps it under the image's name
+(`Slot::unreadable`), and `insert` gives it to the next card of that name, so another card does not
+get it. The session puts each `Lost` on `pending` as `Item::SdLost` at the cut's cycle, in
+`Session::power_off` after the slice's own records, and in `change_card` before the `Item::SdCard`;
+`process_pending` sends it as `sd_lost`.
 
 #### The board's clock
 
@@ -407,12 +441,14 @@ another rule fails gets `false`, as that one does.
 `Slot` holds the wiring, the card (`Option<SdCard>`) and the image's name as the run gave it.
 `insert(image, store)` refuses a slot that holds a card (`the slot holds {held} already`) and a
 store `SdCard::new` refuses, and leaves the slot as it was; `insert_file(image)` opens the file
-first, so an error opening it comes back as `io::Error`'s text. `remove()` drops the card, which
-closes its file, and returns false for an empty slot. A card dropped mid-transfer takes its
-`phase` and `out` with it: a block in `Receiving` is never written, and every block it answered
-`DATA_ACCEPTED` for was written before the answer. The next card is a fresh `SdCard::new`, in SD
-mode (`spi` false) and not `ready`. `stats()` adds the counts of the cards that left (`retired`)
-to the current card's; `inserted` and `removed` count the peer's changes.
+first, so an error opening it comes back as `io::Error`'s text. `remove(cycle)` ends the card's power
+there and drops it, which closes its file, and returns a `Removed`, the image's name and the block
+lost, or `None` for an empty slot. A card dropped mid-transfer takes its `phase` and `out` with it:
+a block in `Receiving` is never written, and every block it answered `DATA_ACCEPTED` for was written
+before the answer, and stays unless the card [lost it with its power](#a-write-the-power-goes-in).
+The next card is a fresh `SdCard::new`, in SD mode (`spi` false) and not `ready`. `stats()` adds the
+counts of the cards that left (`retired`) to the current card's; `inserted` and `removed` count the
+peer's changes.
 
 #### A guest that polls a delayed card
 
@@ -421,10 +457,10 @@ through it ([decision](../decisions/runner.md#a-guest-that-polls-a-slow-sd-card-
 Four parts do it:
 
 1. **The card says that it was only polled.** `SdCard::transfer` asks `held` of every byte: the cycle the card
-   answers at, if all it has for the byte is busy (`busy_until`) or idle (`access`, a read's data or error token not
-   due) and the byte is none it would hear as a command. When that is so of the whole transaction, MISO is routed and
-   the master reads, `waiting_until` gives the cycle until the next transaction. The 1 ms a failed read
-   takes to its token is a wait like a delay's.
+   answers at, if all it has for the byte is busy (`busy_until()`) or idle (`access`, a read's data
+   or error token not due) and the byte is none it would hear as a command. When that is so of the
+   whole transaction, MISO is routed and the master reads, `waiting_until` gives the cycle until the
+   next transaction. The 1 ms a failed read takes to its token is a wait like a delay's.
 2. **`CardWait` decides.** `SocketBoard::spi_transfer_pins` hands `CardWait::poll` the transaction's time and that
    cycle. A poll of the same wait as the last one, at most `LIMIT`, 2400 CPU cycles, after it, the stalls since
    left out, asks for a stall, and the board for the end of the slice (`EventStop::stop`), which comes with the round.
@@ -570,9 +606,9 @@ the block point before the turn
 With `--sd-spi`, `Session::take_turn` queues each `sd_card` as `Input::SdCard(image)` (a
 protocol error without the slot), and `apply_inputs` hands it to `change_card` when it comes due,
 at a slice boundary: `Slot::insert_file` or `Slot::remove`, the `SD card in`, `out` or `refused`
-line on stderr, and an `Item::SdCard { cycle, image, error }` on `pending`, which
-`process_pending` sends as `sd_card_ack` in its `t` order, with no `seq`
-([protocol 5.19](../protocol.md#519-sd_card-and-sd_card_ack-ext-106)).
+line on stderr, and an `Item::SdCard { cycle, image, error }` on `pending`, after the `Item::SdLost`
+of a block the removal lost, which `process_pending` sends as `sd_card_ack` in its `t` order, with
+no `seq` ([protocol 5.19](../protocol.md#519-sd_card-and-sd_card_ack-ext-106)).
 
 With `--flash-out`, `Options.flash_out` is the path. `Session::take_turn` answers `flash_dump` where
 it reads it, without queueing anything: `write_whole` writes `Guest::flash` to `PATH.partial` and
@@ -983,20 +1019,20 @@ specifies it:
 
    `apply_inputs` also takes the peer's `power` and `chip_reset`
    ([protocol 5.17 and 5.18](../protocol.md#517-power-ext-105)). `power` off (`power_off`)
-   collects what the guest did, sets `off`, calls `SdCard::power_off` on the card in
-   `Options::card`, forgets the access point, and queues the routes and the pins as the chip
-   leaves them: while `off`, `routes` reads no UART routed and `pads` no pad driven, whatever the
-   machine's registers hold. `power` on and `chip_reset` (`power_on_reset`) clear `off`, call
-   `Guest::power_on_reset`, put a fresh access point on the air when the peer has it on (or
-   forget it), and queue the `reset` and what follows it as for `Stop::SwReset`. A `chip_reset`
-   while `off`, and a `power` to the state the supply is in, do nothing. After any of them
-   `boundary` goes round again before the guest runs: the `reset` sets the block point, and with a
-   latency of 0 the peer's turn at the reset's own `t` comes before the guest's next instruction.
-   While `off`, the loop calls `idle_until` instead of `run_until`, with a slice end that leaves
-   out the next whole millisecond, so that an hour without power is a few slices; `deliver` drops
-   the bytes it paces, as `unrouted_rx`, without handing them to the machine, and `deliver_eth`
-   the frames, as `eth_rx_dropped`; `switch_access_point` only sets `ap_on`, which the power-on
-   reset then follows.
+   collects what the guest did, sets `off`, calls `Slot::power_off` on the slot in
+   `Options::card`, queues the block the card lost, if any, forgets the access point, and queues the
+   routes and the pins as the chip leaves them: while `off`, `routes` reads no UART routed and
+   `pads` no pad driven, whatever the machine's registers hold. `power` on and `chip_reset`
+   (`power_on_reset`) clear `off`, call `Guest::power_on_reset`, put a fresh access point on the air
+   when the peer has it on (or forget it), and queue the `reset` and what follows it as for
+   `Stop::SwReset`. A `chip_reset` while `off`, and a `power` to the state the supply is in, do
+   nothing. After any of them `boundary` goes round again before the guest runs: the `reset` sets
+   the block point, and with a latency of 0 the peer's turn at the reset's own `t` comes before the
+   guest's next instruction. While `off`, the loop calls `idle_until` instead of `run_until`, with a
+   slice end that leaves out the next whole millisecond, so that an hour without power is a few
+   slices; `deliver` drops the bytes it paces, as `unrouted_rx`, without handing them to the
+   machine, and `deliver_eth` the frames, as `eth_rx_dropped`; `switch_access_point` only sets
+   `ap_on`, which the power-on reset then follows.
 
    While the chip is in a deep sleep the loop steps through (`Guest::sleeps_through`), `slice_end`
    leaves out the next whole millisecond and the `latency` bound, and the loop calls
@@ -1662,7 +1698,8 @@ The command line and the usage text: [runner-user.md](runner-user.md#run-an-imag
     has no esp_bt_controller_init, nothing to stop` for an ELF without it
   - `esp32tl-runner: chip reset at {seconds:.6} s, cause {cause:#x}`
   - `esp32tl-runner: SD card: reading block {lba}: {error}`, `writing block {lba}: {error}` and
-    `erasing blocks {lo} to {hi}: {error}`, when the image file fails
+    `erasing blocks {lo} to {hi}: {error}`, when the image file fails, and
+    `putting block {block} back: {error}`, when it does at a power cut
   - `esp32tl-runner: SD card out at {seconds:.6} s: {image}`, `esp32tl-runner: SD card in at
     {seconds:.6} s: {image} ({KiB} KiB, write-through)` and `esp32tl-runner: SD card refused at
     {seconds:.6} s: {image}: {error}`, as the peer's `sd_card` comes due
@@ -2184,9 +2221,16 @@ and in `tests/test_runner_link.py` against the real binary. The rest:
   `every_rule_that_observes_an_operation_reports_it_beside_the_one_that_acts`, a write met by two
   rules that observe and one that fails it, each with its own report in the order given, an
   observer given after the error that does not take the write away from it, counts spent per rule,
-  and a delay under an observer.
+  and a delay under an observer. What a cut leaves of a delayed write: the old block inside the
+  delay, up to its last cycle, and the new one from its end on, with no transaction since the write;
+  the new one without `power_loss`; the last block of a CMD25 alone; a delayed erase after a write,
+  which loses nothing; an unreadable block through another cut, in a CMD18, over a failed write, a
+  good one and an erase, and read under a delay; an old block that was unreadable; a card taken out
+  and put back, and another in between; and an image that refuses the write, the read of the old
+  block or its return.
 - `runner/src/protocol/tests.rs` also parses `sd_fault` and `sd_clear`, refuses each `sd_fault`
-  5.20 does not allow with its message, and writes `sd_op` for an error, a delay and an observe.
+  5.20 does not allow with its message, and writes `sd_op` for an error, a delay and an observe, and
+  `sd_lost` for both outcomes.
 - `runner/src/socket_board/tests.rs`: what `SocketBoard` records: every UART byte, and only the
   GPIO changes of watched pins, enable-only changes included; and the peer's levels and releases
   it hands the chip, in order, with `input_levels` after them; which records ask for the slice's end
@@ -2357,6 +2401,9 @@ and in `tests/test_runner_link.py` against the real binary. The rest:
   `a_chip_reset_preserves_the_pending_sd_error_and_its_deadline` starts a failed read at
   0.5 ms and resets the chip at 1 ms. Without CMD0, the host still reads `0xff` one cycle
   before the original deadline and receives `0x04` at 1.5 ms.
+  `a_power_cut_inside_a_delayed_write_goes_out_as_sd_lost` cuts the power inside and after the delay
+  of a write the guest never polls for, resets the chip inside it, and does both, and
+  `a_block_lost_by_a_removal_goes_out_before_the_slot_is_empty` takes the card out.
   `sd_fault_and_sd_clear_need_the_slot_and_an_id_is_used_once` checks both messages without
   `--sd-spi` and a repeated rule id.
 
@@ -2391,16 +2438,17 @@ backend: a failed read and a failed write, a write busy within ESP-IDF's timeout
 it, with the firmware's timeouts on the board's clock; `tests/test_sdspi.py`, reads held on that
 clock, a slow and a failed read that fail the mount, and rules that outlast a power cycle and a chip
 reset, and on the S3, the C3 and the C6 a rule of each kind; `tests/test_sd_remount.py`, a rule that
-stays through a change of card. An erase rule and a multiple block operation on a real image are not
-covered: what `sdspi` clocks around a CMD18 comes from its source at ESP-IDF v5.3.6, in the unit
-test above. `tests/test_http_request.py` runs the real binary with `--wifi` on ESP-IDF's
-`http_request` example, through the backend and the harness's network: a fetch, a rejoin after the
-access point goes off and comes back, no access point, a wrong passphrase. It checks no runner line
-either; the `Wi-Fi` lines on stderr, the `--wifi-nearby` networks in a real scan, frames dropped by
-the relay or the receive ring, and an access point that leaves during a chip reset are not covered.
-No test runs the real binary with `--bt`: at esp32sim's pin the Classic firmware the harness's
-controller (the `bt` fixture, [bluetooth-peer-technical.md](bluetooth-peer-technical.md)) is for
-cannot enable its controller (above). The `Bluetooth controller` line on stderr is not covered.
+stays through a change of card, and the power cut in a delayed write, with what the next boot
+reads. An erase rule and a multiple block operation on a real image are not covered: what `sdspi`
+clocks around a CMD18 comes from its source at ESP-IDF v5.3.6, in the unit test above.
+`tests/test_http_request.py` runs the real binary with `--wifi` on ESP-IDF's `http_request` example,
+through the backend and the harness's network: a fetch, a rejoin after the access point goes off and
+comes back, no access point, a wrong passphrase. It checks no runner line either; the `Wi-Fi` lines
+on stderr, the `--wifi-nearby` networks in a real scan, frames dropped by the relay or the receive
+ring, and an access point that leaves during a chip reset are not covered. No test runs the real
+binary with `--bt`: at esp32sim's pin the Classic firmware the harness's controller (the `bt`
+fixture, [bluetooth-peer-technical.md](bluetooth-peer-technical.md)) is for cannot enable its
+controller (above). The `Bluetooth controller` line on stderr is not covered.
 
 ## See also
 

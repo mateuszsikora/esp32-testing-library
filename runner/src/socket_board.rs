@@ -10,8 +10,9 @@
 //! `take_edges` and `released_inputs`. With `--sd-spi`, the SD card slot is on its pins as well: the
 //! card in it answers the chip's SPI transactions in the board, which gives it the board's clock
 //! (`tick`) for the delays of the peer's fault rules. Of the card, only the peer's `sd_card`,
-//! `sd_fault` and `sd_clear` and the runner's `sd_card_ack` and `sd_op` go on the socket; an `sd_op`
-//! is recorded after the transaction it happened in.
+//! `sd_fault` and `sd_clear` and the runner's `sd_card_ack`, `sd_op` and `sd_lost` go on the socket;
+//! an `sd_op` is recorded after the transaction it happened in, and an `sd_lost` comes from the run
+//! loop, which cuts the card's power.
 //!
 //! The board's clock is the bus cycle of the last tick of the devices. esp32sim gives it in two
 //! callbacks, and no single one comes at every such tick of every chip: `advance_to` does not on the

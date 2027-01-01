@@ -899,10 +899,17 @@ a wait, which the report and `board.properties()["sd_card"]` show as not reached
 holding the first card. `test_a_slot_empty_at_power_on_takes_a_card_later` powers on with an
 empty slot, waits for `no card`, and inserts one.
 `test_a_card_swapped_with_the_supply_off_is_the_one_the_next_boot_finds` swaps the card between
-`board.power_off()` and `board.power_on()`. `test_a_card_the_runner_cannot_open_ends_the_run`
-runs, through `pytester`, a test that inserts a card, deletes its image and waits: the wait raises
-`RunEnded` with `sd_card: the runner refused the card at T ns: PATH: No such file or directory
-(os error 2)`.
+`board.power_off()` and `board.power_on()`.
+`test_the_next_boot_reads_what_a_power_cut_left_of_the_directory` delays the write of the root
+directory's block that gives the file its new length, cuts the power in it or after it, and reads
+from `LOG.TXT` which length the next boot appended at;
+`test_a_card_taken_out_in_the_middle_of_a_write_holds_the_old_block` takes the card out there; and
+`test_a_block_a_power_cut_left_unreadable_fails_until_the_firmware_writes_it` has the file's first
+block unreadable, so that each append fails with `write failed (I/O error)`, until the test deletes
+the file and the firmware creates it again in the same block.
+`test_a_card_the_runner_cannot_open_ends_the_run` runs, through `pytester`, a test that inserts a
+card, deletes its image and waits: the wait raises `RunEnded` with
+`sd_card: the runner refused the card at T ns: PATH: No such file or directory (os error 2)`.
 
 ## `mqtt_session`
 

@@ -31,7 +31,8 @@
 //! turns and inputs keep their times.
 //!
 //! With `--sd-rw` the peer's fault rules go to the SD card when they come due (`sd_fault`,
-//! `sd_clear`), and what they did comes back through the board's log (`sd_op`). With `--sd-stall` a
+//! `sd_clear`), and what they did comes back through the board's log (`sd_op`); what a power cut or
+//! a removal made of a write one of them delayed goes out at the cut (`sd_lost`). With `--sd-stall` a
 //! guest that polls a card one of them delays runs nothing until the card can answer
 //! (`Session::stall_for_card`).
 //!
@@ -509,6 +510,11 @@ enum Item {
         cycle: u64,
         data: Vec<u8>,
     },
+    /// The card lost its power at `cycle`, in the middle of a write whose rule says what is left.
+    SdLost {
+        cycle: u64,
+        lost: sd_card::Lost,
+    },
     /// What the slot holds after the peer's `sd_card`, applied at `cycle`, and why it was
     /// refused, if it was.
     SdCard {
@@ -549,6 +555,7 @@ impl Item {
             | Item::Eth { cycle, .. }
             | Item::Hci { cycle, .. }
             | Item::StreamConsole { cycle, .. }
+            | Item::SdLost { cycle, .. }
             | Item::SdCard { cycle, .. }
             | Item::Uptime { cycle, .. }
             | Item::Sleep { cycle, .. }
@@ -1249,7 +1256,10 @@ impl<'a, G: Guest, L: Link> Session<'a, G, L> {
             ns(cycle) as f64 / 1e9
         );
         if let Some(card) = &self.opts.card {
-            card.borrow_mut().power_off();
+            let lost = card.borrow_mut().power_off(cycle);
+            if let Some(lost) = lost {
+                self.pending.push_back(Item::SdLost { cycle, lost });
+            }
         }
         if let Some(devices) = &self.opts.i2c {
             for device in &mut devices.borrow_mut().devices {
@@ -1549,6 +1559,11 @@ impl<'a, G: Guest, L: Link> Session<'a, G, L> {
                 } => {
                     self.close_open()?;
                     self.send(&protocol::i2c_set_ack(t, sda, scl, address, applied))?;
+                }
+                Item::SdLost { lost, .. } => {
+                    // not an event: nothing answers it
+                    self.close_open()?;
+                    self.send(&protocol::sd_lost(t, &lost))?;
                 }
                 Item::SdCard { image, error, .. } => {
                     // not an event: nothing answers it
@@ -2154,7 +2169,8 @@ impl<'a, G: Guest, L: Link> Session<'a, G, L> {
     /// Takes the card out of the slot, or puts one holding `image` in, at `now`; what the slot
     /// holds then goes to the peer in its order (`sd_card_ack`). A card for a slot that holds one
     /// already, or one whose image cannot be opened or is not a card's size, is refused, and the
-    /// slot stays as it was; taking the card out of an empty slot changes nothing.
+    /// slot stays as it was; taking the card out of an empty slot changes nothing. A block the card
+    /// loses by being taken out goes to the peer before the slot's state (`sd_lost`).
     fn change_card(&mut self, now: u64, image: Option<String>) {
         let Some(slot) = &self.opts.card else {
             return;
@@ -2162,6 +2178,7 @@ impl<'a, G: Guest, L: Link> Session<'a, G, L> {
         self.shared.borrow_mut().card_wait.forget();
         let mut slot = slot.borrow_mut();
         let at = ns(now) as f64 / 1e9;
+        let mut lost = None;
         let error = match &image {
             Some(image) => match slot.insert_file(image) {
                 Ok(len) => {
@@ -2178,19 +2195,22 @@ impl<'a, G: Guest, L: Link> Session<'a, G, L> {
                 }
             },
             None => {
-                let held = slot.image().map(str::to_string);
-                if slot.remove() {
+                if let Some(removed) = slot.remove(now) {
                     slot.removed += 1;
                     eprintln!(
                         "esp32tl-runner: SD card out at {at:.6} s: {}",
-                        held.unwrap_or_default()
+                        removed.image
                     );
+                    lost = removed.lost;
                 }
                 None
             }
         };
         let image = slot.image().map(str::to_string);
         drop(slot);
+        if let Some(lost) = lost {
+            self.pending.push_back(Item::SdLost { cycle: now, lost });
+        }
         self.pending.push_back(Item::SdCard {
             cycle: now,
             image,

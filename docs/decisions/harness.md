@@ -1574,7 +1574,7 @@ session's, though the operations do work on the running test's board.
 
 ## The test makes the SD card fail, slow down or only be watched with sd_card.fail, sd_card.delay and sd_card.observe
 
-Status: decided (#107), observe added (#260)
+Status: decided (#107), observe added (#260), on_power_loss added (#445)
 
 `sd_card.fail(op, *, count=None, blocks=None)` and `sd_card.delay(op, by, *, count=None,
 blocks=None)` give the runner's card a rule from the board's current instant on, before power-on
@@ -1606,6 +1606,14 @@ a delay; the names `watch` and `record`, because `observe` is the action on the 
 report as well; letting a rule that observes take part in "the one given last applies", because
 then one given after a `fail` would stop the failure; and giving an operation's hit to the first
 rule alone, because each rule's `hits` and `count` would then depend on the others.
+
+`sd_card.delay("write", by, on_power_loss=...)` (#445), `"new"`, `"old"` or `"unreadable"`, says what the
+card holds of the block when it loses its power before the delay is over
+([why these three](runner.md#a-power-cut-in-a-delayed-write-leaves-what-the-rule-says)). It is an
+argument of `delay`, because only a write the test holds open has an instant to cut the power at.
+That the block was lost is `FaultedOperation.power_loss`, set on the hit the test may hold already,
+and on that of a rule that observes the write; `written` keeps its meaning, whether the card took the
+block.
 
 ## Inserting and removing the SD card while the firmware runs is postponed
 

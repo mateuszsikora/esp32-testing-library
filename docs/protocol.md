@@ -19,20 +19,20 @@ Who implements what: the runner side in #11 (M1: UART, `reset`, `uart_cfg`, `war
 issue of its own, opened when an example needs an analog pin. Wall time under `--realtime`, for a
 real device at the far end of a route (section 12), came with #28. #105 adds `power` and
 `chip_reset`, the board's supply and the chip's EN pin, on both sides, #107 the SD card's fault
-rules, `sd_fault`, `sd_clear` and `sd_op` (#260 the `observe` action), #131 `flash_dump` and
-`flash_dump_ack`, a read of the flash in a turn, #34 `hci_tx` and `hci_rx`, the guest's Bluetooth
-HCI with `--bt`, #245 `uptime`, where each boot's `esp_timer` counts zero on the socket's clock
-(5.24), #261 the `hint` of `reset`, the register ESP-IDF's `esp_reset_reason()` reads at the next
-boot (5.5), and #278 `flash_write` and `flash_write_ack`, a write of the flash in a turn with the
-board's supply off (5.25), and #308 `sleep`, when each boot went into deep sleep and what it armed
-to wake it (5.26). #378 adds `i2c_set`, `i2c_set_ack`, `i2c_write` and `i2c_read`, the register devices of
-`--i2c-device` on the chip's I2C buses (5.27). #379 adds `lcd_frame`, `lcd_read` and `lcd_read_ack`, the
-frames of the ESP32-S3's RGB panel and their pixels on request (5.28). `wifi_sta` switches the
-virtual station of `--wifi-sta` beside the access point of `--wifi` (5.29). #441 adds
-`stats.sd_stall`, how often and for how long `--sd-stall` stalled the guest (5.9). `console_rx` and
-`stats.console_rx_lost` are the console on the chip's USB-Serial/JTAG controller, with
-`--console-port usb`, and since #233 on UART0 of the ESP32-P4 and the ESP32-S31, whose UARTs have no
-pins in esp32sim (5.23).
+rules, `sd_fault`, `sd_clear` and `sd_op` (#260 the `observe` action, #445 `power_loss` and
+`sd_lost`), #131 `flash_dump` and `flash_dump_ack`, a read of the flash in a turn, #34 `hci_tx` and
+`hci_rx`, the guest's Bluetooth HCI with `--bt`, #245 `uptime`, where each boot's `esp_timer` counts
+zero on the socket's clock (5.24), #261 the `hint` of `reset`, the register ESP-IDF's
+`esp_reset_reason()` reads at the next boot (5.5), and #278 `flash_write` and `flash_write_ack`, a
+write of the flash in a turn with the board's supply off (5.25), and #308 `sleep`, when each boot
+went into deep sleep and what it armed to wake it (5.26). #378 adds `i2c_set`, `i2c_set_ack`,
+`i2c_write` and `i2c_read`, the register devices of `--i2c-device` on the chip's I2C buses (5.27).
+#379 adds `lcd_frame`, `lcd_read` and `lcd_read_ack`, the frames of the ESP32-S3's RGB panel and
+their pixels on request (5.28). `wifi_sta` switches the virtual station of `--wifi-sta` beside the
+access point of `--wifi` (5.29). #441 adds `stats.sd_stall`, how often and for how long `--sd-stall`
+stalled the guest (5.9). `console_rx` and `stats.console_rx_lost` are the console on the chip's
+USB-Serial/JTAG controller, with `--console-port usb`, and since #233 on UART0 of the ESP32-P4 and
+the ESP32-S31, whose UARTs have no pins in esp32sim (5.23).
 
 ## 1. Transport
 
@@ -170,6 +170,7 @@ seen exactly the events up to the block point, however the emulator schedules it
 | runner → harness | `hci_tx` *ext* | `seq`, `t`, `data` | #34 |
 | runner → harness | `sd_card_ack` *ext* | `t`, `image`, `error` | #106 |
 | runner → harness | `sd_op` *ext* | `t`, `fault`, `op`, `blocks`, `action`, `delay`, `written` | #107 |
+| runner → harness | `sd_lost` *ext* | `t`, `fault`, `block`, `left` | #445 |
 | runner → harness | `i2c_write` *ext* | `t`, `sda`, `scl`, `address`, `register`, `data` | #378 |
 | runner → harness | `i2c_read` *ext* | `t`, `sda`, `scl`, `address`, `register`, `data` | #378 |
 | runner → harness | `lcd_frame` *ext* | `t`, `width`, `height`, `digest` | #379 |
@@ -191,7 +192,7 @@ seen exactly the events up to the block point, however the emulator schedules it
 | harness → runner | `power` *ext* | `t`, `on` | #105 |
 | harness → runner | `chip_reset` *ext* | `t` | #105 |
 | harness → runner | `sd_card` *ext* | `t`, `image` | #106 |
-| harness → runner | `sd_fault` *ext* | `t`, `id`, `op`, `action`, `delay`, `count`, `blocks` | #107 |
+| harness → runner | `sd_fault` *ext* | `t`, `id`, `op`, `action`, `delay`, `count`, `blocks`, `power_loss` | #107, #445 |
 | harness → runner | `sd_clear` *ext* | `t`, `ids` | #107 |
 | harness → runner | `i2c_set` *ext* | `t`, `sda`, `scl`, `address`, `register`, `data` | #378 |
 | runner → harness | `i2c_set_ack` *ext* | `t`, `sda`, `scl`, `address`, `applied` | #378 |
@@ -220,9 +221,9 @@ the version originally stayed 1 for the same reason: the runner sends `sd_card_a
 peer's `sd_card`, so a peer that never sends it never sees one; without `--sd-spi`, `sd_card` is a
 protocol error.
 
-The SD card's messages (`sd_fault`, `sd_clear`, `sd_op`) pass only on a run started with `--sd-spi`;
-without it `sd_fault` and `sd_clear` are protocol errors. The runner sends `sd_op` only for a rule
-the peer gave. The version originally stayed 1
+The SD card's messages (`sd_fault`, `sd_clear`, `sd_op`, `sd_lost`) pass only on a run started with
+`--sd-spi`; without it `sd_fault` and `sd_clear` are protocol errors. The runner sends `sd_op` only
+for a rule the peer gave, and `sd_lost` only for one with `power_loss`. The version originally stayed 1
 ([decision](decisions/runner.md#the-sd-cards-fault-messages-keep-protocol-version-1)).
 
 `flash_dump` and `flash_dump_ack` (5.21) originally left the version at 1: the runner sends the answer only
@@ -276,8 +277,9 @@ it ignores (section 2). The console's output keeps its message, `console` (5.7)
 **Events** are the runner messages that carry `seq`: `uart_tx`, `uart_cfg`, `gpio_out`, `reset`,
 `eth_tx`, `hci_tx` and `wifi_link`. They are what a peer may answer, so they set the block point (rule 1). `seq`
 is one counter over all seven, starting at 1 and growing by 1. `sync`, `console`, `warn`,
-`sd_card_ack`, `sd_op`, `i2c_set_ack`, `i2c_write`, `i2c_read`, `lcd_frame`, `lcd_read_ack`, `flash_dump_ack`, `flash_write_ack`, `uptime`,
-`sleep` and `stats` carry no `seq` and ask for nothing.
+`sd_card_ack`, `sd_op`, `sd_lost`, `i2c_set_ack`, `i2c_write`, `i2c_read`, `lcd_frame`,
+`lcd_read_ack`, `flash_dump_ack`, `flash_write_ack`, `uptime`, `sleep` and `stats` carry no `seq`
+and ask for nothing.
 
 ### 5.1 `hello`
 
@@ -620,7 +622,7 @@ cycles included:
   one delay can take many, and a delay that is over before the guest polls a second time takes none;
 - `ns`: how long they took in all, in emulated nanoseconds.
 
-Both are 0 when the runner never stalled the guest, as when no rule delayed or failed an operation, or under
+Both are 0 when the runner never stalled the guest, as when no operation was delayed and no read failed, or under
 `--realtime` ([when it does not](features/runner-user.md#a-guest-that-polls-a-delayed-card)). They are the numbers
 of the runner's `SD card: the guest stalled` line on stderr, and for one image and one schedule of inputs the same on
 every run. `BoardLink` puts them in the test report as the line `SD card stall:`.
@@ -883,11 +885,12 @@ that come due while the supply is off, those of a `uart_rx` still being paced in
 dropped as `unrouted_rx` (5.8). Levels the peer drives stay driven, and the chip has them when it
 comes back. A card in the slot of `--sd-spi` loses its power: it leaves SPI mode and forgets its
 initialisation, and a block it had not received whole is lost; the blocks it took are in the
-image already. With `--wifi`, the station leaves the air without a word, the access point forgets
-it at once, and `eth_rx` frames that come due while the supply is off are dropped
-(`stats.wifi.eth_rx_dropped`). A `wifi_ap` while the supply is off only records whether the
-access point is on the air: there is no station to deauthenticate, and the power-on reset puts it
-on the air, or leaves it off, as the peer last switched it.
+image already. Only the block of a write still busy with the delay of a rule with `power_loss` is
+not left as written, and an `sd_lost` says so (5.20). With `--wifi`, the station leaves the air
+without a word, the access point forgets it at once, and `eth_rx` frames that come due while the
+supply is off are dropped (`stats.wifi.eth_rx_dropped`). A `wifi_ap` while the supply is off only
+records whether the access point is on the air: there is no station to deauthenticate, and the
+power-on reset puts it on the air, or leaves it off, as the peer last switched it.
 
 On: a power-on reset of the chip, then `reset` with cause 1 (5.5), and what follows a reset. The
 chip starts as at the start of the run, but for its flash:
@@ -999,14 +1002,19 @@ What the slot does, in `runner/src/sd_card.rs` (`Slot`):
 - **An empty slot**, and a card that is not selected or whose MISO is not routed to the master,
   gives the chip 0xff for every byte: the line's pull-up. A host waiting for an R1, a data token or
   a data response times out; one polling for the end of a busy time (MISO low) sees it at once.
-- **Taking the card out** closes its image. Every block the card answered `0x05` (data accepted)
-  for is in the image already, since the card writes through; a block still coming in, the rest of
-  a multiple block write and a read in progress are dropped. Nothing the firmware had not finished
-  is written for it, so a file system on the image is as the firmware left it at that instant,
-  which need not be consistent.
+- **Taking the card out** ends its power and closes its image. Every block the card answered `0x05`
+  (data accepted) for is in the image already, since the card writes through, but for one still busy
+  with the delay of a rule with `power_loss` "old": the old block is back in the image before it
+  is closed, and the `sd_lost` (5.20) comes before the `sd_card_ack`. A block still coming in, the
+  rest of a multiple block write and a read in progress are dropped. Nothing the firmware had not
+  finished is written for it, so a file system on the image is as the firmware left it at that
+  instant, which need not be consistent.
 - **A card that goes in** starts as a card just powered: in SD mode, answering nothing until a
   CMD0 with its CS low, then idle until the host initialises it again (CMD8, ACMD41). Its CID and
   CSD come from the image's size, as at power-on, so two images of one size read as the same card.
+  The blocks a loss of power left unreadable (5.20) are the card's, which the slot knows by its
+  `image`: they are unreadable again when a card with the same `image` goes back in, and no other
+  card has them.
 - A chip reset changes nothing in the slot: the card keeps its state until CMD0 (5.5).
 - **With the supply off** (5.17) the slot still changes: an `sd_card` is applied at its time like
   any input, and acknowledged. The card in the slot has lost its power, and one put in meanwhile
@@ -1015,18 +1023,21 @@ What the slot does, in `runner/src/sd_card.rs` (`Slot`):
 The runner's line at the end of the run counts the commands and blocks of every card the slot
 held, and, when the peer changed the card, how many went in and came out.
 
-### 5.20 `sd_fault`, `sd_clear` and `sd_op` *ext* (#107)
+### 5.20 `sd_fault`, `sd_clear`, `sd_op` and `sd_lost` *ext* (#107, #445)
 
 ```json
 {"type": "sd_fault", "t": 2500000000, "id": 1, "op": "write", "action": "error", "count": 1}
 {"type": "sd_fault", "t": 3000000000, "id": 2, "op": "read", "action": "delay",
  "delay": 50000000, "blocks": [64, 127]}
 {"type": "sd_fault", "t": 3000000000, "id": 3, "op": "write", "action": "observe"}
+{"type": "sd_fault", "t": 3000000000, "id": 4, "op": "write", "action": "delay",
+ "delay": 500000000, "count": 1, "power_loss": "old"}
 {"type": "sd_clear", "t": 4000000000, "ids": [2]}
 {"type": "sd_op", "t": 3067868737, "fault": 2, "op": "read", "blocks": [100, 100],
  "action": "delay", "delay": 50000000, "written": false}
 {"type": "sd_op", "t": 3101529437, "fault": 3, "op": "write", "blocks": [541, 541],
  "action": "observe", "delay": null, "written": true}
+{"type": "sd_lost", "t": 3200000000, "fault": 4, "block": 541, "left": "old"}
 ```
 
 With `--sd-spi`, the peer can make the SD card in the slot fail or slow down at block level, or
@@ -1058,8 +1069,14 @@ input, and applies to the block operations that start once it is in place.
   card sends `0xff`, its access time (N<sub>AC</sub>). A write is busy after its data response, an
   erase after its R1: the card holds MISO at `0x00` (SD spec §7.2.4) and hears nothing that comes in,
   a command included, until the delay has passed; with CS high it lets go of MISO. A write or erase
-  is in the image from its data response or R1 on: the busy time is time only. `delay` with
-  `error` or `observe` is a protocol error (`sd_fault: an observe takes no "delay"`).
+  is in the image from its data response or R1 on: the busy time is time only, unless the card loses
+  its power in it and the rule has `power_loss`. `delay` with `error` or `observe` is a protocol error
+  (`sd_fault: an observe takes no "delay"`).
+- `power_loss`: for `op` `write` with `action` `delay` only, what the card holds of the block when
+  it loses its power before the delay is over ([below](#what-a-loss-of-power-leaves-of-a-delayed-write)):
+  `"old"`, the block as it was before the write, or `"unreadable"`. `null` or absent, the new block.
+  With another `op` or `action` it is a protocol error
+  (`sd_fault: "power_loss" goes with a delayed write only`), and so is another value.
 - `count`: how many operations the rule applies to before it is gone, over every card it meets, 1
   to 2⁶³ − 1; `null` or
   absent, every one until it is cleared.
@@ -1079,8 +1096,8 @@ it that does not start a command; a write at its data response; an erase at its 
 right after a block's CRC, as ESP-IDF's `sdspi` sends it after the last block it wants, begins no
 further block and meets no rule; a host that clocks idle bytes before its CMD12 has begun the next
 block, which counts. A rule that comes due while an operation is under way leaves it alone, and so
-does `sd_clear`. A delayed read or a busy write keeps its delay, and a pending read error
-keeps its token and deadline.
+does `sd_clear`. A delayed read or a busy write keeps its delay, the write its rule's `power_loss`
+too, and a pending read error keeps its token and deadline.
 
 The rules are the peer's and outlive the card: they stay through `power`, `chip_reset` and a change
 of card, and apply to whichever card is in the slot; one given while it is empty waits for the next.
@@ -1092,7 +1109,9 @@ CMD0 from the host cancels any pending read response.
 no rule has, one spent or cleared already among them, is no error. Into the input queue, like
 `sd_fault`.
 
-Without a rule the card is as it always was: it answers at once.
+Without a rule the card is as it always was: it answers at once, but for a block that a loss of power
+left unreadable. A read of that one gets the error token whatever the rules
+([below](#what-a-loss-of-power-leaves-of-a-delayed-write)).
 
 `sd_op`: what a rule did, one message per operation, at `t` the operation's start as above. It is
 not an event: it carries no `seq`, sets no block point and asks for no answer, and comes in `t`
@@ -1108,6 +1127,35 @@ that a rule with `error` or `delay` met as `N operations faulted`, and those tha
 with `observe` met as `N operations observed` ([runner](features/runner-user.md#what-it-prints)).
 The harness's `BoardLink` hands each `sd_op` to the SD card slot, which fails the link on a `fault`
 it never gave and on an `op`, `action` or `delay` that is not that rule's.
+
+#### What a loss of power leaves of a delayed write
+
+The card loses its power when the board's supply goes off (5.17) and when it is taken out (5.19). A
+`chip_reset` leaves it its power, and the end of the run changes nothing on the image. When the
+cycle of the cut is before the end of a write's delay, and the rule that delayed the write has a
+`power_loss`, the block is not what the guest wrote:
+
+- `"old"`: the image holds the block's 512 bytes from before the write again. A block that could not
+  be read before the write cannot be read again either.
+- `"unreadable"`: each read of the block gets the data error token `0x04` in place of its data, 1 ms
+  after the read starts or when a rule's `delay` for that read is over, whichever is later, and the
+  read ends, CMD18 included. No rule has to match that read, and one that does reports it as
+  without this. The block is readable again once the guest has written it, or erased it. Until then
+  it stays so through power cycles and while the card is out of the slot. The image file does not
+  say so: it holds the new block.
+
+A cut at the end of the delay or later leaves the new block. Of a CMD25 only the block whose busy
+time is under way is lost: the earlier ones are programmed. An erase takes no `power_loss`.
+
+`sd_lost`: a block was lost so, at `t` the cut: `fault` is the `id` of the rule, which may be spent or
+cleared by then, `block` the block, and `left` the rule's `power_loss`. Like `sd_op` it is no event:
+it carries no `seq` and comes in `t` order, after the write's `sd_op`, whose `written` stays what it
+was. There is at most one per cut, and none when the new block stays: after the delay, without
+`power_loss`, or when the image refuses the old block, which the runner says on stderr
+(`esp32tl-runner: SD card: putting block N back: ERROR`). A card that cannot read the old block from
+the image refuses the write, as it does one that the image refuses. `BoardLink` hands `sd_lost` to
+the SD card slot, which fails the link on a `fault` it never gave, a `left` that is not that rule's
+and a `block` that is not that of the last write the rule met.
 
 The card's clock is the bus's: the board gives the slot [its
 clock](features/runner-technical.md#the-boards-clock), and a transaction happens at the cycle of the
@@ -1996,7 +2044,7 @@ have:
 | `eth_tx`, `eth_rx`, `wifi_ap`, `wifi_sta` and `stats.wifi` (*ext*), with `--wifi` | #325 has nothing of Wi-Fi. They carry the Ethernet frames of esp32sim's station link in relay mode, and switch its access point and the virtual station beside it, so that the network behind the access point is the peer's, in emulated time ([decision](decisions/harness.md#the-network-the-device-reaches-is-simulated-in-the-harness-in-emulated-time)) |
 | `hci_tx` and `hci_rx` (*ext*), with `--bt` | #325 has nothing of Bluetooth. They carry the guest's HCI, so that its controller is the peer's, in emulated time ([decision](decisions/runner.md#the-guests-hci-goes-over-the-board-socket-on-the-boards-clock)) |
 | `power` and `chip_reset` (*ext*) | #325's board has no supply and no EN pin of its own; a test resets or power-cycles the board it describes, and the runner does both in one run, on one clock (5.17, 5.18) |
-| The SD card slot of `--sd-spi` answers SPI on `SocketBoard`, in the runner; `sd_card` and `sd_card_ack` (*ext*) change the card in it, and `sd_fault`, `sd_clear` and `sd_op` (*ext*) make it fail or slow down | a card answers every byte of a transaction in the same transaction (`spi_transfer_pins`), which a peer a turn away could not; only the card going in and coming out, the peer's fault rules and what they did go on the socket (5.19, 5.20, [runner-technical.md](features/runner-technical.md#the-sd-card)) |
+| The SD card slot of `--sd-spi` answers SPI on `SocketBoard`, in the runner; `sd_card` and `sd_card_ack` (*ext*) change the card in it, and `sd_fault`, `sd_clear`, `sd_op` and `sd_lost` (*ext*) make it fail or slow down, or lose a block with its power | a card answers every byte of a transaction in the same transaction (`spi_transfer_pins`), which a peer a turn away could not; only the card going in and coming out, the peer's fault rules and what they did go on the socket (5.19, 5.20, [runner-technical.md](features/runner-technical.md#the-sd-card)) |
 
 ## 11. Changes from the plan
 

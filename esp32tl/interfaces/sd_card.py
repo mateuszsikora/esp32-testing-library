@@ -9,7 +9,9 @@ file system themselves; external image paths remain supported.
 The test can also make the card fail or slow down at block level, from the board's current
 instant on: `sd_card.fail("write")`, `sd_card.delay("read", ms(50))`, or only watch what the
 firmware does with it: `sd_card.observe("write")`. The rules go to the runner on the link
-(`sd_fault`, `sd_clear`), and what they met comes back (`sd_op`) as `FaultedOperation`s.
+(`sd_fault`, `sd_clear`), and what they met comes back (`sd_op`) as `FaultedOperation`s. A rule
+that delays a write may say what the card holds when it loses its power before the delay is over
+(`on_power_loss`); that it did comes back too (`sd_lost`).
 """
 
 import errno
@@ -20,7 +22,7 @@ import subprocess
 import threading
 from collections import deque
 from collections.abc import Callable, Iterable, Iterator, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory, mkdtemp
 from typing import Literal
@@ -38,6 +40,7 @@ from esp32tl.link.protocol import (
     SdCardChange,
     SdClear,
     SdFault,
+    SdLost,
     SdOp,
 )
 from esp32tl.report import RunLog
@@ -85,6 +88,9 @@ ReadOrWrite = Literal["read", "write"]
 Operation = Literal["read", "write", "erase"]
 # What a rule does to the operations it meets.
 Action = Literal["error", "delay", "observe"]
+# What the card holds of a block it lost its power in the delayed write of, when not the new one.
+Left = Literal["old", "unreadable"]
+OnPowerLoss = Literal["new"] | Left
 
 
 def _mtools(command: str, *args: str) -> bytes:
@@ -564,7 +570,10 @@ class FaultedOperation:
     board's clock, the `op` on `blocks` (one block for a read or a write), and what the rule did,
     `action` "error", "delay" with its `delay`, or "observe", nothing. `written` says whether the
     card wrote the image: never for a read or a failed write, always for a write or erase it
-    carried out."""
+    carried out. `power_loss` is set when the card lost its power before the delay of a write was
+    over, and the delaying rule's `on_power_loss` left something else than the new block: "old",
+    the block is as before the write, or "unreadable", it cannot be read; `written` stays true. A
+    rule that observes the same write has it on its own operation too."""
 
     at: Duration
     fault: "CardFault"
@@ -573,6 +582,9 @@ class FaultedOperation:
     action: Action
     delay: Duration | None
     written: bool
+    # Set on the hit the test may hold already, when the runner says so: not in the hash, which
+    # stays what it was.
+    power_loss: Left | None = field(default=None, hash=False)
 
     def __str__(self) -> str:
         blocks = (
@@ -584,14 +596,20 @@ class FaultedOperation:
             what = f"delayed {self.delay}"
         else:
             what = "failed" if self.action == "error" else "observed"
-        return f"{self.op} of {blocks} {what}, {'written' if self.written else 'not written'}"
+        done = "written" if self.written else "not written"
+        if self.power_loss == "old":
+            done += ", lost with the power: the old block stays"
+        elif self.power_loss == "unreadable":
+            done += ", lost with the power, cannot be read"
+        return f"{self.op} of {blocks} {what}, {done}"
 
 
 class CardFault:
     """A rule the test gave the card, from `at` on the board's clock: what `op`s it applies to,
     on which `blocks` (`None`: any), what it does (`action` "error", "delay" by `delay`, or
-    "observe", nothing), and to how many (`count`; `None`: every one until cleared). `hits` are
-    the operations it met so far, as the link has brought them."""
+    "observe", nothing), and to how many (`count`; `None`: every one until cleared).
+    `on_power_loss` is what the card holds of a block whose delayed write it lost its power in.
+    `hits` are the operations it met so far, as the link has brought them."""
 
     def __init__(
         self,
@@ -603,6 +621,7 @@ class CardFault:
         delay: Duration | None,
         count: int | None,
         blocks: range | None,
+        on_power_loss: OnPowerLoss,
         call: str,
     ) -> None:
         self._slot = slot
@@ -613,6 +632,7 @@ class CardFault:
         self.delay = delay
         self.count = count
         self.blocks = blocks
+        self.on_power_loss = on_power_loss
         self.call = call
         self.cleared_at: Duration | None = None
         self._hits: list[FaultedOperation] = []
@@ -633,7 +653,8 @@ class CardFault:
 
     def clear(self) -> None:
         """Removes the rule from the board's current instant on. An operation it applied to that
-        is still under way, a delayed read or a busy write, keeps its delay."""
+        is still under way, a delayed read or a busy write, keeps its delay, and a write what a
+        loss of power leaves of its block."""
         self._slot._clear([self], f"{self.call}.clear()")
 
     def __repr__(self) -> str:
@@ -797,8 +818,9 @@ class SdCard(Interface):
     def remove(self) -> Path:
         """Takes the card out of the slot: before `board.power_on()`, so that the slot is empty
         at power-on; after it, from the board's current instant. The firmware sees no answer
-        from the slot from then on. What the card had written stays in its image; what it had
-        not finished, it never writes. Returns the image's absolute path."""
+        from the slot from then on. What the card had written stays in its image, but for a block
+        still under a delay whose rule says otherwise (`delay`'s `on_power_loss`); what it had
+        not received whole, it never writes. Returns the image's absolute path."""
         self._check_open()
         # Asked first: on a backend that has no card model the call skips, whatever is in the slot.
         self.asked(Request(self.name, source="model"))
@@ -882,19 +904,36 @@ class SdCard(Interface):
         *,
         count: int | None = None,
         blocks: int | range | None = None,
+        on_power_loss: OnPowerLoss = "new",
     ) -> CardFault:
         """Makes the card take `by` longer, on the board's clock, from its current instant on: a
         read holds its data block back, a write keeps the card busy after its data response, an
         erase after its R1, `by` from the operation's start; firmware that times out first sees
         its timeout. At most 10 s. `count` and `blocks` as for `fail`; an erase meets a rule
-        whose blocks overlap its range."""
+        whose blocks overlap its range.
+
+        `on_power_loss`, for a write only, says what the card holds of the block when it loses its
+        power before the delay is over, at `board.power_off()` or taken out of the slot: the "new"
+        block; the "old" one, as it was before the write; or an "unreadable" one, each read of
+        which fails as `fail("read")` has it, until the firmware writes or erases the block."""
         if op not in ("read", "write", "erase"):
             raise ValueError(f"sd_card.delay: op {op!r} is not 'read', 'write' or 'erase'")
         if not isinstance(by, Duration):
             raise TypeError(f"sd_card.delay: by is {by!r}, not a Duration")
         if not Duration(1) <= by <= MAX_DELAY:
             raise ValueError(f"sd_card.delay: a delay of {by}; one is 1 ns to {MAX_DELAY}")
-        return self._give("sd_card.delay", f"{op!r}, {by!r}", op, "delay", by, count, blocks)
+        if on_power_loss not in ("new", "old", "unreadable"):
+            raise ValueError(
+                f"sd_card.delay: on_power_loss {on_power_loss!r} is not 'new', 'old' or"
+                " 'unreadable'"
+            )
+        if on_power_loss != "new" and op != "write":
+            raise ValueError(
+                f"sd_card.delay: on_power_loss {on_power_loss!r} is for a write, not {op!r}"
+            )
+        return self._give(
+            "sd_card.delay", f"{op!r}, {by!r}", op, "delay", by, count, blocks, on_power_loss
+        )
 
     def observe(
         self,
@@ -937,6 +976,7 @@ class SdCard(Interface):
         delay: Duration | None,
         count: int | None,
         blocks: int | range | None,
+        on_power_loss: OnPowerLoss = "new",
     ) -> CardFault:
         self._check_open()
         if self.image_path is None:
@@ -952,11 +992,22 @@ class SdCard(Interface):
             arguments += f", count={count}"
         if blocks is not None:
             arguments += f", blocks={blocks!r}"
+        if on_power_loss != "new":
+            arguments += f", on_power_loss={on_power_loss!r}"
         call = f"{what}({arguments})"
         now = self._now()
         with self._lock:
             fault = CardFault(
-                self, len(self._faults) + 1, Duration(now), op, action, delay, count, span, call
+                self,
+                len(self._faults) + 1,
+                Duration(now),
+                op,
+                action,
+                delay,
+                count,
+                span,
+                on_power_loss,
+                call,
             )
             self._faults[fault.id] = fault
             self._pending.append(
@@ -968,6 +1019,7 @@ class SdCard(Interface):
                     None if delay is None else delay.ns,
                     count,
                     None if span is None else (span.start, span[-1]),
+                    None if on_power_loss == "new" else on_power_loss,
                 )
             )
         if self.log is not None:
@@ -1057,6 +1109,26 @@ class SdCard(Interface):
             fault._hits.append(done)
             self._faulted.append(done)
 
+    def sd_lost(self, message: SdLost) -> None:
+        with self._lock:
+            fault = self._faults.get(message.fault)
+            what = (
+                f"the runner says block {message.block}, whose write rule {message.fault} delayed,"
+                f" is {message.left} after a loss of power"
+            )
+            if fault is None:
+                raise LinkError(f"{self.name}: {what}; the test gave no rule {message.fault}")
+            if message.left != fault.on_power_loss:
+                raise LinkError(f"{self.name}: {what}; the test gave it as {fault.call}")
+            # A card busy with a write hears nothing: it is the last one the rule met.
+            hit = fault._hits[-1] if fault._hits else None
+            if hit is None or hit.blocks.start != message.block or not hit.written:
+                raise LinkError(f"{self.name}: {what}; that is not the last write the rule met")
+            # The rules that observe the write have operations of their own for it.
+            for done in self._faulted:
+                if (done.op, done.at, done.blocks) == (hit.op, hit.at, hit.blocks):
+                    object.__setattr__(done, "power_loss", message.left)
+
     def report(self) -> list[str]:
         """The rules the test gave and what each did, for the run's report."""
         lines = []
@@ -1086,6 +1158,7 @@ class SdCard(Interface):
                         "action": hit.action,
                         "delay_ns": None if hit.delay is None else hit.delay.ns,
                         "written": hit.written,
+                        "power_loss": hit.power_loss,
                     }
                     for hit in fault.hits
                 ],

@@ -217,7 +217,8 @@ and `sd_card`, `{"image": path or null, "changes": [{"t_ns": t, "image": path or
 on a profile without a slot. `faults` is `SdCard.properties()`, per rule `{"id": n, "call": text,
 "t_ns": t, "cleared_t_ns": t or null, "operations": [{"t_ns": t, "op": "read" or "write" or "erase",
 "blocks": [first, last], "action": "error" or "delay" or "observe", "delay_ns": ns or null,
-"written": bool}, ...]}`, `delay_ns` null but for a delay.
+"written": bool, "power_loss": "old" or "unreadable" or null}, ...]}`, `delay_ns` null but for a delay
+and `power_loss` null but for a block the card lost with its power.
 
 `RunLog.line(t, name, level, direction="out")` records firmware GPIO output by default.
 `Lines.inputs` calls it with `direction="in"` when a model's pending GPIO response is due and
@@ -316,7 +317,8 @@ Serial errors and its report properties are specified in
   holding a tap's file, refused, with `sd_card: empty` in the report; a rule's `fault` line in the
   report of a run on `sdspi`.
 - `tests/test_sd_faults.py`: the `fault` lines and operation lines of `SdCard.report()`, a spent
-  rule that shows no `cleared at`, and the entries of `SdCard.properties()`.
+  rule that shows no `cleared at`, a block lost with the power, and the entries of
+  `SdCard.properties()`.
 - `tests/test_run_report.py`: entries in the order of the board's time, ties in the order they
   came; the console cut into lines at their first byte's time, colour codes dropped, an unfinished
   line shown; every step and the last `entries` of the rest kept, with the heading that says so,

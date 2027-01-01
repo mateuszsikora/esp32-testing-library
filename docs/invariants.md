@@ -193,8 +193,9 @@ that references to its number keep their meaning.
     `tests/test_gpio_echo.py::test_a_level_driven_before_power_on_holds_from_the_start`,
     `tests/test_boardlink.py::test_an_input_the_runner_would_refuse_is_refused_naming_its_interface`
 - **63.** A card in the SD card slot writes through to the test's own image file: what the firmware
-    wrote is in the file, readable with mtools, and a card the firmware only reads leaves the file
-    as it was. The runner gets the card only once the test inserts one.
+    wrote is in the file, readable with mtools, but for a block whose old content a loss of power
+    brings back (356), and a card the firmware only reads leaves the file as it was. The runner gets
+    the card only once the test inserts one.
     `tests/test_sdspi.py::test_the_example_writes_its_files_into_the_image`,
     `tests/test_sdspi.py::test_a_card_without_a_file_system_does_not_mount`,
     `tests/test_pytest_plugin.py::test_runner_command_puts_a_card_in_the_slot_once_the_test_inserts_one`
@@ -222,8 +223,9 @@ that references to its number keep their meaning.
     them with the times it applied them; until then they are in `sd_card.not_reached`, and
     `sd_card.held`, the card the run has, does not count them. Once the
     card is out the firmware's file operations fail; what it had written before is in the image,
-    and nothing after. A card put in, another image or the same one again, is mounted afresh by a
-    firmware that mounts again, and a slot empty at power-on takes a card later.
+    but for a block lost with the power (356), and nothing after. A card put in, another image or
+    the same one again, is mounted afresh by a firmware that mounts again, and a slot empty at
+    power-on takes a card later.
     `tests/test_sd_remount.py::test_writes_fail_once_the_card_is_out_and_go_on_on_the_card_put_in`,
     `tests/test_sd_remount.py::test_a_slot_empty_at_power_on_takes_a_card_later`,
     `tests/test_sd_remount.py::test_a_card_swapped_with_the_supply_off_is_the_one_the_next_boot_finds`,
@@ -244,13 +246,19 @@ that references to its number keep their meaning.
     instant the test gave them, before power-on at `t = 0`; only the slot sends `sd_fault` and
     `sd_clear`; each `sd_op` goes to the rule it names, which is spent once its count is reached,
     and a spent rule is not cleared; one that names no rule the test gave, or whose `op`, `action`
-    or `delay` is not its rule's, fails the link. A rule needs a card and a run that has not ended,
-    and one the card cannot take (an op the method does not take, a delay that is not a `Duration`
-    of 1 ns to 10 s, a count outside 1 to 2**63 - 1, blocks the card does not have) is refused at
-    the call.
+    or `delay` is not its rule's, fails the link. An `sd_lost` sets `power_loss` on the last hit of the
+    rule it names and on the hit of every rule that observed the same write, and fails the link when
+    its block or what is left is not that hit's and that rule's. A rule needs a card and a run that
+    has not ended, and one the card cannot take (an op the method does not take, a delay that is not
+    a `Duration` of 1 ns to 10 s, a count outside 1 to 2**63 - 1, blocks the card does not have, an
+    `on_power_loss` other than `"new"`, `"old"` and `"unreadable"`, or another than `"new"` for a
+    read or an erase) is refused at the call.
     `tests/test_sd_faults.py::test_rules_go_out_in_the_next_turn_at_the_instant_the_test_gave_them`,
     `tests/test_sd_faults.py::test_what_a_rule_did_reaches_the_rule_and_the_slot`,
     `tests/test_sd_faults.py::test_an_sd_op_that_is_not_what_its_rule_does_fails_the_link`,
+    `tests/test_sd_faults.py::test_a_delayed_write_says_what_a_loss_of_power_leaves_and_the_hit_that_it_did`,
+    `tests/test_sd_faults.py::test_a_rule_that_observes_a_lost_write_says_so_too`,
+    `tests/test_sd_faults.py::test_an_sd_lost_that_is_not_what_its_rule_says_fails_the_link`,
     `tests/test_sd_faults.py::test_a_rule_the_card_cannot_take_is_refused_at_the_call`,
     `tests/test_sd_faults.py::test_only_the_card_sends_sd_fault_and_sd_op_needs_a_card`,
     `tests/test_sd_faults.py::test_a_spent_rule_is_not_cleared`,
@@ -361,9 +369,9 @@ that references to its number keep their meaning.
     the `sd_card`'s `t`, in the order the peer sent them, and answers each with an `sd_card_ack`
     carrying no `seq`; a card for a full slot, or one whose image it cannot open or is not a card's
     size, is refused in the acknowledgement and leaves the slot as it was. An empty slot answers
-    every byte with 0xff. A card taken out keeps in its image exactly the blocks it accepted, and
-    the card put in next starts in SD mode, uninitialised. `sd_card` without `--sd-spi` is a
-    protocol error.
+    every byte with 0xff. A card taken out keeps in its image exactly the blocks it accepted, but for
+    one it lost with its power (356), and the card put in next starts in SD mode, uninitialised.
+    `sd_card` without `--sd-spi` is a protocol error.
     `runner/src/session/tests.rs::the_peer_takes_the_card_out_and_puts_cards_in_at_their_times`,
     `runner/src/session/tests.rs::a_card_the_slot_cannot_take_is_refused_and_the_slot_stays_as_it_was`,
     `runner/src/session/tests.rs::the_card_changes_with_the_supply_off_too`,
@@ -435,15 +443,16 @@ that references to its number keep their meaning.
      `tests/test_bt_spp_ota.py::test_an_update_built_from_another_elf_gets_its_hooks_from_the_elf_the_test_names`,
      `tests/test_bt_spp_ota.py::test_an_update_built_from_an_elf_the_test_does_not_name_gets_no_controller`
 
-- **154.** Without a fault rule the SD card answers at once, as it always has. A rule applies to the
-     operations that start once it is in place, at most one that fails or delays per operation,
-     the one given last first (a rule that observes is beside it: invariant 264); each block of a
-     multiple block read or write is one operation, and a block a CMD12 or a chip reset's CMD0 ends
-     before it begins is none. A failed read counts at the start of the block. The card sends
-     `0xff` for 1 ms on the bus clock, then `0x04` once and no more data. A new command (including
-     CMD12 or CMD0), power loss or card removal cancels the pending token and leaves the hit
-     counted. The token survives `sd_clear` and `chip_reset` alone. A failed write gets `0x0d`
-     and leaves its block on the image as it was. A cleared or spent rule applies no more.
+- **154.** Without a fault rule the SD card answers at once, as it always has, but for the read of a
+     block a loss of power left unreadable (356). A rule applies to the operations that start once
+     it is in place, at most one that fails or delays per operation, the one given last first (a
+     rule that observes is beside it: invariant 264); each block of a multiple block read or write
+     is one operation, and a block a CMD12 or a chip reset's CMD0 ends before it begins is none. A
+     failed read counts at the start of the block. The card sends `0xff` for 1 ms on the bus clock,
+     then `0x04` once and no more data. A new command (including CMD12 or CMD0), power loss or card
+     removal cancels the pending token and leaves the hit counted. The token survives `sd_clear` and
+     `chip_reset` alone. A failed write gets `0x0d` and leaves its block on the image as it was. A
+     cleared or spent rule applies no more.
      `runner/src/sd_card/tests.rs::without_a_rule_nothing_is_faulted_and_the_card_never_waits`,
      `runner/src/sd_card/tests.rs::a_failed_read_is_an_ecc_error_token_and_a_failed_write_leaves_the_block`,
      `runner/src/sd_card/tests.rs::stopping_a_failed_read_cancels_the_token_but_keeps_the_hit`,
@@ -458,9 +467,10 @@ that references to its number keep their meaning.
      or erase holds MISO at 0x00 and hears nothing, a command included, until its time, and is in
      the image from its start. What a rule did goes to the peer as `sd_op` at the operation's
      start, with no `seq`. `sd_fault` and `sd_clear` without `--sd-spi` and an id used twice are
-     protocol errors. A power cut, and taking the card out, end a delayed read and a busy time, and
-     the rules stay, for the card put in next, as they do through a chip reset. Clearing a rule leaves
-     a read or a write under way its delay.
+     protocol errors. A power cut, and taking the card out, end a delayed read and a busy time, leave
+     the block of a busy write as its rule says (356), and the rules stay, for the card put in next,
+     as they do through a chip reset. Clearing a rule leaves a read or a write under way its delay,
+     and the write what a power cut leaves of it.
      `runner/src/sd_card/tests.rs::a_delayed_read_holds_its_block_back_on_the_bus_clock`,
      `runner/src/sd_card/tests.rs::each_next_block_of_cmd18_waits_from_where_the_host_clocks_on_for_it`,
      `runner/src/sd_card/tests.rs::cleared_rules_act_no_more_but_a_running_delay_runs_out`,
@@ -475,6 +485,30 @@ that references to its number keep their meaning.
      `tests/test_sd_remount.py::test_a_fault_rule_stays_through_a_change_of_card_until_it_is_cleared`,
      `tests/test_sdspi.py::test_fault_rules_are_the_test_s_and_outlast_a_power_cycle`,
      `tests/test_sdspi.py::test_fault_rules_outlast_a_reset_of_the_chip`
+- **356.** When the card loses its power, with the board's supply or taken out of the slot, before the
+     delay of a write is over, the block is what the rule says: the new one by default; with `old` the
+     one from before the write, in the image before a removal is acknowledged; with `unreadable` one
+     whose every read gets the error token, through power cycles and a removal, until the guest writes
+     or erases it, and only on the card with that image. The delay is held against the cycle of the
+     cut: at its end and after it the new block stays, whether the guest has polled or not. The
+     blocks a CMD25 wrote before, a write the image refused, a delayed erase, a reset of the chip
+     and the end of the run lose nothing. Each block lost goes to the peer as one `sd_lost` at the
+     cut, with no `seq`, and is in the hits and the report.
+     `runner/src/sd_card/tests.rs::a_power_cut_inside_the_delay_leaves_the_old_block_where_the_rule_says_so`,
+     `runner/src/sd_card/tests.rs::a_cut_leaves_the_new_block_without_power_loss_and_the_rule_that_acts_decides`,
+     `runner/src/sd_card/tests.rs::a_cut_in_an_erase_loses_no_block_of_a_write_before_it`,
+     `runner/src/sd_card/tests.rs::a_cut_in_a_multiple_block_write_loses_only_the_block_under_way`,
+     `runner/src/sd_card/tests.rs::an_unreadable_block_fails_each_read_until_it_is_written_or_erased`,
+     `runner/src/sd_card/tests.rs::a_delayed_read_of_an_unreadable_block_fails_when_the_delay_is_over`,
+     `runner/src/sd_card/tests.rs::a_cut_write_over_an_unreadable_block_leaves_it_unreadable_where_the_old_block_stays`,
+     `runner/src/sd_card/tests.rs::a_card_taken_out_mid_write_loses_the_block_and_keeps_what_it_cannot_read`,
+     `runner/src/sd_card/tests.rs::a_block_the_image_does_not_take_is_not_lost`,
+     `runner/src/session/tests.rs::a_power_cut_inside_a_delayed_write_goes_out_as_sd_lost`,
+     `runner/src/session/tests.rs::a_block_lost_by_a_removal_goes_out_before_the_slot_is_empty`,
+     `tests/test_sd_faults.py::test_a_delayed_write_says_what_a_loss_of_power_leaves_and_the_hit_that_it_did`,
+     `tests/test_sd_remount.py::test_the_next_boot_reads_what_a_power_cut_left_of_the_directory`,
+     `tests/test_sd_remount.py::test_a_card_taken_out_in_the_middle_of_a_write_holds_the_old_block`,
+     `tests/test_sd_remount.py::test_a_block_a_power_cut_left_unreadable_fails_until_the_firmware_writes_it`
 - **264.** A rule that observes changes nothing the guest sees: the card's bytes, their bus cycles
      and the image are those of the card without it, and a firmware run with and without it
      prints the same console at the same times and leaves the same image. An operation meets
@@ -2073,7 +2107,7 @@ that references to its number keep their meaning.
      `runner/src/session/tests.rs::on_the_emulator_a_power_on_reset_clears_sram_and_the_rtc_and_keeps_the_flash`
 - **130.** On the firmware, `esp_restart()` keeps RAM and RTC memory, and `board.reset()` and a power
      cycle clear both and give `POWERON_RESET`; NVS and the SD card's files keep what every boot
-     wrote, and the build's flash files are unchanged.
+     wrote, but for a block lost with the power (356), and the build's flash files are unchanged.
      `tests/test_power.py::test_a_restart_keeps_ram_and_rtc_memory_and_board_reset_clears_them`,
      `tests/test_power.py::test_the_card_keeps_its_power_and_its_files_through_board_reset`,
      `tests/test_power.py::test_a_power_cycle_keeps_nvs_and_the_card_and_the_clock_runs_on_while_off`
@@ -2082,7 +2116,7 @@ that references to its number keep their meaning.
      `tests/test_power.py::test_a_restart_keeps_ram_and_rtc_memory_and_board_reset_clears_them`,
      `tests/test_power.py::test_a_power_cycle_keeps_nvs_and_the_card_and_the_clock_runs_on_while_off`
 - **132.** The SD card loses its initialisation with the board's supply, and keeps every block it
-     received whole.
+     received whole, but for one still under a delay whose rule says otherwise (356).
      `runner/src/sd_card/tests.rs::after_a_power_cut_the_card_is_uninitialised_and_keeps_its_whole_blocks`
 - **133.** A modem and a GNSS receiver model on the board's supply go off with it; the modem keeps its
      power through `board.reset()` and comes back off, until PWRKEY, after a power cycle, and a

@@ -84,7 +84,7 @@ without starting anything:
    one interface whose `ethernet` is true, which gets the station's `eth_tx` frames; the `Bluetooth`
    has none either, and is the one whose `bluetooth` is true, which gets the firmware's `hci_tx`
    packets; the `SdCard` has none either, and is the one whose `sd_card` is true, which sends the
-   fault rules as `sd_fault` and `sd_clear` and gets the runner's `sd_op`
+   fault rules as `sd_fault` and `sd_clear` and gets the runner's `sd_op` and `sd_lost`
    ([pytest-plugin-technical.md](pytest-plugin-technical.md#the-sd-cards-fault-rules)). It checks
    that no two interfaces share a pin. `hold` holds every turn until the test waits; `_printed`
    appends each console message's bytes to `console_output`, feeds them to `console_lines` and hands

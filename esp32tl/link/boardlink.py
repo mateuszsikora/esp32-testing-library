@@ -35,8 +35,8 @@ counter counted zero (`uptime`) is kept in `uptimes`, by boot number, the runner
 each boot, and when each boot went into deep sleep (`sleep`) in `sleeps`, by boot number, in
 order; a second `sleep` in one boot is an error.
 
-What the runner reports of the SD card's fault rules (`sd_op`) goes to the same interface, which
-alone may send `sd_fault` and `sd_clear`.
+What the runner reports of the SD card's fault rules (`sd_op`, `sd_lost`) goes to the same
+interface, which alone may send `sd_fault` and `sd_clear`.
 
 With `--i2c-device`, each interface that is an I2C bus (`Interface.i2c_bus`, its SDA and SCL) gets
 what the guest wrote to its devices and read from them (`i2c_write`, `i2c_read`), and alone may
@@ -107,6 +107,7 @@ from esp32tl.link.protocol import (
     SdCardChange,
     SdClear,
     SdFault,
+    SdLost,
     SdOp,
     Sleep,
     Stats,
@@ -216,7 +217,8 @@ class Interface:
         """Whether the interface is the SD card slot: it has no wire, its `inputs` may change the
         card in it (`sd_card`), and `card_changed` gets what the runner says the slot holds after
         each change (`sd_card_ack`). Its `inputs` may also be fault rules for the card (`sd_fault`,
-        `sd_clear`), and `sd_op` gets each operation they met."""
+        `sd_clear`), `sd_op` gets each operation they met, and `sd_lost` each block the card lost
+        its power in the write of."""
         return False
 
     @property
@@ -294,6 +296,10 @@ class Interface:
 
     def sd_op(self, message: SdOp) -> None:
         """One of the interface's SD fault rules met a block operation (`sd_op`)."""
+
+    def sd_lost(self, message: SdLost) -> None:
+        """The card lost its power in the middle of a write one of the interface's SD fault rules
+        delayed, and holds the old block, or one that cannot be read (`sd_lost`)."""
 
     def card_changed(self, t: int, image: str | None, error: str | None) -> None:
         """The runner applied the slot's next `sd_card` at `t`, in the order they were sent: the
@@ -614,12 +620,17 @@ class BoardLink:
             if self.console is not None:
                 with calling(CONSOLE, "console"):
                     self.console(message.t, message.data)
-        elif isinstance(message, SdOp):
+        elif isinstance(message, SdOp | SdLost):
             card = next((i for i in self.interfaces if i.card_slot), None)
             if card is None:
-                raise LinkError("the runner sent sd_op, and no interface is the SD card slot")
-            with calling(card.name, "sd_op"):
-                card.sd_op(message)
+                raise LinkError(
+                    f"the runner sent {message.TYPE}, and no interface is the SD card slot"
+                )
+            with calling(card.name, message.TYPE):
+                if isinstance(message, SdOp):
+                    card.sd_op(message)
+                else:
+                    card.sd_lost(message)
         elif isinstance(message, I2cWriteOp | I2cReadOp | I2cSetAck):
             bus = next(
                 (i for i in self.interfaces if i.i2c_bus == (message.sda, message.scl)), None

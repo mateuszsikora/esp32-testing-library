@@ -1,19 +1,22 @@
 """`sd_remount` with the SD card taken out and put back while it runs (#106): the firmware sees
 its writes fail once the card is out, keeps what it wrote before on that card, and mounts the card
-the test puts in, another image or the same one again. Needs `make firmware` (sd_remount) and
-mtools.
+the test puts in, another image or the same one again. The power cut in the middle of a write the
+test delays, and what the next boot finds of the block (`on_power_loss`, #445). Needs `make
+firmware` (sd_remount) and mtools.
 """
 
+import os
 import re
+import subprocess
 from pathlib import Path
 
 import pytest
 
 from esp32tl.backends.esp32sim import Esp32Sim
 from esp32tl.interfaces.console import Console
-from esp32tl.interfaces.sd_card import CardImage, SdCard
+from esp32tl.interfaces.sd_card import CardImage, OnPowerLoss, SdCard
 from esp32tl.report import board_time
-from esp32tl.units import seconds
+from esp32tl.units import ms, seconds
 
 pytestmark = [pytest.mark.app_path("../firmware/sd_remount"), pytest.mark.requires_mtools]
 
@@ -126,6 +129,122 @@ def test_a_fault_rule_stays_through_a_change_of_card_until_it_is_cleared(
     wrote = board.wait_until(console.line(r"^sd_remount: wrote \d+$"), within=seconds(TIMEOUT))
     assert wrote.match is not None
     assert "LOG.TXT" in second.list_files()
+
+
+def block(card: CardImage, number: int) -> bytes:
+    """The 512 bytes of the image's block `number`."""
+    with card.path.open("rb") as image:
+        image.seek(number * 512)
+        return image.read(512)
+
+
+@pytest.mark.parametrize(
+    ("outcome", "cut_after", "left"),
+    [
+        pytest.param("old", 250, "old", id="old"),
+        pytest.param("old", 250, "old", id="old-stalls", marks=pytest.mark.sd_card_stall),
+        pytest.param("old", 550, None, id="old-after-the-delay"),
+        pytest.param("new", 250, None, id="new"),
+    ],
+)
+def test_the_next_boot_reads_what_a_power_cut_left_of_the_directory(
+    board: Esp32Sim,
+    sd_card: SdCard,
+    console: Console,
+    outcome: OnPowerLoss,
+    cut_after: int,
+    left: str | None,
+) -> None:
+    """The firmware appends line 4, then writes the root's block with the file's new length, which
+    the rule holds for half a second. With the old block back, line 4 is not in the file the next
+    boot appends to; otherwise it is."""
+    card = sd_card.image(size_mb=32).build()
+    sd_card.insert(card)
+    board.power_on()
+    console.expect_exact("sd_remount: wrote 3", timeout=TIMEOUT)
+    (root,) = card.blocks("")
+    before = block(card, root.start)
+    held = sd_card.delay("write", ms(500), count=1, blocks=root.start, on_power_loss=outcome)
+    [hit] = board.wait_until(lambda: held.hits, within=seconds(TIMEOUT))
+    board.wait(hit.at + ms(cut_after) - board.now)
+    # written at once, whatever a cut would leave
+    after = block(card, root.start)
+    assert after != before and hit.written and hit.power_loss is None
+    board.power_off()
+    board.wait(ms(1))
+    assert hit.power_loss == left
+    assert block(card, root.start) == (after if left is None else before)
+    kept = 4 if left is None else 3
+    assert card.read_text("LOG.TXT") == lines(1, kept)
+    lost = ", lost with the power: the old block stays" if left else ""
+    report = board.report(run=True)
+    assert f"write of block {root.start} delayed 0.5 s, written{lost}\n" in report
+
+    board.power_on()
+    console.expect_exact("sd_remount: wrote 2", timeout=TIMEOUT)
+    assert card.read_text("LOG.TXT").startswith(lines(1, kept) + lines(1, 2))
+
+
+def test_a_card_taken_out_in_the_middle_of_a_write_holds_the_old_block(
+    board: Esp32Sim, sd_card: SdCard, console: Console
+) -> None:
+    card = sd_card.image(size_mb=32).build()
+    sd_card.insert(card)
+    board.power_on()
+    console.expect_exact("sd_remount: wrote 3", timeout=TIMEOUT)
+    (root,) = card.blocks("")
+    held = sd_card.delay("write", ms(500), count=1, blocks=root.start, on_power_loss="old")
+    [hit] = board.wait_until(lambda: held.hits, within=seconds(TIMEOUT))
+    sd_card.remove()
+    board.wait_until(lambda: sd_card.changes, within=seconds(1))
+    assert hit.power_loss == "old"
+    assert card.read_text("LOG.TXT") == lines(1, 3)
+
+
+def test_a_block_a_power_cut_left_unreadable_fails_until_the_firmware_writes_it(
+    board: Esp32Sim, sd_card: SdCard, console: Console
+) -> None:
+    """The file's first block, which each append reads before it adds its line."""
+    card = sd_card.image(size_mb=32).build()
+    sd_card.insert(card)
+    board.power_on()
+    console.expect_exact("sd_remount: wrote 3", timeout=TIMEOUT)
+    first = card.blocks("LOG.TXT")[0].start
+    held = sd_card.delay("write", ms(500), count=1, blocks=first, on_power_loss="unreadable")
+    [hit] = board.wait_until(lambda: held.hits, within=seconds(TIMEOUT))
+    board.power_off()
+    board.wait(ms(1))
+    assert hit.power_loss == "unreadable"
+    assert str(hit).endswith("delayed 0.5 s, written, lost with the power, cannot be read")
+
+    reads = sd_card.observe("read", blocks=first)
+    board.power_on()
+    console.expect_exact("sd_remount: mounted 1", timeout=TIMEOUT)
+    console.expect_exact("sd_remount: write failed (I/O error)", timeout=TIMEOUT)
+    # 0x108 is ESP_ERR_INVALID_RESPONSE, as for `sd_card.fail("read")`
+    assert console.lines(r"sdmmc_read_blocks failed \(0x108\)")
+    assert reads.hits
+
+    # the same card put back is no better
+    sd_card.remove()
+    console.expect(r"sd_remount: no card \(ESP_ERR_\w+\)", timeout=TIMEOUT)
+    failed = len(reads.hits)
+    sd_card.insert(card)
+    console.expect_exact("sd_remount: write failed (I/O error)", timeout=TIMEOUT)
+    assert len(reads.hits) > failed
+
+    # with the file gone the firmware creates it again, in the same block, and reads it from then on
+    sd_card.remove()
+    console.expect(r"sd_remount: no card \(ESP_ERR_\w+\)", timeout=TIMEOUT)
+    env = {**os.environ, "MTOOLS_SKIP_CHECK": "1"}
+    subprocess.run(["mdel", "-i", str(card.path), "::LOG.TXT"], check=True, env=env)
+    failed = len(reads.hits)
+    sd_card.insert(card)
+    written_again = sd_card.observe("write", blocks=first)
+    console.expect_exact("sd_remount: wrote 3", timeout=TIMEOUT)
+    assert card.blocks("LOG.TXT")[0].start == first
+    assert written_again.hits[0].at < reads.hits[failed].at
+    assert card.read_text("LOG.TXT").startswith(lines(1, 3))
 
 
 def test_a_slot_empty_at_power_on_takes_a_card_later(

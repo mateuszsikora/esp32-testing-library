@@ -177,6 +177,7 @@ fn parses_the_peer_messages() {
                 id: 3,
                 op: Op::Write,
                 action: Action::Delay(5_000_000),
+                power_loss: None,
                 blocks: Some((10, 20)),
                 count: Some(2),
             }
@@ -190,6 +191,7 @@ fn parses_the_peer_messages() {
                 id: 0,
                 op: Op::Read,
                 action: Action::Error,
+                power_loss: None,
                 blocks: None,
                 count: None,
             }
@@ -203,6 +205,7 @@ fn parses_the_peer_messages() {
                 id: 5,
                 op: Op::Erase,
                 action: Action::Observe,
+                power_loss: None,
                 blocks: None,
                 count: None,
             }
@@ -293,6 +296,24 @@ fn refuses_malformed_messages() {
 }
 
 #[test]
+fn reads_what_a_power_cut_leaves_of_a_delayed_write() {
+    for (power_loss, left) in [
+        ("", None),
+        (r#","power_loss":null"#, None),
+        (r#","power_loss":"old""#, Some(Left::Old)),
+        (r#","power_loss":"unreadable""#, Some(Left::Unreadable)),
+    ] {
+        let line = format!(
+            r#"{{"type":"sd_fault","t":1,"id":3,"op":"write","action":"delay","delay":5{power_loss}}}"#
+        );
+        let Ok(Incoming::SdFault { fault, .. }) = parse(&line) else {
+            panic!("{line}");
+        };
+        assert_eq!(fault.power_loss, left, "{line}");
+    }
+}
+
+#[test]
 fn refuses_an_sd_fault_that_cannot_be() {
     let fault = |rest: &str| format!(r#"{{"type":"sd_fault","t":0,"id":1,{rest}}}"#);
     for (rest, error) in [
@@ -341,6 +362,26 @@ fn refuses_an_sd_fault_that_cannot_be() {
             r#""op":"read","action":"error","blocks":[-1,3]"#,
             "holds something other than non-negative integers",
         ),
+        (
+            r#""op":"write","action":"delay","delay":5,"power_loss":"new""#,
+            "\"power_loss\" \"new\" is not old or unreadable",
+        ),
+        (
+            r#""op":"read","action":"delay","delay":5,"power_loss":"old""#,
+            "\"power_loss\" goes with a delayed write only",
+        ),
+        (
+            r#""op":"erase","action":"delay","delay":5,"power_loss":"unreadable""#,
+            "\"power_loss\" goes with a delayed write only",
+        ),
+        (
+            r#""op":"write","action":"error","power_loss":"old""#,
+            "\"power_loss\" goes with a delayed write only",
+        ),
+        (
+            r#""op":"write","action":"observe","power_loss":"old""#,
+            "\"power_loss\" goes with a delayed write only",
+        ),
     ] {
         let line = fault(rest);
         let found = parse(&line).unwrap_err();
@@ -377,6 +418,24 @@ fn refuses_a_chip_reset_that_cannot_be() {
         let found = parse(&line).unwrap_err();
         assert!(found.contains(error), "{line}: {found}");
     }
+}
+
+#[test]
+fn writes_sd_lost() {
+    let mut lost = Lost {
+        fault: 2,
+        block: 541,
+        left: Left::Old,
+    };
+    assert_eq!(
+        sd_lost(5, &lost),
+        r#"{"type":"sd_lost","t":5,"fault":2,"block":541,"left":"old"}"#
+    );
+    lost.left = Left::Unreadable;
+    assert_eq!(
+        sd_lost(6, &lost),
+        r#"{"type":"sd_lost","t":6,"fault":2,"block":541,"left":"unreadable"}"#
+    );
 }
 
 #[test]

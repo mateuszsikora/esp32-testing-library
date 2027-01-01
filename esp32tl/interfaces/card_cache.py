@@ -137,7 +137,10 @@ class CardCache:
         kept before, evicting the cards least recently used to stay within the limit. Others see
         the old card, the new one or none, never part of one. The image is the test's still, and
         what the firmware writes to it after this is not kept. A card in the slot of a board that
-        is on is refused: what the firmware has open would be kept half written."""
+        is on is refused: what the firmware has open would be kept half written. After a power cut
+        in a write delayed with `on_power_loss="old"`, the image has its old block back only once
+        the board has run again, so wait before this; a block the cut left "unreadable" is kept as
+        the new one, which can be read."""
         board, entry = self._find(name)
         slot = board.sd_card
         source = (slot.directory / image).resolve()

@@ -1,7 +1,7 @@
 """The SD card's fault rules without the emulator: what `sd_card.fail`, `sd_card.delay`,
 `sd_card.observe` and the clears send on the link, and when; what they refuse; and what the
-runner's `sd_op` makes of them. `examples/sd_data_logger/tests/test_logger.py` runs them against
-a firmware."""
+runner's `sd_op` and `sd_lost` make of them. `examples/sd_data_logger/tests/test_logger.py` and
+`tests/test_sd_remount.py` run them against a firmware."""
 
 import re
 from pathlib import Path
@@ -18,6 +18,7 @@ from esp32tl.link.protocol import (
     SdCardChange,
     SdClear,
     SdFault,
+    SdLost,
     SdOp,
     Stop,
     Sync,
@@ -144,6 +145,7 @@ def test_what_a_rule_did_reaches_the_rule_and_the_slot(card: SdCard) -> None:
             "action": "error",
             "delay_ns": None,
             "written": False,
+            "power_loss": None,
         },
         {
             "t_ns": 3 * MS,
@@ -152,6 +154,7 @@ def test_what_a_rule_did_reaches_the_rule_and_the_slot(card: SdCard) -> None:
             "action": "error",
             "delay_ns": None,
             "written": False,
+            "power_loss": None,
         },
     ]
     delayed = card.delay("erase", ms(250))
@@ -201,11 +204,129 @@ def test_a_rule_that_observes_goes_out_without_a_delay_and_says_what_it_met(
             "action": "observe",
             "delay_ns": None,
             "written": True,
+            "power_loss": None,
         }
     ]
     steps = [line for line in card.log.lines() if " test " in line]  # type: ignore[union-attr]
     assert steps[-3] == "  0.002000000 s  test  sd_card.observe('write')"
     assert link.error is None
+
+
+def test_a_delayed_write_says_what_a_loss_of_power_leaves_and_the_hit_that_it_did(
+    card: SdCard, clock: Clock
+) -> None:
+    old = card.delay("write", ms(500), count=1, on_power_loss="old")
+    gone = card.delay("write", ms(20), blocks=range(64, 128), on_power_loss="unreadable")
+    new = card.delay("write", ms(1), on_power_loss="new")
+    card.delay("read", ms(1), on_power_loss="new")
+    link = started(card)
+    assert link.receive(Sync(0)) == [
+        SdFault(0, 1, "write", "delay", 500 * MS, 1, None, "old"),
+        SdFault(0, 2, "write", "delay", 20 * MS, None, (64, 127), "unreadable"),
+        SdFault(0, 3, "write", "delay", MS),
+        SdFault(0, 4, "read", "delay", MS),
+        Wait(0, None, None),
+    ]
+    assert [rule.on_power_loss for rule in (old, gone, new)] == ["old", "unreadable", "new"]
+    assert [rule.call for rule in (old, gone, new)] == [
+        "sd_card.delay('write', seconds(0.5), count=1, on_power_loss='old')",
+        "sd_card.delay('write', seconds(0.02), blocks=range(64, 128), on_power_loss='unreadable')",
+        "sd_card.delay('write', seconds(0.001))",
+    ]
+    link.receive(SdOp(2 * MS, 1, "write", (541, 541), "delay", 500 * MS, True))
+    [hit] = old.hits
+    key = hash(hit)
+    assert hit.power_loss is None
+    # a rule cleared while the write goes on still decides
+    old.clear()
+    link.receive(SdLost(3 * MS, 1, 541, "old"))
+    # on the hit the test held already, as on the rule's and the slot's
+    assert hit.power_loss == old.hits[0].power_loss == card.faulted[0].power_loss == "old"
+    assert hit.written and hash(hit) == key
+    # a block that stays new after one that does not: the last hit is the one lost
+    link.receive(SdOp(4 * MS, 2, "write", (64, 64), "delay", 20 * MS, True))
+    link.receive(SdOp(30 * MS, 2, "write", (64, 64), "delay", 20 * MS, True))
+    link.receive(SdLost(31 * MS, 2, 64, "unreadable"))
+    assert [hit.power_loss for hit in gone.hits] == [None, "unreadable"]
+    assert link.error is None
+    assert card.report()[:5] == [
+        f"  fault 1: {old.call} at 0 s; 1 operation",
+        "    0.002 s  write of block 541 delayed 0.5 s, written, lost with the power: the old"
+        " block stays",
+        f"  fault 2: {gone.call} at 0 s; 2 operations",
+        "    0.004 s  write of block 64 delayed 0.02 s, written",
+        "    0.03 s  write of block 64 delayed 0.02 s, written, lost with the power, cannot be"
+        " read",
+    ]
+    lost = [[o["power_loss"] for o in p["operations"]] for p in card.properties()]
+    assert lost == [["old"], [None, "unreadable"], [], []]
+
+
+def test_a_rule_that_observes_a_lost_write_says_so_too(card: SdCard, clock: Clock) -> None:
+    before = card.observe("write")
+    held = card.delay("write", ms(500), on_power_loss="old")
+    after = card.observe("write", blocks=5)
+    link = started(card)
+
+    def write(t: int, block: int) -> None:
+        """The `sd_op`s of a write, one for each rule it meets, in the order of the rules."""
+        span = (block, block)
+        link.receive(SdOp(t, 1, "write", span, "observe", None, True))
+        link.receive(SdOp(t, 2, "write", span, "delay", 500 * MS, True))
+        if block == 5:
+            link.receive(SdOp(t, 3, "write", span, "observe", None, True))
+
+    write(1 * MS, 5)
+    write(600 * MS, 6)
+    write(1200 * MS, 5)
+    link.receive(SdLost(1300 * MS, 2, 5, "old"))
+    assert link.error is None
+    # the last write alone: neither the one of the same block before it nor the one of another
+    assert [hit.power_loss for hit in before.hits] == [None, None, "old"]
+    assert [hit.power_loss for hit in held.hits] == [None, None, "old"]
+    assert [hit.power_loss for hit in after.hits] == [None, "old"]
+    assert card.report()[3] == (
+        "    1.2 s  write of block 5 observed, written, lost with the power: the old block stays"
+    )
+
+
+@pytest.mark.parametrize(
+    ("lost", "error"),
+    [
+        (
+            SdLost(2 * MS, 1, 9, "unreadable"),
+            "sd_card: the runner says block 9, whose write rule 1 delayed, is unreadable after a"
+            " loss of power; the test gave it as sd_card.delay('write', seconds(0.001),"
+            " on_power_loss='old')",
+        ),
+        (
+            SdLost(2 * MS, 1, 8, "old"),
+            "sd_card: the runner says block 8, whose write rule 1 delayed, is old after a loss of"
+            " power; that is not the last write the rule met",
+        ),
+        (
+            SdLost(2 * MS, 2, 9, "old"),
+            "sd_card: the runner says block 9, whose write rule 2 delayed, is old after a loss of"
+            " power; the test gave it as sd_card.delay('write', seconds(0.001))",
+        ),
+        (
+            SdLost(2 * MS, 3, 9, "old"),
+            "sd_card: the runner says block 9, whose write rule 3 delayed, is old after a loss of"
+            " power; the test gave no rule 3",
+        ),
+    ],
+)
+def test_an_sd_lost_that_is_not_what_its_rule_says_fails_the_link(
+    card: SdCard, lost: SdLost, error: str
+) -> None:
+    card.delay("write", ms(1), on_power_loss="old")
+    card.delay("write", ms(1))
+    link = started(card)
+    link.receive(Sync(0))
+    link.receive(SdOp(MS, 1, "write", (9, 9), "delay", MS, True))
+    link.receive(lost)
+    assert link.error == error
+    assert card.faulted[0].power_loss is None
 
 
 @pytest.mark.parametrize(
@@ -242,6 +363,26 @@ def test_a_rule_that_observes_goes_out_without_a_delay_and_says_what_it_met(
             lambda c: c.delay("write", seconds(10.5)),
             ValueError,
             "sd_card.delay: a delay of 10.5 s; one is 1 ns to 10 s",
+        ),
+        (
+            lambda c: c.delay("write", ms(1), on_power_loss="random"),
+            ValueError,
+            "sd_card.delay: on_power_loss 'random' is not 'new', 'old' or 'unreadable'",
+        ),
+        (
+            lambda c: c.delay("write", ms(1), on_power_loss=None),
+            ValueError,
+            "sd_card.delay: on_power_loss None is not 'new', 'old' or 'unreadable'",
+        ),
+        (
+            lambda c: c.delay("read", ms(1), on_power_loss="old"),
+            ValueError,
+            "sd_card.delay: on_power_loss 'old' is for a write, not 'read'",
+        ),
+        (
+            lambda c: c.delay("erase", ms(1), on_power_loss="unreadable"),
+            ValueError,
+            "sd_card.delay: on_power_loss 'unreadable' is for a write, not 'erase'",
         ),
         (lambda c: c.fail("read", count=0), ValueError, "sd_card.fail: a count of 0"),
         (lambda c: c.fail("read", count=True), TypeError, "sd_card.fail: count is True"),
@@ -377,6 +518,9 @@ def test_only_the_card_sends_sd_fault_and_sd_op_needs_a_card(card: SdCard) -> No
     link = started()
     link.receive(SdOp(0, 1, "read", (0, 0), "error", None, False))
     assert link.error == "the runner sent sd_op, and no interface is the SD card slot"
+    link = started()
+    link.receive(SdLost(0, 1, 0, "old"))
+    assert link.error == "the runner sent sd_lost, and no interface is the SD card slot"
 
     with pytest.raises(ValueError, match="one SD card slot, not sd_card, sd_card"):
         BoardLink("esp32-devkitc", [card, card])
