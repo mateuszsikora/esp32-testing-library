@@ -2581,3 +2581,14 @@ firmware's timeouts, and what else it gets done meanwhile, depend on it.
 **Rejected:** the stall by default with the limit on the distance alone, for the tight loops above; and the stall
 behind an environment variable, because an option nobody is told of is code to keep
 without a user.
+
+**The run says how often it stalled (#441).** `stats` has `sd_stall`, the number of stalls and their time, an optional
+object like `wifi`: there whenever the runner was given `--sd-stall`, zeros included, so that a marker that stalled
+nothing shows in the test's report as `SD card stall: never`. Before, a run the stall had saved a minute of polling
+and one it never came in looked the same but for a line of the runner's log.
+
+**Rejected:** a total of the delays beside the stalled time, because a delay ends early with the power, with
+the card or when the driver gives up, and the report already lists each rule's operations with their delays.
+
+**Rejected:** a warning or a failure for a marker that never stalled, because one suite runs on several chips and
+firmware versions, and the marker may have nothing to do on some of them.

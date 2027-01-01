@@ -3549,6 +3549,14 @@ What the firmware shows on the ESP32-S3's RGB panel (`board.display`, protocol 5
   `tests/test_sdspi.py::test_a_read_slower_than_the_driver_s_timeout_fails_the_mount_on_the_board_s_clock`,
   `tests/test_pytest_plugin.py::test_the_sd_card_stall_marker_reaches_the_runner`,
   `tests/test_determinism.py::test_sd_card_faults`
+- **354.** A run with `--sd-stall` says in `stats.sd_stall` how often it stalled the guest and for how long,
+  zero included, and a run without it has no such field. The test's report has a line for it after
+  `guest instructions`, `SD card stall: never` for zero, and `esp32sim_link` the field.
+  `runner/src/protocol/tests.rs::writes_the_runner_messages`,
+  `runner/src/session/tests.rs::stats_carry_the_stalls_with_the_option_only_zeros_included`,
+  `tests/test_link_protocol.py::test_stats_has_sd_stall_with_the_option_only_zeros_included`,
+  `tests/test_boardlink.py::test_the_stalls_of_a_delayed_card_go_into_the_report`,
+  `tests/test_sdspi.py::test_a_stall_changes_only_what_a_delay_costs`
 
 ## A virtual access point beside a virtual station
 

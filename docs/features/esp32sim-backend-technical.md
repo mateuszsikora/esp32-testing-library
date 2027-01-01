@@ -573,6 +573,10 @@ network's `network events:`. With a slot, the `sd_card: a card holding <path>` o
 `  fault <id>: <call> at <t>[, cleared at <t>]; <n> operation(s)`, then per operation
 `    <t>  <op> of block <n> failed, not written` or `<op> of blocks <first> to <last> delayed <delay>, written`.
 
+`link.report()` has the line `SD card stall:` after `guest instructions` whenever `stats` has `sd_stall`
+(`SdStallStats`), `never` for a `count` of 0, and `link.properties()` leaves the field out of `stats` when the runner
+sent none, as it does `wifi`.
+
 ### Unexpected resets
 
 `watch_resets(*, allow=())` checks `allow` with `allowed_resets` (`esp32tl/interfaces/board.py`),
@@ -1053,8 +1057,9 @@ and `tests/test_http_request.py::test_joins_again_after_a_reset_or_a_power_cycle
 modem model, the receiver model and the station do across them.
 
 `tests/test_boardlink.py` and `tests/test_link_protocol.py` test `BoardLink` and the codec without
-a runner, `board_input` and `resets` among them; `tests/test_runner_link.py` runs the real runner against a peer of its own, with the
-command line from `runner_command`.
+a runner, `board_input`, `resets` and the line of `stats.sd_stall` among them;
+`tests/test_runner_link.py` runs the real runner against a peer of its own, with the command line
+from `runner_command`.
 
 Not covered: that `_end_run` and `close` send `SIGTERM` once only is not asserted, because the
 fake runner exits on the first; `listen()`'s fallback to `/tmp` and its `cannot listen` message

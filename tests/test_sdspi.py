@@ -300,7 +300,8 @@ def test_a_rule_that_observes_changes_nothing_the_firmware_sees(
 def check_stall(pytester: pytest.Pytester, tmp_path: Path, chip: str) -> None:
     """The example run twice on the same image with every read 20 ms late, without and with the
     `sd_card_stall` marker: the same console, hits and image, each no later or earlier than a
-    poll per read, for a third of the instructions at most."""
+    poll per read, for a third of the instructions at most, and the stalls in the stats and the
+    report of the second."""
     build = "build" if chip == "esp32" else f"build-{chip}"
     if not (SDSPI / build / "esp32tl-built").is_file():
         pytest.fail(f"{SDSPI}/{build} holds no finished build: run make firmware", pytrace=False)
@@ -342,7 +343,9 @@ def check_stall(pytester: pytest.Pytester, tmp_path: Path, chip: str) -> None:
         """
     )
     report = pytester.path / "report.xml"
-    result = pytester.runpytest_subprocess("-p", "no:cacheprovider", "--junitxml", str(report))
+    result = pytester.runpytest_subprocess(
+        "-p", "no:cacheprovider", "-rA", "--junitxml", str(report)
+    )
     result.assert_outcomes(passed=2)
     polls, stalls = (json.loads((out / f"{n}.json").read_text()) for n in ("polls", "stalls"))
     assert (out / "stalls.img").read_bytes() == (out / "polls.img").read_bytes()
@@ -356,12 +359,21 @@ def check_stall(pytester: pytest.Pytester, tmp_path: Path, chip: str) -> None:
     for kind in ("console", "hits"):
         moved = [abs(a[0] - b[0]) for a, b in zip(polls[kind], stalls[kind], strict=True)]
         assert max(moved) <= poll, moved
-    [ran, stalled] = (
-        int(p.attrib["value"])
-        for p in ElementTree.parse(report).iter("property")
-        if p.get("name") == "guest_instructions"
-    )
+    properties = [
+        {p.get("name"): p.attrib["value"] for p in case.iter("property")}
+        for case in ElementTree.parse(report).iter("testcase")
+    ]
+    [ran, stalled] = (int(p["guest_instructions"]) for p in properties)
     assert stalled < ran / 3
+    # the stalls are in the stats of the run that had the marker only, and took nearly all the time
+    # the rule held the reads for
+    [plain, marked] = (json.loads(p["esp32sim_link"])["stats"] for p in properties)
+    assert "sd_stall" not in plain
+    count, ns = marked["sd_stall"]["count"], marked["sd_stall"]["ns"]
+    delayed = len(stalls["hits"]) * 20_000_000
+    assert count > 0 and 0.95 * delayed <= ns <= delayed
+    told = [line for line in result.outlines if "SD card stall" in line]
+    assert told == [f"  SD card stall: {count:_} times, for {ns / 1e9:.6f} s"]
 
 
 def test_a_stall_changes_only_what_a_delay_costs(pytester: pytest.Pytester, tmp_path: Path) -> None:

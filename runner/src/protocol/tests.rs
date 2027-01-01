@@ -513,6 +513,23 @@ fn writes_the_runner_messages() {
         stats(12, "stop", &[], &s)
             .ends_with(r#""rx_bytes_not_paced":0,"instructions":31000000000,"console_rx_lost":6}"#)
     );
+    // with --sd-stall only, zeros included
+    s.console_rx_lost = None;
+    for (stall, field) in [
+        (SdStallStats::default(), r#"{"count":0,"ns":0}"#),
+        (
+            SdStallStats {
+                count: 84_257,
+                ns: 61_258_161_000,
+            },
+            r#"{"count":84257,"ns":61258161000}"#,
+        ),
+    ] {
+        s.sd_stall = Some(stall);
+        assert!(stats(12, "stop", &[], &s).ends_with(&format!(
+            r#""instructions":31000000000,"sd_stall":{field}}}"#
+        )));
+    }
     // a 1519-byte frame is over the limit; 1518 is not
     let long = format!(
         r#"{{"type":"eth_rx","t":0,"data":"{}"}}"#,

@@ -469,10 +469,12 @@ runner sends as the run ends, one set per test. `guest instructions` is how many
 firmware ran on every core over the whole run, which is also the test's `guest_instructions` user
 property and `board.guest_instructions`, and what an instruction budget bounds
 ([the test's cost](pytest-plugin-user.md#the-tests-cost-in-guest-instructions)). With a budget,
-the section ends with how the test stood against it. `routes:` gives, for every UART route of the
-profile, what the test put at its far end, the bytes that went in and came out, and the file it
-was tapped into. With an access point, the statistics have a `Wi-Fi:` line, the frames the
-station sent and received, and the report ends with the access point
+the section ends with how the test stood against it. With the `sd_card_stall` marker, on a board with a card slot, the
+statistics have a line after `guest instructions`, `  SD card stall: 84_257 times, for 61.258161 s` or
+`  SD card stall: never` ([what it says](pytest-plugin-user.md#whether-the-stall-marker-did-anything)).
+`routes:` gives, for every UART route of the profile, what the test put at its far end, the bytes
+that went in and came out, and the file it was tapped into. With an access point, the statistics
+have a `Wi-Fi:` line, the frames the station sent and received, and the report ends with the access point
 (`wifi: access point 'myssid', channel 6, WPA2-PSK`), a line per network around and the network's
 events (`network events:`, as for the modem's network). With `board.bluetooth`, it then has the
 Bluetooth's lines: `bluetooth: the guest's controller at 24:6F:28:00:11:24; N packets (B bytes)
@@ -490,7 +492,8 @@ but the run, is in the test's `esp32sim_link` user property, a JSON string with 
 `--junitxml` writes as a `<property>`; `wifi` is `null` without an access point, `bluetooth` without
 `board.bluetooth`, and
 `sd_card`, without a slot, else the
-card's `image` and its `faults`. With a slot the report also names the card and lists each fault
+card's `image` and its `faults`. `stats.sd_stall`, `{"count": 84257, "ns": 61258161000}`, is there only in a run that
+has the `SD card stall:` line, with zeros for `never`. With a slot the report also names the card and lists each fault
 rule the test gave with what it did. `i2c` has, for each bus the test put devices on, by its name,
 every device's `address`, `pointer`, `writes` and `reads`, each with `t_ns`, `register` and the
 bytes as hex in `data`; the report lists the bus, `i2c.main: SDA GPIO 21, SCL GPIO 22`, and a line

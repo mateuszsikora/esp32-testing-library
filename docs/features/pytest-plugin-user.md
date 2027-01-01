@@ -1086,6 +1086,8 @@ configuration: mismatches raise `frm_err`; FIFO overflow and missing routes reta
 UART warnings in the report. On serial, writes go directly to the open port at its configured
 baud. Console taps include both test input (`in`) and firmware output (`out`).
 
+### The UART routes
+
 `gnss` is the far end of the board profile's `uart.gnss` route:
 
 - `gnss.replay(path)` replays a recording into it, at the recording's times, from power-on. It
@@ -1111,6 +1113,12 @@ baud. Console taps include both test input (`in`) and firmware output (`out`).
   the test body reaches it, and the `gnss` fixture is an error at setup with the same message after
   `esp32sim: ` ([where it fails](#one-board-and-its-interfaces)). Both profiles esp32tl ships have
   the route.
+
+`board.uart(role)` is the same for any `uart.<role>` route of the profile: `gnss` is
+`board.uart("gnss")`. It takes `replay(path)`, `real(port)` and `tap(path)` as `gnss` does, and
+`model(source)`, a model the test wrote ([a UART's own model](#a-uarts-own-model)).
+
+### The SD card
 
 `board.sd_card` (also the `sd_card` fixture) is the profile's slot, empty until insertion.
 For a test running `firmware/sdspi`, prepare and inspect its FAT contents through the library:
@@ -1541,17 +1549,40 @@ the ESP32-P4 and the ESP32-S31 among them, and on the [serial backend](serial-ba
 one, it does nothing, and the test runs all the same. A marker with an argument is a usage error,
 `ERROR: {test id}: sd_card_stall takes no argument, not (False,) {}`.
 
-`board.uart(role)` is the same for any `uart.<role>` route of the profile: `gnss` is
-`board.uart("gnss")`. It takes `replay(path)`, `real(port)` and `tap(path)` as `gnss` does, and
-`model(source)`, a model the test wrote ([a UART's own model](#a-uarts-own-model)).
+#### Whether the stall marker did anything
+
+The test's `esp32sim link` section ([the link's report](esp32sim-backend-user.md#the-links-report)), which pytest
+prints for a failed test or with `-rA`, has a line for it after `guest instructions`:
+
+```
+  SD card stall: 84_257 times, for 61.258161 s
+```
+
+The `esp32sim_link` user property has the same as `stats.sd_stall`, `{"count": 84257, "ns": 61258161000}`. Both
+cover the whole run, resets and power cycles included. The time is the emulated time the firmware did not have to run
+through; set it against the delays the test asked for. The count is not one of delayed operations: a stall lasts an
+emulated millisecond at most, so one delay can take many.
+
+`  SD card stall: never`, zeros in the property, says that the firmware was not stalled once, so the marker saved
+nothing. It fails nothing, because one suite can run on several chips and firmware versions. It can mean that:
+
+- no operation was delayed, and no read failed: the firmware never did what the rule is for, or the test has no
+  such rule;
+- the firmware's polls were more than 2400 CPU cycles apart, or it did not poll again before the delay was over;
+- the other core had something to run, or an interrupt waited, at every poll;
+- a [`real` source](real-source-user.md) paced the run.
+
+A test without the marker, and one on a board without a card slot, has neither the line nor `stats.sd_stall`. Nor
+has one whose run left no statistics, such as a test that never powered the board on.
+
+### The GPIO lines
 
 `lines` is every GPIO line of the board profile's `[lines.<role>]` sets, wires to the board's
 other parts; the console's lines of text, `console.line` and `console.lines()` above, are another
 thing. On the `lilygo-t-a7670g-r2` profile, `modem.pwrkey` on GPIO 4 and `modem.ri` on GPIO 33,
 which the board pulls down ([board profiles](board-profiles-user.md#the-profiles-esp32tl-ships)).
-Shortened from
-`tests/test_gpio_echo.py`, where `gpio_echo` drives PWRKEY to the level it reads on RI
-([validation firmware](validation-firmware-user.md)):
+Shortened from `tests/test_gpio_echo.py`, where `gpio_echo` drives PWRKEY to the level it reads on
+RI ([validation firmware](validation-firmware-user.md)):
 
 ```python
 from esp32tl.units import seconds
@@ -1614,7 +1645,7 @@ def test_the_firmware_follows_ri_and_drives_pwrkey(board):
   ([where it fails](#one-board-and-its-interfaces)), with the message after `esp32sim: `:
   `esp32sim: the board profile esp32-devkitc has no lines; its interfaces are console, uart.gnss, sd_card, i2c.main, wifi, bluetooth, display`.
 
-`NeverHappened`, `RunEnded`, `BoardOff`, `SourceError` and `LineEvent` are imported from `esp32tl`.
+`LineEvent` is imported from `esp32tl` ([the public API](#the-public-api)).
 
 ### I2C devices
 

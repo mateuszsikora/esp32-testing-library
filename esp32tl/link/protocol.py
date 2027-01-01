@@ -344,6 +344,15 @@ class WifiStats:
 
 
 @dataclass(frozen=True)
+class SdStallStats:
+    """`stats.sd_stall`, with `--sd-stall` (5.9): how many times the runner stalled a guest that
+    polled a delayed SD card, and for how many emulated nanoseconds in all."""
+
+    count: int
+    ns: int
+
+
+@dataclass(frozen=True)
 class UartStats:
     """One port's entry in `stats.uart`."""
 
@@ -376,6 +385,7 @@ class Stats:
     wifi: WifiStats | None = None
     rt_resyncs: int | None = None
     console_rx_lost: int | None = None
+    sd_stall: SdStallStats | None = None
 
 
 @dataclass(frozen=True)
@@ -618,22 +628,22 @@ Input = (
 HarnessMessage = HarnessHello | Input | FlashDump | FlashWrite | LcdRead | Wait | Stop
 Message = RunnerMessage | HarnessMessage
 
-_STATS_OPTIONAL = ("wifi", "rt_resyncs", "console_rx_lost")
+_STATS_OPTIONAL = ("wifi", "rt_resyncs", "console_rx_lost", "sd_stall")
 
 # The fields whose JSON name is not the attribute's.
 JSON_NAMES = {"nbytes": "bytes"}
 
 
-def as_json(message: Message | UartStats | WifiStats) -> dict[str, Any]:
+def as_json(message: Message | UartStats | WifiStats | SdStallStats) -> dict[str, Any]:
     """The message as the JSON object that goes on the socket."""
     obj: dict[str, Any] = {}
-    if not isinstance(message, UartStats | WifiStats):
+    if not isinstance(message, UartStats | WifiStats | SdStallStats):
         obj["type"] = message.TYPE
     for field in fields(message):
         value = getattr(message, field.name)
         # `stats.wifi` is there with `--wifi` only, `stats.rt_resyncs` with `--realtime` only,
-        # `stats.console_rx_lost` with `--console-port usb` only; `chip_reset.cause` and `hint`
-        # with a warm reset only
+        # `stats.console_rx_lost` with `--console-port usb` only, `stats.sd_stall` with
+        # `--sd-stall` only; `chip_reset.cause` and `hint` with a warm reset only
         optional = (isinstance(message, Stats) and field.name in _STATS_OPTIONAL) or isinstance(
             message, ChipReset
         )
@@ -647,7 +657,7 @@ def _to_json(value: Any) -> Any:
         return base64.b64encode(value).decode("ascii")
     if isinstance(value, tuple):
         return [_to_json(item) for item in value]
-    if isinstance(value, UartStats | WifiStats):
+    if isinstance(value, UartStats | WifiStats | SdStallStats):
         return as_json(value)
     return value
 
@@ -876,6 +886,15 @@ def _wifi_stats(value: Any) -> WifiStats | None:
     )
 
 
+def _sd_stall_stats(value: Any) -> SdStallStats | None:
+    if value is None:
+        return None
+    if not isinstance(value, dict):
+        raise ProtocolError(f"sd_stall holds {value!r}, not an object")
+    f = Fields(value)
+    return SdStallStats(f.integer("count"), f.integer("ns"))
+
+
 def _uptime(f: Fields) -> Uptime:
     earliest, latest = f.opt_integer("earliest"), f.opt_integer("latest")
     if (earliest is None) != (latest is None):
@@ -1032,6 +1051,7 @@ def _stats(f: Fields) -> Stats:
         wifi=_wifi_stats(f.obj.get("wifi")),
         rt_resyncs=f.opt_integer("rt_resyncs"),
         console_rx_lost=f.opt_integer("console_rx_lost"),
+        sd_stall=_sd_stall_stats(f.obj.get("sd_stall")),
     )
 
 
