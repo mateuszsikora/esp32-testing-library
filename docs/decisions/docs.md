@@ -159,6 +159,23 @@ ESP-IDF pin, which move the times on the board's clock.
 **Rejected:** moving the walk-through to a document under `docs/` and leaving the README a link to
 it, because the reader who most needs it has not yet decided to read anything past the README.
 
+## A reader of a release opens the documentation at its tag
+
+Status: decided (#449)
+
+The links of `README.md`, which is also the description on PyPI, and the package's `Documentation`
+URL open the documentation of `main`, which may describe what the installed release does not have.
+Every release has a tag, `vX.Y.Z`, whose tree holds the documentation as it was, with working
+relative links. So `README.md` and the pages a reader comes to from a search, `docs/README.md`,
+`docs/features/pytest-plugin-user.md` and `docs/guides/writing-tests.md`, say that `main` may be
+ahead and give the address of the tag. The pages themselves describe the commit they are in.
+
+**Rejected:** a "since 0.12.0" note beside each feature, because every change would have to know the
+release it will be in, nothing would check the note, and the tag's documentation is exact.
+
+**Rejected for now:** rewriting the links of `README.md` and `pyproject.toml` to the tag when a
+release is built, because the files of the package would then differ from the tagged commit.
+
 ## Format specifications stay at the top of docs/
 
 Status: decided (#54)

@@ -1,5 +1,10 @@
 # pytest plugin
 
+This page describes the esp32tl of the commit it is in, and on `main` that may be ahead of the
+release you installed. For your version, open the page at the release's tag,
+`https://github.com/mateuszsikora/esp32-testing-library/blob/vX.Y.Z/docs/features/pytest-plugin-user.md`,
+with the number `esp32tl --version` prints in place of `X.Y.Z`.
+
 esp32tl ships a pytest plugin that runs an ESP-IDF firmware image, lets a test read what the
 firmware prints, puts a GNSS receiver on the firmware's GNSS UART, a recording replayed or a
 receiver the test describes, records what crosses it, drives and reads the board's GPIO lines,
@@ -233,7 +238,7 @@ framework = espidf
 ```toml
 # pyproject.toml, beside platformio.ini and tests/
 [tool.pytest.ini_options]
-addopts = ["-ra"]
+addopts = ["-ra", "--strict-markers"]
 testpaths = ["tests"]
 esp32tl_app_path = "."
 esp32tl_build_dir = ".pio/build/esp32"
@@ -2821,7 +2826,8 @@ stable ([decision](../decisions/harness.md#filter-the-xml-attribute-warning-as-a
   backend's id (`test_mine[esp32sim]`) and the plugin's parameters as well.
 - **The `app_path`, `board_profile`, `instruction_budget` and `sd_card_stall` markers**: esp32tl registers them
   and reads them on every test that uses `board`. A project's own marker of one of these names
-  means esp32tl's there.
+  means esp32tl's there. An older esp32tl may not know all of them
+  ([a marker the installed version does not know](#a-marker-the-installed-version-does-not-know)).
 - **The `guest_instructions` user property**: esp32tl's, on every test whose run on esp32sim
   ended with the runner's stats ([the test's cost](#the-tests-cost-in-guest-instructions)).
 - **The `esp32tl_instruction_budget` ini option**: esp32tl's, for
@@ -2837,6 +2843,31 @@ stable ([decision](../decisions/harness.md#filter-the-xml-attribute-warning-as-a
 - **`app_path`, `build_dir` and `embedded_services`**: esp32tl parametrises them for a test that
   uses `board`. A test that also parametrises one of them itself is a collection error:
   `duplicate parametrization of 'app_path'`.
+
+### A marker the installed version does not know
+
+A marker newer than the esp32tl you installed is to pytest a name nobody registered, like a
+misspelt one. By default the test runs as if the marker were not there, and the only sign is a
+warning in the summary. For `sd_card_stall` on esp32tl 0.11.0, which does not have it, that begins
+`PytestUnknownMarkWarning: Unknown pytest.mark.sd_card_stall - is this a typo?`.
+
+With `--strict-markers` it is an error while pytest collects the file,
+``'sd_card_stall' not found in `markers` configuration option``, and by default no test of the
+session runs. We recommend it, set once for the project, beside what its `addopts` already has:
+
+```toml
+# pyproject.toml
+[tool.pytest.ini_options]
+addopts = ["-ra", "--strict-markers"]
+```
+
+The project's own markers then need registering too, in pytest's `markers` option.
+`pytest --markers` lists the markers the installed version has.
+
+`--strict-markers` does not cover the `esp32tl_*` ini options: one the installed version does not
+know has no effect beyond the warning `PytestConfigWarning: Unknown config option: {name}`, which
+pytest's `--strict-config` turns into an error. For an option given with `-o`, pytest 8 gives
+neither the warning nor the error.
 
 ## See also
 

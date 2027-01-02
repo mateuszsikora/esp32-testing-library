@@ -153,6 +153,11 @@ Nothing in the firmware changes for the test, and the test reads nothing inside 
 
 ## Where to go next
 
+The links on this page to the documentation and the examples show them as they are on `main`, which
+may be ahead of the release you installed. For your version, open the same page at its tag, as in
+`https://github.com/mateuszsikora/esp32-testing-library/blob/vX.Y.Z/docs/README.md`, with the
+number `esp32tl --version` prints in place of `X.Y.Z`.
+
 - **Test your own firmware**: [writing tests for your firmware](https://github.com/mateuszsikora/esp32-testing-library/blob/main/docs/guides/writing-tests.md)
   goes from where the tests go to running them in CI.
 - **More examples**, each with readable tests ([how to build and run them](https://github.com/mateuszsikora/esp32-testing-library/blob/main/docs/features/examples-user.md)):

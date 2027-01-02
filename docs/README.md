@@ -1,5 +1,10 @@
 # Documentation
 
+These pages describe the esp32tl of the commit they are in, and on `main` that may be ahead of the
+release you installed. For your version, open them at the release's tag,
+`https://github.com/mateuszsikora/esp32-testing-library/blob/vX.Y.Z/docs/README.md`,
+with the number `esp32tl --version` prints in place of `X.Y.Z`.
+
 What lives where. Every behaviour change updates the document that owns it, in the same change
 ([`AGENTS.md`](../AGENTS.md#documentation-contract)); [the documentation
 guide](guides/documentation.md) says how to write each kind.
