@@ -2,6 +2,8 @@
 kilometre, the fix lost and coming back, in both hemispheres, on the test's clock. What it prints
 is read as console lines and compared, in units, with where the receiver is."""
 
+from pathlib import Path
+
 import pytest
 
 from esp32tl.backends.esp32sim import Esp32Sim
@@ -72,6 +74,37 @@ def test_follows_the_receiver_as_it_moves(board: Esp32Sim, gnss: Gnss, console: 
     assert reported(latest).distance_to(WARSAW) == about(km(1), within=m(15))
     # The epoch at 110 s, to the microdegree the firmware prints: 11 cm of latitude.
     assert reported(latest) == about(WARSAW.moved(NORTH, km(1)), within=m(0.2))
+
+
+def test_reads_a_receiver_of_several_systems(
+    board: Esp32Sim, gnss: Gnss, console: Console, tmp_path: Path
+) -> None:
+    tap = gnss.tap(tmp_path / "gnss.jsonl")
+    gnss.fix(at=WARSAW, systems={"gps": 9, "glonass": 0})
+    gnss.move(heading=NORTH, speed=km_h(36))  # 10 m/s
+    board.power_on()
+    board.wait_until(console.line(FIRST_FIX), within=seconds(5))
+
+    board.wait(seconds(3))
+    gnss.degrade(systems={"gps": 9, "glonass": 5, "beidou": 7})
+    changed_at = board.now
+    line = board.wait_until(console.line(FIX), within=seconds(2))
+    board.wait(ms(500))  # the rest of the epoch
+
+    # The motion the fix had goes on.
+    epoch_at = seconds(round(line.at.seconds))
+    assert reported(line) == about(WARSAW.moved(NORTH, m(10) * epoch_at.seconds), within=m(0.2))
+    # The four epochs before the change and the one after it: the sum in the GGA, and a GSA for
+    # each system, by its ID.
+    epochs = [(t, data) for t, way, data in tap.events if way == "in"]
+    assert [t < changed_at.ns for t, _ in epochs] == [True] * 4 + [False]
+    for t, data in epochs:
+        before = t < changed_at.ns
+        assert data.startswith(b"$GNRMC,")
+        assert (b",1,09,0.90,0.0,M," if before else b",1,21,0.90,0.0,M,") in data
+        ids = [gsa.split(b",")[-1][:1] for gsa in data.split(b"$GNGSA,")[1:]]
+        assert ids == ([b"1", b"2"] if before else [b"1", b"2", b"4"])
+    assert board.link.warnings == []
 
 
 def test_says_nothing_while_the_receiver_has_no_fix(

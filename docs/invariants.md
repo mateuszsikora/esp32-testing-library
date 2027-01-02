@@ -683,6 +683,17 @@ that references to its number keep their meaning.
     `tests/test_nmea_reader_model.py::test_follows_the_receiver_as_it_moves`,
     `tests/test_nmea_reader_model.py::test_says_nothing_while_the_receiver_has_no_fix`,
     `tests/test_nmea_reader_model.py::test_reports_again_when_the_fix_comes_back`
+- **358.** A GNSS fix without `systems` sends the epoch of a GPS-only receiver: an RMC and a GGA
+    from talker `GP`, without a navigational status and without a GSA, with a fix and without one.
+    `tests/test_gnss_model.py::test_a_fix_is_an_rmc_and_a_gga_with_the_same_time_once_a_second`,
+    `tests/test_gnss_model.py::test_without_a_fix_it_talks_and_says_so`,
+    `tests/test_gnss_model.py::test_a_lost_fix_keeps_the_systems_and_empties_them`
+- **359.** A GNSS fix with `systems` sends one GSA for each system named, with its system ID and as
+    many satellite numbers as it has in use, and the GGA's number of satellites is the sum of the
+    GSAs'.
+    `tests/test_gnss_model.py::test_a_fix_of_three_systems_talks_as_gn_and_sends_a_gsa_for_each`,
+    `tests/test_gnss_model.py::test_a_system_without_satellites_has_an_empty_gsa`,
+    `tests/test_gnss_model.py::test_degrade_changes_the_systems_while_the_fix_and_the_motion_stay`
 - **298.** The GNSS receiver model answers each CASIC frame it hears, wherever the UART's pieces
     cut it and whatever lies between frames, except that a header in noise takes the bytes its
     length gives, frames among them, as one frame, with a bad checksum: `answer_after` after the frame's last byte reached it at the route's baud,

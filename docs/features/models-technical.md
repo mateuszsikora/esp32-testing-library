@@ -41,12 +41,15 @@ receiver its clock in
    moves `_next` to the first epoch at or after `now`, so the epochs of the silence stay unsent
    and one at `now` goes. A talking receiver bounds every turn by its next epoch, so a runner that
    ran past it would make the link fail with `sent past its quiet_until`, not lose the epoch.
-5. **`epoch(t)`** formats an RMC and a GGA from the state at `t`: `State.at(t)` moves the position
-   by `speed * Duration(t - since)` along the great circle (`Position.moved`), and
+5. **`epoch(t)`** formats an RMC, a GGA and, when `State.systems` is not `None`, a GSA for each
+   system (`gsa`) from the state at `t`: `State.at(t)` moves the position by
+   `speed * Duration(t - since)` along the great circle (`Position.moved`), and
    `State.course(t)` is the azimuth at that point of the great circle that left `position` on
    `heading`, `atan2(sin θ cos φ, cos d cos φ cos θ − sin φ sin d)`, with `d` the angle travelled,
    `φ` the starting latitude and `θ` the starting heading. The UTC time is `world() +
-   timedelta(microseconds=t // 1000)`.
+   timedelta(microseconds=t // 1000)`. `fix` and `degrade` check `systems` in `_in_use`, which
+   copies the mapping into a tuple of names and counts and sets `State.satellites` to their sum,
+   the GGA's; `lose_fix` keeps the names with counts of 0.
 6. **`receive(t, data)`** finds CASIC frames in what the firmware sends, and returns nothing:
    the answers go out from `poll`. `t` is the instant the firmware wrote the piece's first byte
    into its UART's FIFO (protocol 5.2), and the bytes reach the receiver one character time
@@ -106,20 +109,30 @@ receiver its clock in
 
 ## Schema
 
-The sentences, field by field, `sentence(body)` adding `$`, `*`, the XOR of the body's characters
-in two upper-case hex digits, and CR LF; a sentence longer than `SENTENCE_MAX`, 82 characters, CR
-LF included, raises `ModelError`. `TALKER` is `GP`.
+The sentences, field by field, `sentence(body)` adding `$`, `*`, the XOR of the body's characters in
+two upper-case hex digits, and CR LF; a sentence longer than `SENTENCE_MAX`, 82 characters, CR LF
+included, raises `ModelError`. The talker, `GP` below, is `TALKER`, `GP`, while `State.systems` is
+`None`; with systems it is `COMBINED`, `GN`, for more than one, and `System.talker` for one.
 
 RMC with a fix: `GPRMC`, `hhmmss.cc`, `A`, latitude, `N`/`S`, longitude, `E`/`W`, speed over
 ground in knots (`.2f`), course over ground in degrees (`.1f`, rounded and then taken modulo 360,
 so 359.96 is `0.0`; empty while the speed is 0), `ddmmyy`, two empty magnetic-variation fields,
 mode `A`. Without a fix: `GPRMC`, the time, `V`, six empty fields, the date, two empty fields,
-mode `N`.
+mode `N`. With systems, either ends in one more field, the navigational status `V`.
 
 GGA with a fix: `GPGGA`, the time, latitude, `N`/`S`, longitude, `E`/`W`, quality `1`, the
 satellites (`02d`), the HDOP (`.2f`), altitude `0.0`, `M`, geoid separation `0.0`, `M`, two empty
 DGPS fields. Without a fix: the time, four empty fields, quality `0`, `00`, `99.99`
 (`NO_FIX_HDOP`), six empty fields.
+
+GSA, with systems only, one for each in the order the test named them: `GNGSA`, mode `A`, fix type
+`3` with a fix, whatever the number of satellites, and `1` without, 12 satellite numbers
+(`GSA_SLOTS`), `System.first` and those after it, `02d`, for as many as the system has in use, the
+rest empty, then PDOP, HDOP and VDOP (`.2f`), and the system ID. VDOP is `VDOP_PER_HDOP`, 1.5, times
+the HDOP, PDOP the root of the sum of their squares, both from the HDOP before it is rounded, and
+each at most 99.99. Without a fix the HDOP is 99.99, and so are all three. `SYSTEMS` holds the
+talker, the system ID and the satellite numbers of each name, those of NMEA 0183 4.11
+([where they come from](../decisions/harness.md#a-gnss-fix-names-its-satellite-systems-and-each-has-a-gsa-of-nmea-0183-411)).
 
 A CASIC frame, as ZKW's CASIC protocol specification (V4.2.0.3, 2.2) and Quectel's L76K GNSS
 protocol specification (V1.1, 3.1) give it: `0xBA 0xCE`, the payload's length (`U2`, little-endian,
@@ -165,9 +178,12 @@ hemisphere's letter, `negative` for a value below 0.
 | `CASIC_HEADER`, `CASIC_HEAD`, `CASIC_CHECKSUM`, `CASIC_MAX_PAYLOAD` | `b"\xba\xce"`; 6, the header, the length, the class and the id; 4; 2047 |
 | `ACK`, `ACK_ACK`, `ACK_NAK`, `ACK_AFTER` | `0x05`, `0x01`, `0x00`: the class and ids of the answers; `ms(1.5)`, `answer_after`'s default |
 | `casic_checksum(cls, id, payload)`, `casic(cls, id, payload)` | The checksum below, and the whole frame with it |
-| `State` | Frozen dataclass: `since`, `position`, `heading`, `speed`, `fixed`, `hdop`, `satellites`, `talking`; `at(t)`, `course(t)`, `travelled(t)`. The first is `State(0, None, NORTH, m_s(0), False, 99.99, 0, True)` |
+| `State` | Frozen dataclass: `since`, `position`, `heading`, `speed`, `fixed`, `hdop`, `satellites`, `systems` (a tuple of names and counts, or `None`), `talking`; `at(t)`, `course(t)`, `travelled(t)`. The first is `State(0, None, NORTH, m_s(0), False, 99.99, 0, None, True)` |
 | `FIRST_EPOCH`, `PERIOD` | `seconds(1)` each |
 | `HDOP`, `SATELLITES`, `NO_FIX_HDOP`, `MIN_HDOP`, `SENTENCE_MAX`, `TALKER` | `0.9`, `8`: a `fix`'s defaults; `99.99`; `0.01`, the lowest HDOP the GGA's two decimals say; `82`; `"GP"` |
+| `System(talker, id, first, last)`, `SYSTEMS` | A frozen dataclass, and the one of each name `systems` takes: `gps` `("GP", 1, 1, 32)`, `glonass` `("GL", 2, 65, 96)`, `galileo` `("GA", 3, 1, 36)`, `beidou` `("GB", 4, 1, 63)`, `qzss` `("GQ", 5, 1, 10)` |
+| `COMBINED`, `GSA_SLOTS`, `VDOP_PER_HDOP` | `"GN"`; 12; 1.5 |
+| `gsa(talker, state, name, count)` | The body of a system's GSA |
 | `sentence(body)`, `angle(degrees, digits, positive, negative)` | The sentence and coordinate formatting above |
 | `ModelError` | A `ValueError`: what the receiver cannot be told |
 | `Model` | `esp32tl/sources/model/__init__.py`: an `ABC`, the base of a model of the test's in `Duration`s, whose `receive(at, data)`, `poll(now)`, `quiet_until()` and `latency()` are abstract methods: a subclass without one of them raises Python's `TypeError` when it is made |
@@ -179,15 +195,16 @@ hemisphere's letter, `negative` for a value below 0.
 
 ## Configuration
 
-None: the receiver's rate, talker, sentences and altitude are constants of the module, and so is
-`ACK_AFTER`, `ms(1.5)`, the latency of its answers until `answer_after`, measured on an L76K. The
-world's time at power-on is `board.power_on(utc=...)`'s, `POWER_ON_UTC` in
-`esp32tl/backends/esp32sim.py` by default. The built-in receiver gets it from the backend as
-`world`, `lambda: self._utc`; a `Model` of the test's has no such argument, and asks the board
-it was given for `Board.utc_at(at)`, `_utc` plus `at` to the microsecond, in its own calls
-([esp32sim-backend-technical.md](esp32sim-backend-technical.md#data-flow)). Neither the receiver
-nor the adapter `InNanoseconds` passes the world's time to a model's methods: they take board
-instants only, and a model that needs the world's time keeps the board.
+None: the receiver's rate and altitude are constants of the module, its talker and sentences follow
+from the `systems` the test gives, and another constant is `ACK_AFTER`, `ms(1.5)`, the latency of
+its answers until `answer_after`, measured on an L76K. The world's time at power-on is
+`board.power_on(utc=...)`'s, `POWER_ON_UTC` in `esp32tl/backends/esp32sim.py` by default. The
+built-in receiver gets it from the backend as `world`, `lambda: self._utc`; a `Model` of the test's
+has no such argument, and asks the board it was given for `Board.utc_at(at)`, `_utc` plus `at` to
+the microsecond, in its own calls
+([esp32sim-backend-technical.md](esp32sim-backend-technical.md#data-flow)). Neither the receiver nor
+the adapter `InNanoseconds` passes the world's time to a model's methods: they take board instants
+only, and a model that needs the world's time keeps the board.
 
 ## Failure modes
 
@@ -199,12 +216,19 @@ instants only, and a model that needs the world's time keeps the board.
 | `{what}: hdop is {value!r}, not from 0.01 to 99.99` | `ModelError` | `fix` or `degrade` |
 | `{what}: satellites is {value}, not from 1 to 99: a fix has some` | `ModelError` | `fix` or `degrade` |
 | `{what}: satellites is {value!r}, not a whole number` | `TypeError` | Not an `int`, or a `bool` |
+| `{what}: systems has {name!r}; the systems are gps, glonass, galileo, beidou, qzss` | `ModelError` | `fix` or `degrade`, as the five below, from `_in_use`: a key not in `SYSTEMS` |
+| `{what}: systems has {count} for {name}, not from 0 to {most}` | `ModelError` | `most` is the smaller of `GSA_SLOTS` and how many numbers the system has: 10 for `qzss`, 12 for the others |
+| `{what}: systems has {count!r} for {name}, not a whole number` | `TypeError` | Not an `int`, or a `bool` |
+| `{what}: systems is {systems!r}, not a mapping, as {'gps': 9}` | `TypeError` | Not a `Mapping` |
+| `{what}: systems has no satellite in use: a fix has some` | `ModelError` | An empty mapping, or every count 0 |
+| `{what}: give it satellites= or systems=, not both` | `TypeError` | Both given |
+| `gnss.degrade: the fix has systems, and its satellites are theirs: give it systems=, not satellites=` | `ModelError` | `degrade(satellites=...)` while `State.systems` is not `None` |
 | `{what}: hdop: {value!r} is not a number`, `… is not a finite number` | `TypeError`, `ValueError` | From `number` |
 | `gnss.fix: at is {at!r}, not a Position`, `gnss.move: heading is {heading!r}, not a Heading, as NORTH`, `gnss.move: speed is {speed!r}, not a Speed, as km_h(50)` | `TypeError` | A value without its unit |
-| `gnss.degrade: give it hdop=, satellites=, or both` | `TypeError` | `degrade()` |
+| `gnss.degrade: give it hdop=, satellites= or systems=` | `TypeError` | `degrade()` |
 | `gnss.refuse: {cls or id} is {value}, not from 0 to 255`, `gnss.refuse: {cls or id} is {value!r}, not a whole number` | `ModelError`, `TypeError` | `refuse`, from `_byte`; a `bool` is not a whole number |
 | `gnss.answer_after: {duration!r} is not a Duration, as ms(1.5)`, `gnss.answer_after: {duration} is less than 0` | `TypeError`, `ModelError` | `answer_after` |
-| `{line!r} is longer than NMEA's 82 characters` | `ModelError` | `sentence`; the model's own RMC is 74 characters at 999.99 knots, with both coordinates' longest fields |
+| `{line!r} is longer than NMEA's 82 characters` | `ModelError` | `sentence`; the model's own RMC is 74 characters at 999.99 knots, with both coordinates' longest fields, and 76 with systems |
 | `Position: lat {lat!r} is not from -90 to 90 degrees`, `Position: lon {lon!r} is not from -180 to 180 degrees` | `ValueError` | `Position(...)` |
 | `moved: heading is {heading!r}, not a Heading, as NORTH`, `moved: distance is {distance!r}, not a Distance, as km(1)`, `distance_to: {other!r} is not a Position`, `bearing_to: {other!r} is not a Position` | `TypeError` | |
 | `about: {value!r} is not a Duration, a Speed, a Distance or a Position`, `about: the tolerance around {value!r} is a {kind}, not {within!r}`, `about: the tolerance {within!r} is less than 0` | `TypeError`, `ValueError` | |
@@ -232,6 +256,9 @@ The `SourceError`s of the first model call are the backend's and `Gnss`'s
   (`test_without_the_board_s_supply_the_receiver_is_silent_and_comes_back_with_its_fix`); a
   move across the antimeridian and over the north pole, with its course;
   what is refused; the rounding of coordinates into the next degree; the 82-character limit;
+  `systems`: the bytes of an epoch of three, of each one alone, of one with no satellites and
+  without a fix, `degrade(systems=...)` on a moving receiver, with the satellites of each system
+  counted from its GSA, what is refused, and the longest epoch at 9600 baud;
   and `Gnss`, off the link: a refused first call that leaves the route without a source, and
   `position` that makes no receiver. CASIC frames: Quectel's worked frames and ACK-ACK, and an
   ACK-NAK an AT6558 receiver sent; an AID-INI and a GPS ephemeris, the second behind the first on
@@ -246,7 +273,8 @@ The `SourceError`s of the first model call are the backend's and `Gnss`'s
   `answer_after` and `casic_frames` on `Gnss`, as steps of the test's log, with the route's
   baud.
 - `tests/test_nmea_reader_model.py`: `nmea_reader` on the real runner, fed by the model: the first
-  fix and its time, the southern and western hemispheres, 1 km north at 36 km/h, no fix line while
+  fix and its time, the southern and western hemispheres, 1 km north at 36 km/h, a receiver of
+  several systems, one of which comes on while it moves, no fix line while
   the fix is lost, the fix coming back at the epoch of its instant, silence, and a power cycle
   of the board, through which no sentence reaches the chip and after which the fresh boot gets
   its fix again. Needs `make firmware`.

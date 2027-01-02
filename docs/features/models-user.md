@@ -367,10 +367,10 @@ def test_follows_the_receiver_as_it_moves(board):
 
 | Call | What the receiver does from now on |
 |---|---|
-| `gnss.fix(at=position, *, hdop=0.9, satellites=8)` | Has a fix at `position`, standing still, of that HDOP with that many satellites in use |
+| `gnss.fix(at=position, *, hdop=0.9, satellites=None, systems=None)` | Has a fix at `position`, standing still, of that HDOP with that many satellites in use, 8 unless given; or, with `systems`, with that many of each satellite system ([several satellite systems](#several-satellite-systems)) |
 | `gnss.move(*, heading, speed)` | Moves from where it is now, on the great circle that leaves on `heading`, at `speed`: a `Heading` and a `Speed` of 0 or more. It needs a position, from a `fix` before; it moves with or without a fix |
 | `gnss.stand_still()` | Stands where it is |
-| `gnss.degrade(*, hdop=None, satellites=None)` | Keeps its fix with another HDOP, another number of satellites, or both: worse, or better. It needs a fix |
+| `gnss.degrade(*, hdop=None, satellites=None, systems=None)` | Keeps its fix with another HDOP, another number of satellites or other `systems`: worse, or better. It needs a fix, and one with `systems` takes no `satellites` |
 | `gnss.lose_fix()` | Has no fix, until the next `fix`; it goes on moving as it did |
 | `gnss.go_silent()` | Sends nothing, until `resume` |
 | `gnss.resume()` | Sends again, from the epoch at this instant on, if one falls here, or else from the next |
@@ -383,15 +383,49 @@ def test_follows_the_receiver_as_it_moves(board):
 number from 1 to 99. Until its first `fix`, as after a `lose_fix`, the receiver talks but has no
 fix, as one does after a cold start. A `fix` puts the receiver at `at` and stops it: to get the fix
 back where a moving receiver is, and keep it moving, say `gnss.fix(at=gnss.position)` and
-`gnss.move(...)` again.
+`gnss.move(...)` again. Each `fix` says all there is to say of it: one without `hdop`,
+`satellites` or `systems` has 0.9, 8 and none, whatever the fix before it had. So a receiver of
+[several satellite systems](#several-satellite-systems) needs its `systems` in that `fix` too,
+`gnss.fix(at=gnss.position, systems=...)`: without them it comes back as the GPS-only one, with the
+talker `GP` and no GSA.
+
+### Several satellite systems
+
+Without `systems` the receiver is a GPS-only one. With them it is one that says which satellite
+systems it uses, and how many satellites of each are in its solution:
+
+```python
+def test_counts_the_satellites_of_each_system(board):
+    board.gnss.fix(at=WARSAW, systems={"gps": 9, "glonass": 0})
+    board.power_on()
+    board.wait(seconds(10))
+
+    # The firmware has asked its receiver for BeiDou by now, and the receiver finds it.
+    board.gnss.degrade(systems={"gps": 9, "glonass": 0, "beidou": 7})
+    board.wait(seconds(2))
+    ...
+```
+
+- `systems` maps a system's name, `gps`, `glonass`, `galileo`, `beidou` or `qzss`, to how many of
+  its satellites are in use: a whole number from 0 to 12, the most one GSA sentence holds, and to 10
+  for `qzss`, which has no more satellite numbers. At least one system must have a satellite. The
+  GGA's number of satellites is their sum, so `satellites` cannot be given too.
+- A system with 0 is one that is switched on and has no satellite in use: it has its GSA, an empty
+  one. A system left out is off.
+- `degrade(systems=...)` replaces all of them and keeps the position and the motion; it gives
+  `systems` to a fix that had none, too. The receiver does not change them by itself when the
+  firmware configures it ([what it hears](#what-it-hears)): the test does.
+- After `lose_fix()` the systems stay, without satellites in use, until the next `fix`, which has
+  only those it names. To have a receiver of several systems without a fix from power-on, call `fix`
+  with `systems` and then `lose_fix()` before `board.power_on()`.
 
 ### What it sends
 
-One epoch a second, at every whole second of the world's time, the first one at least a second
-after power-on: an RMC, then a GGA, with the same UTC time, NMEA 0183 with the talker `GP`, each
-sentence `$…*hh` and CR LF, at the route's baud. With the default world's time, which starts on a
-whole second, the epochs are at 1 s, 2 s, 3 s of the board's time. A fix at Warsaw at 1 s, on
-1 January 2026:
+One epoch a second, at every whole second of the world's time, the first one at least a second after
+power-on: an RMC, then a GGA, with the same UTC time, NMEA 0183 with the talker `GP` unless the fix
+has `systems`, each sentence `$…*hh` and CR LF, at the route's baud. With the default world's time,
+which starts on a whole second, the epochs are at 1 s, 2 s, 3 s of the board's time. A fix at Warsaw
+at 1 s, on 1 January 2026:
 
 ```
 $GPRMC,120001.00,A,5213.78062,N,02100.73398,E,0.00,,010126,,,A*4D
@@ -405,6 +439,27 @@ $GPRMC,120001.00,V,,,,,,,010126,,,N*7B
 $GPGGA,120001.00,,,,,0,00,99.99,,,,,,*64
 ```
 
+With `systems` the sentences are those of NMEA 0183 4.11, and a GSA for each system follows the
+GGA, in the mapping's order. With `systems={"gps": 9, "glonass": 5, "beidou": 7}`:
+
+```
+$GNRMC,120001.00,A,5213.78062,N,02100.73398,E,0.00,,010126,,,A,V*29
+$GNGGA,120001.00,5213.78062,N,02100.73398,E,1,21,0.90,0.0,M,0.0,M,,*71
+$GNGSA,A,3,01,02,03,04,05,06,07,08,09,,,,1.62,0.90,1.35,1*0B
+$GNGSA,A,3,65,66,67,68,69,,,,,,,,1.62,0.90,1.35,2*0A
+$GNGSA,A,3,01,02,03,04,05,06,07,,,,,,1.62,0.90,1.35,4*0F
+```
+
+and after `lose_fix()`:
+
+```
+$GNRMC,120001.00,V,,,,,,,010126,,,N,V*1F
+$GNGGA,120001.00,,,,,0,00,99.99,,,,,,*7A
+$GNGSA,A,1,,,,,,,,,,,,,99.99,99.99,99.99,1*33
+$GNGSA,A,1,,,,,,,,,,,,,99.99,99.99,99.99,2*30
+$GNGSA,A,1,,,,,,,,,,,,,99.99,99.99,99.99,4*36
+```
+
 - Positions are in degrees and minutes to five decimals of a minute, under 2 cm.
 - The RMC's speed over ground is in knots, two decimals; its course is the heading along the
   great circle where the receiver is now, to 0.1°, and empty while it stands. Heading east from
@@ -412,6 +467,28 @@ $GPGGA,120001.00,,,,,0,00,99.99,,,,,,*64
 - The GGA has fix quality 1 and the HDOP to two decimals with a fix; quality 0, `00` satellites
   and an HDOP of `99.99` without one. Its altitude and geoid separation are `0.0`: the model has
   no altitude.
+- With `systems` the talker is `GN` when more than one system is named, one with 0 satellites
+  included, and the system's own when there is one:
+
+  | System | Talker alone | System ID | Satellite numbers |
+  |---|---|---|---|
+  | `gps` | `GP` | 1 | from 01 |
+  | `glonass` | `GL` | 2 | from 65 |
+  | `galileo` | `GA` | 3 | from 01 |
+  | `beidou` | `GB` | 4 | from 01 |
+  | `qzss` | `GQ` | 5 | from 01 |
+
+  Receivers that follow an older NMEA 0183, or their own, differ: an L76K alone on BeiDou talks as
+  `BD`, and numbers QZSS satellites from 193.
+- A GSA has mode `A`, the fix type, 3 with a fix and 1 without, 12 places for satellite numbers, the
+  system's lowest ones, then PDOP, HDOP and VDOP, which are the whole solution's and so the same in
+  each GSA, and the system ID. The model has no 2D fix, type 2: the type is 3 however few satellites
+  are in use. The test gives the HDOP; VDOP is 1.5 times it and PDOP the root of the sum of their
+  squares, neither more than `99.99`. The RMC ends with the navigational status `V`, not given,
+  which the sentence has since NMEA 0183 4.10.
+- The longest epoch below 1000 knots, of five systems with as many satellites as each can have, is
+  500 bytes, 521 ms at 9600 baud. At 4800 baud an epoch of more than 480 bytes does not fit into its
+  second, and the epochs after it fall behind.
 - Times and dates come from the world's time: `board.power_on(utc=datetime(...))`, a `datetime`
   with a timezone, `2026-01-01T12:00:00Z` unless given, plus the board's time. A power-on at
   12:00:00.25 has its first epoch at 1.75 s of the board's time, at 12:00:02.
@@ -425,15 +502,15 @@ $GPGGA,120001.00,,,,,0,00,99.99,,,,,,*64
   when the power comes back. `board.reset()` does not touch it
   ([resets and power cycles](pytest-plugin-user.md#resets-and-power-cycles)).
 - It answers the CASIC frames the firmware sends it ([what it hears](#what-it-hears)), and nothing
-  else: an NMEA command, as `$PCAS03`, gets no answer. It does not act on what it hears either:
-  its output stays an RMC and a GGA from talker `GP`, one epoch a second, whatever the firmware
-  asks for. A test whose firmware needs a configuration to take effect (another sentence set,
-  other talkers, another rate), or that depends on what a real receiver's full output does to the
-  line, writes its own `Model` on `uart.gnss`
-  ([a model of the test's](#a-model-of-the-tests-in-durations)), dated with `board.utc_at(...)`
-  ([a model that dates what it sends](#a-model-that-dates-what-it-sends)), and for another line
-  rate sending at the rate it was told
-  ([a model that changes its line rate](#a-model-that-changes-its-line-rate)).
+  else: an NMEA command, as `$PCAS03`, gets no answer. It does not act on what it hears either: its
+  output stays what the test made it, one epoch a second, whatever the firmware asks for. A test
+  whose firmware switches a satellite system on or off calls `gnss.degrade(systems=...)`. One whose
+  firmware needs another configuration to take effect (another sentence set, another rate), or that
+  depends on what a real receiver's full output does to the line, writes its own `Model` on
+  `uart.gnss` ([a model of the test's](#a-model-of-the-tests-in-durations)), dated with
+  `board.utc_at(...)` ([a model that dates what it sends](#a-model-that-dates-what-it-sends)), and
+  for another line rate sending at the rate it was told ([a model that changes its line
+  rate](#a-model-that-changes-its-line-rate)).
 
 ### What it hears
 
@@ -484,8 +561,9 @@ def test_retries_assistance_the_receiver_refuses(board):
   `gnss.tap(path)`.
 - The receiver only answers: it acts on no frame. A CFG frame that sets the rate or the sentences,
   or turns the receiver off, changes nothing in what it sends; an assistance frame gives no fix.
-  A test whose firmware needs its configuration to take effect writes its own model, as
-  [what it sends](#what-it-sends) says.
+  A test whose firmware switches a satellite system on or off calls `gnss.degrade(systems=...)`
+  ([several satellite systems](#several-satellite-systems)); one whose firmware needs another
+  configuration to take effect writes its own model, as [what it sends](#what-it-sends) says.
 - A frame is `0xBA 0xCE`, the payload's length in two little-endian bytes, the class, the id, the
   payload and a 4-byte checksum. Whatever lies between frames, NMEA and noise, the receiver drops,
   and a header that says more than 2047 bytes of payload is noise too. A frame with a bad checksum
@@ -523,8 +601,14 @@ def test_retries_assistance_the_receiver_refuses(board):
 | `gnss.move: speed is -1 m/s, less than 0` | `ModelError` | A negative speed |
 | `gnss.fix: hdop is 0, not from 0.01 to 99.99` | `ModelError` | An HDOP out of range, also from `degrade` |
 | `gnss.degrade: satellites is 0, not from 1 to 99: a fix has some` | `ModelError` | A number of satellites out of range, also from `fix` |
+| `gnss.fix: systems has 'GPS'; the systems are gps, glonass, galileo, beidou, qzss` | `ModelError` | A system the receiver does not know, also from `degrade`, as the four below are |
+| `gnss.fix: systems has 13 for gps, not from 0 to 12`, `gnss.fix: systems has 11 for qzss, not from 0 to 10` | `ModelError` | More satellites of a system than a GSA holds, or than it has numbers for, or fewer than 0 |
+| `gnss.fix: systems has no satellite in use: a fix has some` | `ModelError` | No system named, or each with 0 satellites |
+| `gnss.fix: systems has 4.0 for gps, not a whole number`, `gnss.fix: systems is ['gps'], not a mapping, as {'gps': 9}` | `TypeError` | A count that is not an `int`, or `systems` that is not a mapping |
+| `gnss.fix: give it satellites= or systems=, not both` | `TypeError` | Both: the satellites are the sum of the systems' |
+| `gnss.degrade: the fix has systems, and its satellites are theirs: give it systems=, not satellites=` | `ModelError` | `degrade(satellites=...)` on a fix with `systems` |
 | `gnss.move: heading is 90, not a Heading, as NORTH`, `gnss.move: speed is 10, not a Speed, as km_h(50)`, `gnss.fix: at is (52, 21), not a Position` | `TypeError` | A plain number or tuple where a unit belongs |
-| `gnss.degrade: give it hdop=, satellites=, or both` | `TypeError` | `degrade()` with neither |
+| `gnss.degrade: give it hdop=, satellites= or systems=` | `TypeError` | `degrade()` with none of them |
 | `gnss.refuse: cls is 256, not from 0 to 255`, `gnss.refuse: id is True, not a whole number` | `ModelError`, `TypeError` | A class or an id that is not a byte |
 | `gnss.answer_after: 10 is not a Duration, as ms(1.5)`, `gnss.answer_after: -0.001 s is less than 0` | `TypeError`, `ModelError` | A plain number, or a negative `Duration` |
 | `esp32sim: the test set up the model of uart.gnss and never called board.power_on(): it ran no firmware` | error at teardown | A test that described a receiver and never powered on |
