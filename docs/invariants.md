@@ -2804,6 +2804,21 @@ clones, and rejection of serial distributed execution before accessing hardware.
   `Console.line` and `HttpExchange.response`, named for what they return, are listed in the
   test, and an entry that is no condition fails it.
   `tests/test_public_api.py::test_every_condition_has_the_shape_of_its_kind`
+- **360.** The process that forwards the runner's log loads no module of the package but `esp32tl`,
+  `esp32tl.backends` and `esp32tl.backends.log_forwarder`, and neither `bumble` nor `cryptography`.
+  `import esp32tl` loads no other module of the package, nor `importlib.metadata`; each name of
+  `esp32tl.__all__`, and `esp32tl.units` and `esp32tl.recording`, resolves at its first use, to the
+  object type checkers see, whichever of them comes first, `esp32tl.__version__` is the installed
+  package's, and `dir(esp32tl)` lists them all before that. A name the package does not have is
+  refused, at run time and by mypy.
+  `tests/test_pytest_plugin.py::test_the_log_forwarder_s_process_loads_no_more_of_the_package`,
+  `tests/test_pytest_plugin.py::test_the_log_forwarder_s_module_loads_no_more_of_the_package`,
+  `tests/test_public_api.py::test_the_package_alone_loads_none_of_its_modules`,
+  `tests/test_public_api.py::test_a_name_is_at_run_time_what_type_checkers_see`,
+  `tests/test_public_api.py::test_a_public_name_resolves_after_a_bare_import`,
+  `tests/test_public_api.py::test_every_exporting_module_can_be_the_first_one_imported`,
+  `tests/test_public_api.py::test_dir_lists_the_public_names_before_their_first_use`,
+  `tests/test_public_api.py::test_an_unknown_name_is_refused`
 
 ## A killed pytest session
 

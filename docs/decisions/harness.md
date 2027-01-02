@@ -134,7 +134,7 @@ backend starts it with `--board`, see
 
 ## The runner's log reaches dut.log through a forwarder of esp32tl's that waits when it is idle
 
-Status: decided
+Status: decided (#257), amended (#447)
 
 `RunnerPopen` replaces pytest-embedded's `_PopenRedirectProcess` (pytest-embedded 2.9.3,
 `pytest_embedded/log.py`) with `LogForwarder`, which sleeps `LOG_POLL_SECONDS`, 20 ms, when the
@@ -151,10 +151,38 @@ the forwarder finishes its sleep, reads the file once more and ends, and `Runner
 for it, so the
 runner's last lines are on the queue before the backend's teardown goes on, as they nearly always
 were with the busy loop. pytest-embedded's listener, stopped right after the dut, can still miss
-them, as it could before. The forwarder costs about 0.3 s of CPU at each `power_on`, to import the
-`esp32tl` package it lives in; a `SIGTERM` in that time would end it before its handler is in place
-and without the last read, so it sets a `ready` event once the handler is there, and
+them, as it could before. A `SIGTERM` while the forwarder starts would end it before its handler is
+in place and without the last read, so it sets a `ready` event once the handler is there, and
 `RunnerPopen.close` waits up to `EXIT_SECONDS` for that before the signal.
+
+The forwarder is a module of its own, `esp32tl/backends/log_forwarder.py`, that imports the standard
+library only. It used to be in `esp32tl/backends/esp32sim.py`, which a `spawn` process imports to
+find its target, and with it nearly all of the package, the Bluetooth stack included, at every
+power-on. The module alone saves nothing, because `esp32tl/__init__.py` runs before any module of
+the package; it imports none of them since [the package root imports a name at its first
+use](#the-package-root-imports-a-name-at-its-first-use). Measured with both changes against neither,
+pytest started by its script, `pytest`: the user and system CPU of the processes, each number the
+median of 15, before and after in turn, in two such rounds:
+
+| Host | What | Before | After |
+|---|---|---|---|
+| M2 Pro | the forwarder, from its start to its exit | 404 and 406 ms | 91 and 88 ms |
+| M2 Pro | pytest with one cheap test, the runner and the helper processes included | 1409 and 1411 ms | 1010 and 998 ms |
+| x86-64 | the forwarder, from its start to its exit | 480 and 471 ms | 83 and 80 ms |
+| x86-64 | pytest with one cheap test, the runner and the helper processes included | 1427 and 1430 ms | 955 and 967 ms |
+
+The M2 Pro has macOS 27.3 and Python 3.15.3, and was busy with other work (load average 5 to 6 on
+10 cores); "before" is 9e19eb5c there. The x86-64 host is GitHub's `ubuntu-24.04` runner, an AMD
+EPYC 9V45 of which it has 4 CPUs, with Python 3.15.2 and nothing else to do (load average 1 at
+most); "before" is 844fb9c2 there.
+
+The cheap test powers the board on and waits for the first line of ESP-IDF's hello_world. It saves
+more than the forwarder alone, partly because pytest's own start no longer imports the Bluetooth
+peers (`esp32tl.bluetooth.peer`, `esp32tl.bluetooth.le`) for a run that uses none.
+
+With the change, the forwarder of a pytest started by `python -m pytest` takes about 30 ms less on
+the M2 Pro than the forwarder of one started by the script: `spawn` runs the script again in the
+process, which imports part of pytest, and does not run a package's `__main__` again.
 
 **Rejected:** a `SIGTERM` handler that wakes the sleep through a `threading.Event`, because
 `Event.set` takes the event's lock, which the interrupted `Event.wait` may hold: the forwarder would
@@ -164,6 +192,12 @@ at most 20 ms of teardown for the code it takes. Also rejected: waiting for a fi
 which esp32tl pins at `~=2.9.3` and which every test pays for until then; and a
 `DuplicateStdoutPopen` without a forwarder (`REDIRECT_CLS = None`), because `dut.log` would then
 lose the runner's own lines.
+
+**Rejected:** a top-level module outside the package for the forwarder, which would need no change
+to `esp32tl/__init__.py`, because a wheel would then own a second name in `site-packages`. A thread
+of pytest's process, because the forwarder has to outlive a killed pytest to shut down
+pytest-embedded's manager (`end_manager`). A plain script without the proxy of the queue, because
+that queue is how pytest-embedded gives the lines to the dut.
 
 ## Teardown waits for the runner's hello, sends one SIGTERM and passes exit code 0 only
 
@@ -5234,6 +5268,30 @@ name alone, in every class: `close`, `start` or `transcript` is the test's on `A
 and `receive` and `poll` are what the test writes on a `Model`. Constants for the harness's own
 virtual station's MAC and access point's BSSID: a test that checks either names it, through
 `wifi.station(mac=...)` or `wifi.access_point(bssid=...)`.
+
+## The package root imports a name at its first use
+
+Status: decided (#447)
+
+Every process that imports any module of the package runs `esp32tl/__init__.py` first. While that
+file imported the whole public API, so did [the process that forwards the runner's
+log](#the-runners-log-reaches-dutlog-through-a-forwarder-of-esp32tls-that-waits-when-it-is-idle), at
+every power-on. Its imports are now under `TYPE_CHECKING`, where type checkers and editors read them
+as before, and a module `__getattr__` (PEP 562) imports a name from its module at the first use and
+keeps it in the module's globals. `esp32tl.units` and `esp32tl.recording` are public modules that a
+test may reach after a bare `import esp32tl`, which worked because the other imports loaded them, so
+`__getattr__` imports those two as well. It reads `esp32tl.__version__` too: to load
+`importlib.metadata` and ask it for the version takes 10 to 15 ms of CPU on an M2 Pro, and the
+forwarder needs no version.
+
+The names and their modules are written twice, in those imports and in `_SOURCES`, the table
+`__getattr__` reads; `tests/test_public_api.py` compares the two with each other and with `__all__`,
+and checks that every exporting module can be the first one imported, now that the order is the
+test's. `__getattr__` is assigned where type checkers do not look: with one in sight, mypy takes
+`from esp32tl import Nope` for a name of the package.
+
+**Rejected:** making the table at run time from the source of the imports: every process that uses a
+name would parse the file a second time, to save a list that a test keeps in step.
 
 ## A lost link leaves the device's connections half-open until their keepalive
 

@@ -1,10 +1,11 @@
 # esp32sim backend: how it works
 
 The backend is `esp32tl/backends/esp32sim.py`, with the test's clock in
-`esp32tl/backends/clock.py`. It keeps the run's log and writes the taps of `esp32tl/report.py`
-and `esp32tl/tap.py` ([run-report-technical.md](run-report-technical.md)). The `board` fixture of the
-[pytest plugin](pytest-plugin-technical.md) constructs it at setup and closes it at teardown. What
-the user sees is in [esp32sim-backend-user.md](esp32sim-backend-user.md).
+`esp32tl/backends/clock.py` and the process that forwards the runner's log in
+`esp32tl/backends/log_forwarder.py`. It keeps the run's log and writes the taps of
+`esp32tl/report.py` and `esp32tl/tap.py` ([run-report-technical.md](run-report-technical.md)). The
+`board` fixture of the [pytest plugin](pytest-plugin-technical.md) constructs it at setup and closes
+it at teardown. What the user sees is in [esp32sim-backend-user.md](esp32sim-backend-user.md).
 
 pytest-embedded runs no service for this backend (`SERVICES["esp32sim"]` is `None`), so the dut
 is pytest-embedded's base `Dut`. The runner is spawned the way `pytest-embedded-qemu` spawns QEMU,
@@ -201,11 +202,19 @@ or `POWER_ON_UTC`, for `Esp32Sim.utc`, `Esp32Sim.utc_at` and the GNSS receiver's
    lock could find it held by the code it interrupted and wait for ever; the sleep runs to its end,
    and within `LOG_POLL_SECONDS` the forwarder reads the file once more, puts what it finds and
    ends, even if something still writes to the file. It reads the file in binary, as
-   pytest-embedded's does. The process starts by importing `esp32tl.backends.esp32sim`, and with it
-   the `esp32tl` package, about 0.3 s of CPU more than pytest-embedded's forwarder at each
-   `power_on`. A `SIGTERM` before its handler is in place would end it without the last read, so it
-   sets its `ready` event once the handler is in place, and `RunnerPopen.close` waits for that
-   before the signal, in waits of 0.05 s that end as soon as the forwarder is no longer alive, so
+   pytest-embedded's does. It lives in a module of its own, `esp32tl/backends/log_forwarder.py`,
+   because the process imports the module of its target as it starts: that module imports the
+   standard library only, and the `__init__.py` of `esp32tl` and of `esp32tl.backends`, which run
+   first, no other module of the package
+   ([the public API](pytest-plugin-user.md#the-public-api)). When pytest was started by its script,
+   `pytest`, `spawn` also runs that script again as the process's main module, which imports part of
+   pytest; for `python -m pytest`, and in a pytest-xdist worker, it does not. Its start and its exit
+   take 0.08 to 0.09 s of CPU at a test's first `power_on`, on an M2 Pro and on GitHub's x86-64
+   runner, with Python 3.15 and pytest started by its script
+   ([the numbers](../decisions/harness.md#the-runners-log-reaches-dutlog-through-a-forwarder-of-esp32tls-that-waits-when-it-is-idle)).
+   A `SIGTERM` before its handler is in place would end it without the last read, so it sets its
+   `ready` event once the handler is in place, and `RunnerPopen.close` waits for that before the
+   signal, in waits of 0.05 s that end as soon as the forwarder is no longer alive, so
    one that died while starting costs no `EXIT_SECONDS`: a runner that ends while the forwarder is
    still starting keeps its last lines. `LogForwarder` passes `_forward_log` its parent's pid,
    `os.getpid()` in the process that makes it, and a read that finds nothing new compares it with
@@ -762,7 +771,7 @@ repository makes.
 | `Esp32Sim.wifi` | The chip's `Wifi`, on the link from construction |
 | `Esp32Sim.bluetooth` | The chip's `Bluetooth`, on the link from construction; the first look asks `_asked` for `Request("bluetooth", source="model")`, which refuses after power-on, then checks `app.elf`, then calls `Bluetooth.use()`, which asks again |
 | `RunnerPopen(msg_queue, cmd, meta, pass_fds=())` | `DuplicateStdoutPopen`, given `pass_fds` for the runner's `--parent-fd`, with `LogForwarder` as its forwarder, whose `close` waits up to `EXIT_SECONDS` for it to be ready, sends it `SIGTERM` and waits up to `EXIT_SECONDS` for it to end, and that closes its log when the start fails |
-| `LogForwarder(msg_queue, logfile)` | A `spawn` process, daemon, running `_forward_log`: puts what the runner adds to `logfile` on `msg_queue`, sleeping `LOG_POLL_SECONDS` when there is nothing new; after `SIGTERM`, within `LOG_POLL_SECONDS`, it reads the file once more, puts what it finds and ends; it ends at once when `put` fails. `ready`, a `spawn` event, is set once its `SIGTERM` handler is in place. When its parent is no longer the process that made it, at a read that finds nothing new, it reads once more, puts what it finds, calls `end_manager(msg_queue)` and ends |
+| `LogForwarder(msg_queue, logfile)` | In `esp32tl/backends/log_forwarder.py`, as `end_manager` is. A `spawn` process, daemon, running `_forward_log`: puts what the runner adds to `logfile` on `msg_queue`, sleeping `LOG_POLL_SECONDS` when there is nothing new; after `SIGTERM`, within `LOG_POLL_SECONDS`, it reads the file once more, puts what it finds and ends; it ends at once when `put` fails. `ready`, a `spawn` event, is set once its `SIGTERM` handler is in place. When its parent is no longer the process that made it, at a read that finds nothing new, it reads once more, puts what it finds, calls `end_manager(msg_queue)` and ends |
 | `end_manager(msg_queue)` | Asks the server process of the `multiprocessing` manager `msg_queue` is a proxy of to shut down, through the address and key in the proxy's `_token` and `_authkey`, with `multiprocessing.managers.dispatch(connection, None, "shutdown")`, as `BaseManager.shutdown` does; does nothing for a queue that is no proxy, or a server that does not answer |
 | `refuse(reason)` | Raises `SourceError(reason)`: `Esp32Sim`'s `skip` outside pytest |
 | `ended_while_waiting(error)` | Whether `error`'s chain holds a `RunEnded` |
@@ -783,7 +792,7 @@ repository makes.
 | `STEP_NS` | `100_000_000`, 100 emulated milliseconds: the longest step of `wait_until` | `HeldClock` |
 | `WAKE_LATENCY_NS` | `1_000_000`, 1 emulated millisecond: how soon after the chip's reset `wait_for_wake` takes a turn | `Esp32Sim.wait_for_wake` |
 | `LAST_OUTPUT_BYTES` | `2048` | `last_output` |
-| `LOG_POLL_SECONDS` | `0.02`, wall seconds: how long `LogForwarder` sleeps when the runner's log has nothing new, and so how long after `SIGTERM` it may still take | `LogForwarder` |
+| `LOG_POLL_SECONDS` | `0.02`, in `esp32tl/backends/log_forwarder.py`, wall seconds: how long `LogForwarder` sleeps when the runner's log has nothing new, and so how long after `SIGTERM` it may still take | `LogForwarder` |
 | `NO_BT_END` | `"bt_controller"`: the runner's `stats` `end` when the firmware called `esp_bt_controller_init` under `--no-bt` (protocol §9) | `Esp32Sim._runner_reason` |
 | `no_bluetooth(at)` | The reason a run under `--no-bt` ended at `at` ns, which names `board.bluetooth`, the `bt` fixture and `board.bluetooth.use()` | `Esp32Sim._runner_reason` |
 | `BT_FAILED_END` | `"bt_controller_failed"`: the runner's `stats` `end` when esp32sim could not start the firmware's Bluetooth controller under `--bt`, with esp32sim's line as `detail` (protocol §9) | `Esp32Sim._runner_reason` |
@@ -935,6 +944,11 @@ proving serial-only validation does not reach the simulator.
 
 `tests/test_pytest_plugin.py`:
 
+- `test_the_log_forwarder_s_module_loads_no_more_of_the_package` imports
+  `esp32tl.backends.log_forwarder` in a fresh interpreter, and
+  `test_the_log_forwarder_s_process_loads_no_more_of_the_package` starts a `LogForwarder` whose
+  queue writes down `sys.modules`: of the package, each has loaded `esp32tl`, `esp32tl.backends` and
+  the module only, and neither `bumble` nor `cryptography`.
 - `test_runner_command_flashes_every_file_at_its_offset`: the exact command line for a fake build
   (`fake_build`), `--board socket:PATH` included.
   `test_runner_command_puts_a_card_in_the_slot_once_the_test_inserts_one`: `--sd-spi` alone for

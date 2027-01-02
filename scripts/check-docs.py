@@ -74,9 +74,9 @@ FEATURES = [
     # The registry and serial backend belong to F23; the held clock belongs to esp32sim.
     Rule(
         "F3",
-        r"^esp32tl/backends/(esp32sim|clock)\.py$",
+        r"^esp32tl/backends/(esp32sim|clock|log_forwarder)\.py$",
         r"^docs/features/esp32sim-backend-",
-        "esp32sim backend changed (spawn, ROM and runner lookup, end of run, teardown):"
+        "esp32sim backend changed (spawn, ROM and runner lookup, log, end of run, teardown):"
         " update docs/features/esp32sim-backend-*.md",
     ),
     Rule(
