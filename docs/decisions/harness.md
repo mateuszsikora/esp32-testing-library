@@ -1397,6 +1397,7 @@ Status: decided (#69)
 one in a tunnel does, and `gnss.position` says where it is. `gnss.fix(at=position)` puts it at
 `position`, standing, so that one call says where the receiver is and what it does; a test that
 wants the fix back on a moving receiver says `gnss.fix(at=gnss.position)` and `gnss.move(...)`.
+A receiver of several satellite systems needs its `systems` in that `fix` too (#446).
 `move` needs a position from an earlier fix, and `degrade` a fix.
 
 **Rejected:** stopping the receiver at `lose_fix`, as the spike did, because the world does not
@@ -1438,13 +1439,90 @@ test moved from pytest-embedded would then get `str` where it decodes bytes and 
 which a text match would have to decode or refuse. A second `expect_text`, because `line` already
 gives the text, with the line's time.
 
-## The GNSS receiver sends RMC and GGA only, at sea level
+## The GNSS receiver sends no GSV and no VTG, at sea level, once a second
 
 Status: postponed (#69)
 
-The model sends no GSA, GSV or VTG, has no altitude (the GGA says `0.0`), talks only as `GP`, at
-one epoch a second, and ignores what the firmware sends it. Each comes when a firmware under test
-reads it, or configures its receiver and waits for an answer.
+Five things the model does not have, each to come on its own when a firmware under test needs it:
+
+- GSV, the satellites in view with their elevation, azimuth and signal;
+- VTG, the course and speed over ground, which the RMC has too;
+- an altitude: the GGA says `0.0`;
+- a 2D fix: a GSA has fix type 3 with any number of satellites in use, though a position in 3D and
+  the time take four at least, so a test cannot show what a firmware does with a fix of type 2;
+- an epoch rate other than one a second.
+
+Of the rest this decision first postponed, GSA and talkers other than `GP` came with
+[the systems of a fix](#a-gnss-fix-names-its-satellite-systems-and-each-has-a-gsa-of-nmea-0183-411)
+(#446), and an answer to what the firmware sends with
+[the answers to CASIC frames](#the-gnss-receiver-answers-every-casic-frame-and-acts-on-none) (#333).
+
+## A GNSS fix names its satellite systems, and each has a GSA of NMEA 0183 4.11
+
+Status: decided (#446)
+
+`gnss.fix(at=..., systems={"gps": 9, "glonass": 5, "beidou": 7})` makes the receiver one of several
+satellite systems: it talks as `GN` and sends a GSA for each system after the GGA, whose satellites
+are their sum. `gnss.degrade(systems=...)` replaces them while the fix and the motion stay. Without
+`systems` an epoch stays, byte for byte, the RMC and GGA of the GPS-only receiver the model was, so
+no test changes.
+
+The sentences follow NMEA 0183 4.11. The standard itself is sold and was not read; what it says was
+taken from the vendors' documents that state it: the u-blox M10 SPG 5.10 interface description
+(UBX-21035062, R02), sections 1.5.2, 1.5.3, 2.4, 2.5.1, 2.7.13 and 2.7.17, and Quectel's
+LG29xP&LGx80P series GNSS protocol specification (1.3), sections 2.2.1 and 2.2.4, table 5 and
+appendix B. They were compared with two older documents of Quectel's, the L76K&L26K GNSS protocol
+specification (1.2, in Chinese), which names no version of NMEA 0183, and the LC26G
+(AB)&LC76G&LC86G series one (1.1), which follows 4.10, sections 2.1, 2.2.1 to 2.2.4 and appendix B
+of each; and with two recorded receivers, the NEO-M8N of `recordings/gnss-neo-m8n.nmea` and the
+L76K of `tools/casic_probe/l76k.txt`.
+
+- **The fields of GSA** are the same in all four documents: mode, fix type, 12 satellite numbers,
+  PDOP, HDOP, VDOP and the system ID. The NEO-M8N's has no system ID, which came with 4.10.
+- **The system IDs** are 1 GPS, 2 GLONASS, 3 Galileo, 4 BeiDou and 5 QZSS. u-blox notes that 4.10
+  does not define those of BeiDou and QZSS, and uses 4 and 1 for them in that mode.
+- **The satellite numbers** are 1 to 32 for GPS, 65 to 96 for GLONASS, 1 to 36 for Galileo, 1 to 63
+  for BeiDou (Quectel's 4.11 document has 64) and 1 to 10 for QZSS. The L76K and the LC76G number
+  QZSS from 193, as u-blox does before 4.11.
+- **The talker of BeiDou alone** is `GB`: u-blox, which says that it is official since 4.11, the
+  4.11 document of Quectel's and the LC76G's have it. The L76K says `BD`. QZSS alone is `GQ` in
+  4.11, `GP` on the L76K and the LC76G.
+- **GSA comes after GGA**, one for each system: in the NEO-M8N's epochs, RMC, VTG, GGA, GSA, and in
+  the L76K's, whose RMC comes after them. The sections read give no order of the sentences.
+- **The RMC ends with the navigational status `V`** with `systems`: all four documents have the
+  field, u-blox from 4.10 on, as it has the system ID of a GSA.
+- **A system without satellites** keeps its GSA: Quectel's 4.11 example has an empty one, of fix
+  type 3 and with the DOPs of the others, and the L76K, without a fix, sent one of fix type 1 for
+  each of its three systems.
+- **12 satellites a system** at most, the places of one GSA. All four documents say that only the
+  first 12 are sent when more are in use, so the GGA's number could not be the sum of the GSAs' with
+  more. QZSS has 10, the numbers it has. The sum goes past 12, as in the L76K's example, whose GGA
+  has 21, and the LC76G's, 36; u-blox gives its GGA 0 to 12, and the NEO-M8N's stays at 12 with 14
+  in its GSAs.
+- **VDOP is 1.5 times the HDOP**, because the model is told the HDOP alone: the NEO-M8N's are 1.32
+  to 1.65 times it, and the 4.11 example's 1.60. **PDOP is the root of the sum of their squares**,
+  which is what the three mean, and holds for the NEO-M8N's to 0.01. Neither goes past 99.99, the
+  most Quectel's 4.11 document allows, and without a fix both are 99.99, as the HDOP is.
+
+**Rejected:** a receiver that changes its systems by itself when the firmware configures it, because
+the commands differ from vendor to vendor and the model
+[acts on none](#the-gnss-receiver-answers-every-casic-frame-and-acts-on-none). The test sees the
+command and calls `degrade(systems=...)`.
+
+**Rejected:** a `fix` that remembers the systems of the one before it. `fix` says alone what the
+receiver sends, its HDOP and its satellites included, whatever came before it, and the way back to a
+GPS-only receiver would need a call of its own. The price is that a receiver which lost its fix
+needs its `systems` again in the `fix` that brings it back, which the documentation says there.
+
+**Rejected:** exporting `sentence`, `angle` and `epoch` for subclasses that add sentences of their
+own, because that would fix the inside of the model as public API.
+
+**Rejected:** the L76K's talkers and numbers, though its answers to CASIC frames are the model's:
+they are that receiver's own, `BD` and a QZSS that talks as `GP`, and a firmware that tells the
+systems apart by their system ID reads either.
+
+**Rejected:** a second GSA for a system with more than 12 satellites, as the LC76G's example has for
+BeiDou, because the text of all four documents, its own included, has only the first 12 sent.
 
 ## GPIO lines are an interface of the link, and the scenario timeline is gone
 
@@ -5893,7 +5971,8 @@ nothing, answers included, as `go_silent` says.
 
 **Rejected:** acting on the frames, a CFG-RATE changing the epochs or a CFG-MSG the sentences.
 Each frame the model understood would be a part of the L76K's configuration to keep true, and a
-test whose firmware needs the change to take effect writes a model of its own.
+test whose firmware needs the change to take effect writes a model of its own, or, for a satellite
+system switched on or off, calls `gnss.degrade(systems=...)` (#446).
 
 **Rejected:** answering the `$PCAS` NMEA commands here. The specifications give no answer to those
 that set something, so a receiver that answers none of them is true to them; the `$PCAS06` query,

@@ -1096,10 +1096,11 @@ baud. Console taps include both test input (`in`) and firmware output (`out`).
 - `gnss.replay(path)` replays a recording into it, at the recording's times, from power-on. It
   must come before `board.power_on()`. The path is relative to the test file's directory. What it
   does, and what it refuses, is in [replay](replay-user.md).
-- `gnss.fix(at=...)`, `gnss.move(...)`, `gnss.lose_fix()` and the receiver model's other calls
-  put a receiver the test describes there instead. The first of them that succeeds makes the
-  receiver, and must come before `board.power_on()`; every later one changes it from the board's
-  current instant ([models and units](models-user.md#the-gnss-receiver)). Reading
+- `gnss.fix(at=...)`, `gnss.move(...)`, `gnss.lose_fix()` and the receiver model's other calls put a
+  receiver the test describes there instead, a GPS-only one, or with `fix(systems=...)` one of
+  [several satellite systems](models-user.md#several-satellite-systems). The first of them that
+  succeeds makes the receiver, and must come before `board.power_on()`; every later one changes it
+  from the board's current instant ([models and units](models-user.md#the-gnss-receiver)). Reading
   `gnss.position` or `gnss.casic_frames` makes no receiver.
 - `gnss.real(port)` puts a device on a host serial port there, and the whole run on the wall clock
   ([real source](real-source-user.md)). Only on `esp32sim`: `serial` skips the test at the call.

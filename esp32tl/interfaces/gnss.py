@@ -1,7 +1,7 @@
 """The `gnss` fixture: the profile's `uart.gnss` route, whose far end is a replay, a real device or
 a receiver the test describes, by what the test calls first, before `board.power_on()`."""
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime
 from pathlib import Path
 
@@ -44,11 +44,25 @@ class Gnss(Uart):
         self._world = world
         self._baud = wire.baud
 
-    def fix(self, at: Position, *, hdop: float = HDOP, satellites: int = SATELLITES) -> None:
-        """A fix at `at`, standing still, of `hdop` with `satellites` in use."""
+    def fix(
+        self,
+        at: Position,
+        *,
+        hdop: float = HDOP,
+        satellites: int | None = None,
+        systems: Mapping[str, int] | None = None,
+    ) -> None:
+        """A fix at `at`, standing still, of `hdop` with `satellites` in use, 8 unless given; or
+        with `systems`, how many satellites of each system are in use, as `{"gps": 9, "glonass":
+        5}`, and a GSA sentence for each. A fix without them is a GPS-only receiver's, also after
+        one that had them."""
+        if systems is not None:
+            used = f"systems={systems!r}"
+        else:
+            used = f"satellites={SATELLITES if satellites is None else satellites!r}"
         self._tell(
-            lambda receiver: receiver.fix(at, hdop=hdop, satellites=satellites),
-            f"fix(at={at!r}, hdop={hdop!r}, satellites={satellites!r})",
+            lambda receiver: receiver.fix(at, hdop=hdop, satellites=satellites, systems=systems),
+            f"fix(at={at!r}, hdop={hdop!r}, {used})",
         )
 
     def move(self, *, heading: Heading, speed: Speed) -> None:
@@ -62,11 +76,19 @@ class Gnss(Uart):
         """Standing where the receiver is now."""
         self._tell(GnssReceiver.stand_still, "stand_still()")
 
-    def degrade(self, *, hdop: float | None = None, satellites: int | None = None) -> None:
-        """The fix the receiver has, of another HDOP, another number of satellites, or both."""
+    def degrade(
+        self,
+        *,
+        hdop: float | None = None,
+        satellites: int | None = None,
+        systems: Mapping[str, int] | None = None,
+    ) -> None:
+        """The fix the receiver has, of another HDOP, another number of satellites or other
+        `systems`, which are all it has from now on."""
+        used = f"satellites={satellites!r}" if systems is None else f"systems={systems!r}"
         self._tell(
-            lambda receiver: receiver.degrade(hdop=hdop, satellites=satellites),
-            f"degrade(hdop={hdop!r}, satellites={satellites!r})",
+            lambda receiver: receiver.degrade(hdop=hdop, satellites=satellites, systems=systems),
+            f"degrade(hdop={hdop!r}, {used})",
         )
 
     def lose_fix(self) -> None:

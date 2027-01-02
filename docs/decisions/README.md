@@ -201,7 +201,8 @@ guide](../guides/documentation.md#decisions-docsdecisionsdomainmd) says how to a
 | [A lost fix keeps the receiver moving, and a fix puts it at a place, standing](harness.md#a-lost-fix-keeps-the-receiver-moving-and-a-fix-puts-it-at-a-place-standing) | `harness.md` | decided (#69) |
 | [Console lines are stamped when they end, and console.line looks from when it was made](harness.md#console-lines-are-stamped-when-they-end-and-consoleline-looks-from-when-it-was-made) | `harness.md` | decided (#69) |
 | [The console's expect returns a match on bytes, and line returns text](harness.md#the-consoles-expect-returns-a-match-on-bytes-and-line-returns-text) | `harness.md` | decided (#198) |
-| [The GNSS receiver sends RMC and GGA only, at sea level](harness.md#the-gnss-receiver-sends-rmc-and-gga-only-at-sea-level) | `harness.md` | postponed (#69) |
+| [The GNSS receiver sends no GSV and no VTG, at sea level, once a second](harness.md#the-gnss-receiver-sends-no-gsv-and-no-vtg-at-sea-level-once-a-second) | `harness.md` | postponed (#69) |
+| [A GNSS fix names its satellite systems, and each has a GSA of NMEA 0183 4.11](harness.md#a-gnss-fix-names-its-satellite-systems-and-each-has-a-gsa-of-nmea-0183-411) | `harness.md` | decided (#446) |
 | [GPIO lines are an interface of the link, and the scenario timeline is gone](harness.md#gpio-lines-are-an-interface-of-the-link-and-the-scenario-timeline-is-gone) | `harness.md` | decided (#24) |
 | [A board's pull is a level the harness drives on the line](harness.md#a-boards-pull-is-a-level-the-harness-drives-on-the-line) | `harness.md` | decided (#24) |
 | [The lines fixture names a line by its GPIO or its role, and reads the firmware's side](harness.md#the-lines-fixture-names-a-line-by-its-gpio-or-its-role-and-reads-the-firmwares-side) | `harness.md` | decided (#24) |

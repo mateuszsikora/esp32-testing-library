@@ -281,10 +281,205 @@ def test_what_the_receiver_cannot_be_is_refused() -> None:
         board.receiver.degrade(satellites=0)
     with pytest.raises(TypeError, match=r"satellites is 4\.0, not a whole number"):
         board.receiver.degrade(satellites=4.0)  # type: ignore[arg-type]
-    with pytest.raises(TypeError, match="give it hdop=, satellites=, or both"):
+    with pytest.raises(TypeError, match="give it hdop=, satellites= or systems="):
         board.receiver.degrade()
     # Nothing refused changed it.
     assert board.receiver.position == WARSAW
+
+
+WARSAW_FIX = "5213.78062,N,02100.73398,E"
+THREE = {"gps": 9, "glonass": 5, "beidou": 7}
+
+
+def test_a_fix_of_three_systems_talks_as_gn_and_sends_a_gsa_for_each() -> None:
+    board = Board()
+    board.receiver.fix(at=WARSAW, systems=THREE)
+    # VDOP is 1.5 * 0.9 = 1.35, PDOP the root of 0.9**2 + 1.35**2 = 2.6325, 1.62.
+    assert board.run_to(S) == [
+        (
+            S,
+            b"$GNRMC,120001.00,A,5213.78062,N,02100.73398,E,0.00,,010126,,,A,V*29\r\n"
+            b"$GNGGA,120001.00,5213.78062,N,02100.73398,E,1,21,0.90,0.0,M,0.0,M,,*71\r\n"
+            b"$GNGSA,A,3,01,02,03,04,05,06,07,08,09,,,,1.62,0.90,1.35,1*0B\r\n"
+            b"$GNGSA,A,3,65,66,67,68,69,,,,,,,,1.62,0.90,1.35,2*0A\r\n"
+            b"$GNGSA,A,3,01,02,03,04,05,06,07,,,,,,1.62,0.90,1.35,4*0F\r\n",
+        )
+    ]
+
+
+@pytest.mark.parametrize(
+    ("name", "talker", "used", "system_id"),
+    [
+        ("gps", "GP", "01,02", 1),
+        ("glonass", "GL", "65,66", 2),
+        ("galileo", "GA", "01,02", 3),
+        ("beidou", "GB", "01,02", 4),
+        ("qzss", "GQ", "01,02", 5),
+    ],
+)
+def test_a_receiver_of_one_system_talks_as_that_system(
+    name: str, talker: str, used: str, system_id: int
+) -> None:
+    board = Board()
+    board.receiver.fix(at=WARSAW, hdop=2, systems={name: 2})
+    ((_, epoch),) = board.run_to(S)
+    assert epoch == (
+        checksummed(f"{talker}RMC,120001.00,A,{WARSAW_FIX},0.00,,010126,,,A,V")
+        + checksummed(f"{talker}GGA,120001.00,{WARSAW_FIX},1,02,2.00,0.0,M,0.0,M,,")
+        + checksummed(f"{talker}GSA,A,3,{used},,,,,,,,,,,3.61,2.00,3.00,{system_id}")
+    )
+
+
+def test_a_system_without_satellites_has_an_empty_gsa() -> None:
+    board = Board()
+    board.receiver.fix(at=WARSAW, systems={"beidou": 0, "gps": 4})
+    ((_, epoch),) = board.run_to(S)
+    # In the mapping's order, the fix type and the DOPs the whole solution's.
+    assert epoch == (
+        checksummed(f"GNRMC,120001.00,A,{WARSAW_FIX},0.00,,010126,,,A,V")
+        + checksummed(f"GNGGA,120001.00,{WARSAW_FIX},1,04,0.90,0.0,M,0.0,M,,")
+        + checksummed("GNGSA,A,3,,,,,,,,,,,,,1.62,0.90,1.35,4")
+        + checksummed("GNGSA,A,3,01,02,03,04,,,,,,,,,1.62,0.90,1.35,1")
+    )
+
+
+def test_a_lost_fix_keeps_the_systems_and_empties_them() -> None:
+    board = Board()
+    board.receiver.fix(at=WARSAW, systems=THREE)
+    board.receiver.lose_fix()
+    assert board.run_to(S) == [
+        (
+            S,
+            b"$GNRMC,120001.00,V,,,,,,,010126,,,N,V*1F\r\n"
+            b"$GNGGA,120001.00,,,,,0,00,99.99,,,,,,*7A\r\n"
+            b"$GNGSA,A,1,,,,,,,,,,,,,99.99,99.99,99.99,1*33\r\n"
+            b"$GNGSA,A,1,,,,,,,,,,,,,99.99,99.99,99.99,2*30\r\n"
+            b"$GNGSA,A,1,,,,,,,,,,,,,99.99,99.99,99.99,4*36\r\n",
+        )
+    ]
+    # A fix without systems is one of the GPS-only receiver again.
+    board.receiver.fix(at=WARSAW)
+    ((_, epoch),) = board.run_to(2 * S)
+    assert [line[0] for line in fields(epoch)] == ["GPRMC", "GPGGA"]
+
+
+def satellites_by_system(epoch: bytes) -> dict[str, int]:
+    """How many satellites each GSA's system has in use, by its system ID, as a firmware that
+    counts them reads an epoch."""
+    return {
+        gsa[18]: sum(1 for number in gsa[3:15] if number)
+        for gsa in fields(epoch)
+        if gsa[0][2:] == "GSA"
+    }
+
+
+def test_degrade_changes_the_systems_while_the_fix_and_the_motion_stay() -> None:
+    board = Board()
+    board.receiver.fix(at=WARSAW, hdop=1.2, systems={"gps": 9, "glonass": 0})
+    board.receiver.move(heading=NORTH, speed=m_s(10))
+    ((_, epoch),) = board.run_to(S)
+    assert satellites_by_system(epoch) == {"1": 9, "2": 0}
+    for t, systems, counts in (
+        # A system comes on,
+        (2, {"gps": 9, "glonass": 0, "beidou": 7}, {"1": 9, "2": 0, "4": 7}),
+        # another gets its satellites, one loses them,
+        (3, {"gps": 0, "glonass": 5, "beidou": 7}, {"1": 0, "2": 5, "4": 7}),
+        # and two go off.
+        (4, {"gps": 12}, {"1": 12}),
+    ):
+        board.receiver.degrade(systems=systems)
+        ((_, epoch),) = board.run_to(t * S)
+        rmc, gga, *_ = fields(epoch)
+        assert satellites_by_system(epoch) == counts
+        assert int(gga[7]) == sum(counts.values())
+        assert (rmc[2], rmc[7], rmc[8], gga[8]) == ("A", "19.44", "0.0", "1.20")
+        assert position_of(rmc) == about(WARSAW.moved(NORTH, m(10 * t)), within=m(0.05))
+    # The HDOP alone keeps them.
+    board.receiver.degrade(hdop=5)
+    ((_, epoch),) = board.run_to(5 * S)
+    assert satellites_by_system(epoch) == {"1": 12}
+    assert fields(epoch)[2][15:18] == ["9.01", "5.00", "7.50"]
+
+
+def test_degrade_gives_systems_to_a_fix_without_them() -> None:
+    board = Board()
+    board.receiver.fix(at=WARSAW)
+    board.receiver.degrade(systems={"gps": 6, "galileo": 4})
+    ((_, epoch),) = board.run_to(S)
+    assert [line[0] for line in fields(epoch)] == ["GNRMC", "GNGGA", "GNGSA", "GNGSA"]
+    assert satellites_by_system(epoch) == {"1": 6, "3": 4}
+
+
+def test_the_mapping_is_read_at_the_call() -> None:
+    board = Board()
+    systems = {"gps": 9}
+    board.receiver.fix(at=WARSAW, systems=systems)
+    systems["gps"] = 3
+    ((_, epoch),) = board.run_to(S)
+    assert satellites_by_system(epoch) == {"1": 9}
+
+
+def test_systems_a_fix_cannot_have_are_refused() -> None:
+    board = Board()
+    fix, degrade = board.receiver.fix, board.receiver.degrade
+    with pytest.raises(TypeError, match=r"^gnss.fix: give it satellites= or systems=, not both$"):
+        fix(at=WARSAW, satellites=8, systems={"gps": 8})
+    with pytest.raises(
+        ModelError,
+        match=r"^gnss.fix: systems has 'GPS'; the systems are gps, glonass, galileo, beidou, qzss$",
+    ):
+        fix(at=WARSAW, systems={"GPS": 8})
+    with pytest.raises(ModelError, match=r"^gnss.fix: systems has 13 for gps, not from 0 to 12$"):
+        fix(at=WARSAW, systems={"gps": 13})
+    with pytest.raises(ModelError, match=r"systems has -1 for gps, not from 0 to 12$"):
+        fix(at=WARSAW, systems={"glonass": 5, "gps": -1})
+    # NMEA has 10 numbers for QZSS.
+    with pytest.raises(ModelError, match=r"systems has 11 for qzss, not from 0 to 10$"):
+        fix(at=WARSAW, systems={"qzss": 11})
+    for count in (4.0, True):
+        with pytest.raises(TypeError, match=rf"systems has {count} for gps, not a whole number$"):
+            fix(at=WARSAW, systems={"gps": count})  # type: ignore[dict-item]
+    with pytest.raises(TypeError, match=r"systems is \['gps'\], not a mapping, as \{'gps': 9\}$"):
+        fix(at=WARSAW, systems=["gps"])  # type: ignore[arg-type]
+    for nothing in ({}, {"gps": 0, "galileo": 0}):
+        with pytest.raises(ModelError, match=r"systems has no satellite in use: a fix has some$"):
+            fix(at=WARSAW, systems=nothing)
+    assert board.receiver.position is None
+    with pytest.raises(ModelError, match="no fix to degrade"):
+        degrade(systems={"gps": 9})
+    fix(at=WARSAW, systems=THREE)
+    with pytest.raises(
+        ModelError,
+        match=r"^gnss.degrade: the fix has systems, and its satellites are theirs: give it"
+        r" systems=, not satellites=$",
+    ):
+        degrade(hdop=3, satellites=4)
+    with pytest.raises(TypeError, match=r"^gnss.degrade: give it satellites= or systems=, not"):
+        degrade(satellites=4, systems={"gps": 4})
+    with pytest.raises(ModelError, match=r"^gnss.degrade: systems has 'sbas'; the systems are"):
+        degrade(systems={"gps": 4, "sbas": 1})
+    # Nothing refused changed it.
+    ((_, epoch),) = board.run_to(S)
+    assert satellites_by_system(epoch) == {"1": 9, "2": 5, "4": 7}
+    assert fields(epoch)[1][7:9] == ["21", "0.90"]
+
+
+def test_the_longest_epoch_fits_into_its_second_at_9600_baud() -> None:
+    board = Board()
+    board.receiver.fix(
+        at=Position(-89.99, -179.99),
+        hdop=99.99,
+        systems={"gps": 12, "glonass": 12, "galileo": 12, "beidou": 12, "qzss": 10},
+    )
+    board.receiver.move(heading=Heading(359.9), speed=knots(999.99))
+    ((_, epoch),) = board.run_to(S)
+    assert satellites_by_system(epoch) == {"1": 12, "2": 12, "3": 12, "4": 12, "5": 10}
+    assert fields(epoch)[1][7] == "58"
+    # No DOP is more than the 99.99 a receiver says.
+    assert all(gsa[15:18] == ["99.99"] * 3 for gsa in fields(epoch)[2:])
+    assert all(len(line) + 2 <= 82 for line in epoch.split(b"\r\n")[:-1])
+    assert len(epoch) == 500
+    assert on_line(len(epoch)) < S
 
 
 def test_coordinates_carry_into_the_next_degree_when_they_round() -> None:
@@ -363,7 +558,7 @@ def test_a_first_model_call_that_is_refused_leaves_the_route_without_a_source() 
         route.fix(at=(52, 21))  # type: ignore[arg-type]
     with pytest.raises(ModelError, match="no position to move from"):
         route.move(heading=NORTH, speed=km_h(10))
-    with pytest.raises(TypeError, match="give it hdop=, satellites=, or both"):
+    with pytest.raises(TypeError, match="give it hdop=, satellites= or systems="):
         route.degrade()
     assert route.source is None and route.source_kind is None
     # Reading where it is makes no receiver either.
@@ -409,6 +604,23 @@ def test_each_model_call_is_a_step_of_the_test_in_the_run_s_log() -> None:
         "uart.gnss.move(heading=NORTH, speed=m_s(10))",
     ]
     assert steps[1].split()[:2] == ["10.000000000", "s"]
+
+
+def test_the_systems_of_a_call_are_in_its_step() -> None:
+    log = RunLog()
+    route = gnss_route([0], log)
+    route.fix(at=WARSAW, systems={"gps": 9, "glonass": 0})
+    assert satellites_by_system(route.receiver().epoch(S)) == {"1": 9, "2": 0}
+    route.degrade(systems={"gps": 9, "glonass": 5})
+    route.degrade(hdop=3)
+    _, *steps = log.lines()
+    assert [line.split(None, 3)[3] for line in steps] == [
+        "uart.gnss.fix(at=Position(lat=52.229677, lon=21.012233), hdop=0.9,"
+        " systems={'gps': 9, 'glonass': 0})",
+        "uart.gnss.degrade(hdop=None, systems={'gps': 9, 'glonass': 5})",
+        "uart.gnss.degrade(hdop=3, satellites=None)",
+    ]
+    assert satellites_by_system(route.receiver().epoch(S)) == {"1": 9, "2": 5}
 
 
 def test_a_tap_on_a_modelled_route_records_its_epochs_as_model_gnss(tmp_path: Path) -> None:

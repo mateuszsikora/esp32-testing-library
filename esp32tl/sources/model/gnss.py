@@ -3,17 +3,19 @@ how good its fix is (docs/features/models-user.md).
 
 The receiver sends one epoch a second, at every whole second of the world's time from the first
 one at least `FIRST_EPOCH` after power-on: an RMC and then a GGA, NMEA 0183 with talker `GP`, with
-the same UTC time. What the test says holds from the board's current instant until it says
-something else, as the world does: `move()` takes no duration, and the receiver goes on moving
-while the test waits. A move follows the great circle it starts on. Until the test gives it a fix,
-the receiver talks but has none, as one does after a cold start. Of what the firmware sends it,
-it hears CASIC binary frames, and answers each with ACK-ACK or ACK-NAK, as an L76K does; it acts on
-none of them, and drops the rest.
+the same UTC time. Once a fix says which satellite systems it uses, the sentences are those of
+NMEA 0183 4.11, from talker `GN` for more than one system, and a GSA for each system follows the
+GGA. What the test says holds from the board's current instant until it says something else, as
+the world does: `move()` takes no duration, and the receiver goes on moving while the test waits.
+A move follows the great circle it starts on. Until the test gives it a fix, the receiver talks
+but has none, as one does after a cold start. Of what the firmware sends it, it hears CASIC binary
+frames, and answers each with ACK-ACK or ACK-NAK, as an L76K does; it acts on none of them, and
+drops the rest.
 """
 
 import math
 import threading
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from typing import Any, Literal
@@ -42,11 +44,40 @@ PERIOD = seconds(1)
 
 TALKER = "GP"
 
+
+@dataclass(frozen=True)
+class System:
+    """A satellite system as NMEA 0183 4.11 has it: the talker of a receiver that uses no other,
+    its system ID, and the first and the last number of its satellites."""
+
+    talker: str
+    id: int
+    first: int
+    last: int
+
+
+# The names `systems` takes (u-blox M10 SPG 5.10 interface description, 1.5.2, 1.5.3 and 2.5.1;
+# Quectel LG29xP&LGx80P GNSS protocol specification 1.3, appendix B).
+SYSTEMS = {
+    "gps": System("GP", 1, 1, 32),
+    "glonass": System("GL", 2, 65, 96),
+    "galileo": System("GA", 3, 1, 36),
+    "beidou": System("GB", 4, 1, 63),
+    "qzss": System("GQ", 5, 1, 10),
+}
+# The talker of a receiver that uses more than one.
+COMBINED = "GN"
+# How many satellites one GSA has room for.
+GSA_SLOTS = 12
+# A GSA's VDOP as a multiple of the HDOP, the one the model knows; its PDOP is the root of the sum
+# of their squares.
+VDOP_PER_HDOP = 1.5
+
 # What a fix has unless the test says otherwise.
 HDOP = 0.9
 SATELLITES = 8
-# The HDOP a receiver reports without a fix, as u-blox receivers do; and the lowest one the GGA's
-# two decimals can say.
+# The HDOP a receiver reports without a fix, as u-blox receivers do, and the most a GSA's PDOP and
+# VDOP say; and the lowest one the GGA's two decimals can say.
 NO_FIX_HDOP = 99.99
 MIN_HDOP = 0.01
 
@@ -95,7 +126,9 @@ class ModelError(ValueError):
 @dataclass(frozen=True)
 class State:
     """What the receiver sees from `since`, in nanoseconds of the board's time, on: where it was
-    then (`None` until its first fix), how it moves, its fix, and whether it talks."""
+    then (`None` until its first fix), how it moves, its fix, and whether it talks. `systems` is
+    how many satellites of each system are in use, in the test's order, and `satellites` their sum;
+    `None` for a fix without systems."""
 
     since: int
     position: Position | None
@@ -104,6 +137,7 @@ class State:
     fixed: bool
     hdop: float
     satellites: int
+    systems: tuple[tuple[str, int], ...] | None
     talking: bool
 
     def travelled(self, t: int) -> Distance:
@@ -145,7 +179,7 @@ class GnssReceiver:
         self._now = now
         self._world = world
         self._lock = threading.Lock()
-        self._state = State(0, None, NORTH, STILL, False, NO_FIX_HDOP, 0, True)
+        self._state = State(0, None, NORTH, STILL, False, NO_FIX_HDOP, 0, None, True)
         # The time of the next epoch, once the run has started.
         self._next: int | None = None
         # Whether the board's supply, which the receiver is on, is on.
@@ -169,8 +203,17 @@ class GnssReceiver:
 
     # What the test tells it.
 
-    def fix(self, at: Position, *, hdop: float = HDOP, satellites: int = SATELLITES) -> None:
-        """A fix at `at`, standing still, of `hdop` with `satellites` in use."""
+    def fix(
+        self,
+        at: Position,
+        *,
+        hdop: float = HDOP,
+        satellites: int | None = None,
+        systems: Mapping[str, int] | None = None,
+    ) -> None:
+        """A fix at `at`, standing still, of `hdop` with `satellites` in use, 8 unless given; or
+        with `systems`, how many satellites of each system are in use, and a GSA for each. A fix
+        without them is a GPS-only receiver's, also after one that had them."""
         if not isinstance(at, Position):
             raise TypeError(f"gnss.fix: at is {at!r}, not a Position")
         self._change(
@@ -178,7 +221,11 @@ class GnssReceiver:
             speed=STILL,
             fixed=True,
             hdop=_hdop(hdop, "gnss.fix"),
-            satellites=_satellites(satellites, "gnss.fix"),
+            **_in_use(
+                SATELLITES if satellites is None and systems is None else satellites,
+                systems,
+                "gnss.fix",
+            ),
         )
 
     def move(self, *, heading: Heading, speed: Speed) -> None:
@@ -201,27 +248,43 @@ class GnssReceiver:
         """Standing where it is now."""
         self._change(speed=STILL)
 
-    def degrade(self, *, hdop: float | None = None, satellites: int | None = None) -> None:
-        """The fix it has, of another HDOP, another number of satellites, or both: worse, or
-        better."""
-        if hdop is None and satellites is None:
-            raise TypeError("gnss.degrade: give it hdop=, satellites=, or both")
+    def degrade(
+        self,
+        *,
+        hdop: float | None = None,
+        satellites: int | None = None,
+        systems: Mapping[str, int] | None = None,
+    ) -> None:
+        """The fix it has, of another HDOP, another number of satellites or other `systems`:
+        worse, or better. `systems` are all it has from now on, not a change to those before."""
+        if hdop is None and satellites is None and systems is None:
+            raise TypeError("gnss.degrade: give it hdop=, satellites= or systems=")
         changes: dict[str, Any] = {}
         if hdop is not None:
             changes["hdop"] = _hdop(hdop, "gnss.degrade")
-        if satellites is not None:
-            changes["satellites"] = _satellites(satellites, "gnss.degrade")
+        if satellites is not None or systems is not None:
+            changes |= _in_use(satellites, systems, "gnss.degrade")
         with self._lock:
             if not self._state.fixed:
                 raise ModelError(
                     "gnss.degrade: the receiver has no fix to degrade: give it one first,"
                     " with gnss.fix(at=...)"
                 )
+            if satellites is not None and self._state.systems is not None:
+                raise ModelError(
+                    "gnss.degrade: the fix has systems, and its satellites are theirs: give it"
+                    " systems=, not satellites="
+                )
             self._change_locked(**changes)
 
     def lose_fix(self) -> None:
-        """No fix from now on, until the next `fix`. The receiver goes on moving as it did."""
-        self._change(fixed=False, hdop=NO_FIX_HDOP, satellites=0)
+        """No fix from now on, until the next `fix`. The receiver goes on moving as it did, and
+        its systems stay, with no satellite in use."""
+        with self._lock:
+            systems = self._state.systems
+            if systems is not None:
+                systems = tuple((name, 0) for name, _ in systems)
+            self._change_locked(fixed=False, hdop=NO_FIX_HDOP, satellites=0, systems=systems)
 
     def go_silent(self) -> None:
         """Nothing sent from now on, until `resume`: no sentences, and no answer, not even one
@@ -432,15 +495,24 @@ class GnssReceiver:
         return due
 
     def epoch(self, t: int) -> bytes:
-        """The epoch at the board's time `t`: an RMC and a GGA, as the state has them then."""
+        """The epoch at the board's time `t`: an RMC, a GGA and, with systems, a GSA for each, as
+        the state has them then."""
         state = self._state
         when = self._world() + timedelta(microseconds=t // 1000)
         time = when.strftime("%H%M%S") + f".{when.microsecond // 10_000:02d}"
         date = when.strftime("%d%m%y")
         position = state.at(t)
+        if state.systems is None:
+            talker, status = TALKER, ""
+        else:
+            names = [name for name, _ in state.systems]
+            talker = SYSTEMS[names[0]].talker if len(names) == 1 else COMBINED
+            # The navigational status, `V`, not given: an RMC has it since NMEA 0183 4.10, the
+            # version that gave GSA its system ID.
+            status = ",V"
         if not state.fixed or position is None:
-            rmc = f"{TALKER}RMC,{time},V,,,,,,,{date},,,N"
-            gga = f"{TALKER}GGA,{time},,,,,0,00,{NO_FIX_HDOP:.2f},,,,,,"
+            rmc = f"{talker}RMC,{time},V,,,,,,,{date},,,N{status}"
+            gga = f"{talker}GGA,{time},,,,,0,00,{NO_FIX_HDOP:.2f},,,,,,"
         else:
             where = f"{angle(position.lat, 2, 'N', 'S')},{angle(position.lon, 3, 'E', 'W')}"
             if state.speed.m_s == 0:
@@ -448,12 +520,25 @@ class GnssReceiver:
             else:
                 course = round(state.course(t).degrees, 1) % 360
                 motion = f"{state.speed.knots:.2f},{course:.1f}"
-            rmc = f"{TALKER}RMC,{time},A,{where},{motion},{date},,,A"
+            rmc = f"{talker}RMC,{time},A,{where},{motion},{date},,,A{status}"
             gga = (
-                f"{TALKER}GGA,{time},{where},1,{state.satellites:02d},{state.hdop:.2f},"
+                f"{talker}GGA,{time},{where},1,{state.satellites:02d},{state.hdop:.2f},"
                 "0.0,M,0.0,M,,"
             )
-        return sentence(rmc) + sentence(gga)
+        gsas = [gsa(talker, state, name, count) for name, count in state.systems or ()]
+        return b"".join(sentence(body) for body in (rmc, gga, *gsas))
+
+
+def gsa(talker: str, state: State, name: str, count: int) -> str:
+    """The GSA of the system `name`, `count` of whose satellites are in use, the first of its
+    numbers; the fix type and the DOPs are the whole solution's."""
+    system = SYSTEMS[name]
+    used = [f"{system.first + i:02d}" for i in range(count)]
+    slots = ",".join(used + [""] * (GSA_SLOTS - count))
+    vdop = VDOP_PER_HDOP * state.hdop
+    dops = (math.hypot(state.hdop, vdop), state.hdop, vdop)
+    pdop_hdop_vdop = ",".join(f"{min(dop, NO_FIX_HDOP):.2f}" for dop in dops)
+    return f"{talker}GSA,A,{3 if state.fixed else 1},{slots},{pdop_hdop_vdop},{system.id}"
 
 
 def sentence(body: str) -> bytes:
@@ -527,3 +612,28 @@ def _satellites(value: int, what: str) -> int:
     if not 1 <= value <= 99:
         raise ModelError(f"{what}: satellites is {value}, not from 1 to 99: a fix has some")
     return value
+
+
+def _in_use(satellites: int | None, systems: Mapping[str, int] | None, what: str) -> dict[str, Any]:
+    """The state's `satellites` and `systems` for what the test gave, one of the two."""
+    if systems is None:
+        assert satellites is not None
+        return {"satellites": _satellites(satellites, what), "systems": None}
+    if satellites is not None:
+        raise TypeError(f"{what}: give it satellites= or systems=, not both")
+    if not isinstance(systems, Mapping):
+        raise TypeError(f"{what}: systems is {systems!r}, not a mapping, as {{'gps': 9}}")
+    used = tuple(systems.items())
+    for name, count in used:
+        if name not in SYSTEMS:
+            raise ModelError(f"{what}: systems has {name!r}; the systems are {', '.join(SYSTEMS)}")
+        if isinstance(count, bool) or not isinstance(count, int):
+            raise TypeError(f"{what}: systems has {count!r} for {name}, not a whole number")
+        system = SYSTEMS[name]
+        most = min(GSA_SLOTS, system.last - system.first + 1)
+        if not 0 <= count <= most:
+            raise ModelError(f"{what}: systems has {count} for {name}, not from 0 to {most}")
+    total = sum(count for _, count in used)
+    if total == 0:
+        raise ModelError(f"{what}: systems has no satellite in use: a fix has some")
+    return {"satellites": total, "systems": used}
