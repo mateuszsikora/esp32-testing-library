@@ -2,17 +2,25 @@
 class takes or returns can be imported from `esp32tl`, or from the public `esp32tl.units` and
 `esp32tl.recording` modules (issue #247); and a public method that hands out a function of no
 arguments says it is a `Condition` (issue #285); and every condition has the shape its kind
-gives it (issue #292)."""
+gives it (issue #292). `import esp32tl` loads none of it: each name is imported at its first use
+(issue #447)."""
 
 import ast
 import contextlib
 import functools
+import importlib
+import importlib.metadata
 import inspect
+import json
+import subprocess
 import sys
 import textwrap
 import types
 import typing
 from collections.abc import Callable, Iterator
+from pathlib import Path
+
+import pytest
 
 import esp32tl
 from esp32tl import recording, units
@@ -176,12 +184,125 @@ def test_every_type_a_test_meets_is_public() -> None:
 def test_all_names_what_the_package_exports() -> None:
     """`__all__` names every public name of the package root but its submodules, once."""
     assert len(esp32tl.__all__) == len(set(esp32tl.__all__))
+    for name in esp32tl.__all__:  # the module has a name once something has used it
+        getattr(esp32tl, name)
     public = {
         name
         for name, value in vars(esp32tl).items()
         if not name.startswith("_") and not inspect.ismodule(value)
     }
     assert public == set(esp32tl.__all__)
+
+
+def type_checkers_imports() -> dict[str, tuple[str, str]]:
+    """What the package root imports under `TYPE_CHECKING`: each name, with the module it comes from
+    and its name there."""
+    assert esp32tl.__file__ is not None
+    (block,) = (
+        node
+        for node in ast.parse(Path(esp32tl.__file__).read_text()).body
+        if isinstance(node, ast.If) and ast.unparse(node.test) == "_typing.TYPE_CHECKING"
+    )
+    imports: dict[str, tuple[str, str]] = {}
+    for node in block.body:
+        if isinstance(node, ast.AnnAssign):  # __version__, which comes from no module
+            assert ast.unparse(node) == "__version__: str"
+            continue
+        assert isinstance(node, ast.ImportFrom) and node.module is not None
+        for alias in node.names:
+            assert alias.asname is not None and alias.asname not in imports
+            imports[alias.asname] = (node.module, alias.name)
+    return imports
+
+
+def test_a_name_is_at_run_time_what_type_checkers_see() -> None:
+    """The package root names each export's module twice, in the imports only type checkers read and
+    in the table the first use of the name goes by: each name is the object those imports name."""
+    imports = type_checkers_imports()
+    for module in ("recording", "units"):
+        assert imports.pop(module) == ("esp32tl", module)
+        assert getattr(esp32tl, module) is sys.modules[f"esp32tl.{module}"]
+    assert set(imports) == set(esp32tl.__all__) == set(esp32tl._SOURCES)
+    for name, (module, original) in imports.items():
+        assert getattr(esp32tl, name) is getattr(importlib.import_module(module), original), name
+
+
+def fresh(code: str) -> object:
+    """What `code`, run in a fresh interpreter, leaves in `found`."""
+    script = f"{textwrap.dedent(code)}\nimport json\nprint(json.dumps(found))"
+    result = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+    found: object = json.loads(result.stdout)
+    return found
+
+
+def test_the_package_alone_loads_none_of_its_modules() -> None:
+    assert fresh("""
+        import sys
+        import esp32tl
+        loaded = sorted(m for m in sys.modules if m.startswith(("esp32tl", "importlib.metadata")))
+        found = [loaded, esp32tl.__version__]
+    """) == [["esp32tl"], importlib.metadata.version("esp32tl")]
+
+
+def test_dir_lists_the_public_names_before_their_first_use() -> None:
+    found = fresh("import esp32tl; found = dir(esp32tl)")
+    assert isinstance(found, list)
+    assert {*esp32tl.__all__, "__version__", "recording", "units"} <= set(found)
+
+
+@pytest.mark.parametrize(
+    ("code", "expected"),
+    [
+        ("import esp32tl; found = esp32tl.units.ms(5).ns", 5_000_000),
+        ("import esp32tl; found = esp32tl.recording.__name__", "esp32tl.recording"),
+        ("import esp32tl; found = esp32tl.Boot.__module__", "esp32tl.interfaces.board"),
+        ("from esp32tl import ModemModel; found = ModemModel.__name__", "Modem"),
+        ("from esp32tl import units; found = units.__name__", "esp32tl.units"),
+        (
+            "from esp32tl import __version__; found = __version__",
+            importlib.metadata.version("esp32tl"),
+        ),
+    ],
+)
+def test_a_public_name_resolves_after_a_bare_import(code: str, expected: object) -> None:
+    assert fresh(code) == expected
+
+
+def test_a_star_import_gives_every_public_name() -> None:
+    assert fresh("""
+        from esp32tl import *
+        import esp32tl
+        found = sorted(name for name in esp32tl.__all__ if name in globals())
+    """) == sorted(esp32tl.__all__)
+
+
+def test_every_exporting_module_can_be_the_first_one_imported() -> None:
+    """The first name a test uses decides which module of the package is imported first, so none of
+    them may need another to have been imported before it."""
+    modules = sorted({module for module, _ in type_checkers_imports().values()} - {"esp32tl"})
+    assert (
+        fresh(f"""
+        import importlib, sys
+        found = {{}}
+        for module in {modules!r}:
+            for name in [name for name in sys.modules if name.partition(".")[0] == "esp32tl"]:
+                del sys.modules[name]
+            try:
+                importlib.import_module(module)
+            except ImportError as error:
+                found[module] = str(error)
+    """)
+        == {}
+    )
+
+
+def test_an_unknown_name_is_refused() -> None:
+    with pytest.raises(AttributeError, match=r"^module 'esp32tl' has no attribute 'Nope'$"):
+        # mypy refuses it too, or it would call this comment unused
+        _ = esp32tl.Nope  # type: ignore[attr-defined]
+    with pytest.raises(ImportError, match=r"^cannot import name 'Nope' from 'esp32tl'"):
+        exec("from esp32tl import Nope")
 
 
 def test_a_public_method_returning_a_function_of_no_arguments_says_condition() -> None:

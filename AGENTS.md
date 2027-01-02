@@ -23,7 +23,7 @@ paths, names, defaults and messages quoted verbatim, and `TODO(owner): …` wher
 | You changed | You must also update |
 |---|---|
 | `esp32tl/pytest_plugin.py`, `esp32tl/interfaces/` | `docs/features/pytest-plugin-user.md` and/or `-technical.md` (F1, F2) |
-| `esp32tl/backends/esp32sim.py`, `esp32tl/backends/clock.py` | `docs/features/esp32sim-backend-user.md` and/or `-technical.md` (F3) |
+| `esp32tl/backends/esp32sim.py`, `esp32tl/backends/clock.py`, `esp32tl/backends/log_forwarder.py` | `docs/features/esp32sim-backend-user.md` and/or `-technical.md` (F3) |
 | `esp32tl/backends/serial.py`, `esp32tl/backends/__init__.py` | `docs/features/serial-backend-user.md` and/or `-technical.md` (F23) |
 | `esp32tl/cli.py` | `docs/features/cli-user.md` (F4) |
 | `esp32tl/__init__.py` | `docs/features/pytest-plugin-user.md` for the public API, `docs/features/cli-user.md` for the version (F5) |

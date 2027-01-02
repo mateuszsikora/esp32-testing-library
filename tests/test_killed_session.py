@@ -22,7 +22,7 @@ import pytest
 from pytest_embedded.log import MessageQueue
 from test_flash_size import board_on, profile, sized_build
 
-from esp32tl.backends import esp32sim
+from esp32tl.backends import esp32sim, log_forwarder
 from esp32tl.backends.esp32sim import BackendError
 
 FIRMWARE = Path(__file__).parent.parent / "firmware" / "console_repl"
@@ -107,10 +107,10 @@ def test_a_forwarder_whose_parent_is_gone_reads_the_rest_ends_the_manager_and_re
     def sleep(seconds: float) -> None:
         raise AssertionError("an orphaned forwarder does not sleep")
 
-    monkeypatch.setattr(esp32sim, "time", SimpleNamespace(sleep=sleep))
-    monkeypatch.setattr(esp32sim, "end_manager", ended.append)
+    monkeypatch.setattr(log_forwarder, "time", SimpleNamespace(sleep=sleep))
+    monkeypatch.setattr(log_forwarder, "end_manager", ended.append)
     queue = Queue()
-    esp32sim._forward_log(cast(MessageQueue, queue), str(log), parent=os.getppid() + 1)
+    log_forwarder._forward_log(cast(MessageQueue, queue), str(log), parent=os.getppid() + 1)
     assert put == [b"first\n"]
     assert ended == [queue]
 
@@ -125,12 +125,12 @@ Manager.register("Queue", Queue)
 def test_end_manager_shuts_down_the_server_process_of_a_proxy_s_manager() -> None:
     """As pytest-embedded's `MessageQueueManager`: a `BaseManager` whose server is a process of its
     own, and a queue that is a proxy to it. A queue that is no proxy is left alone."""
-    esp32sim.end_manager(cast(MessageQueue, Queue()))
+    log_forwarder.end_manager(cast(MessageQueue, Queue()))
     manager = Manager()
     manager.start()
     try:
         server = manager._process  # type: ignore[attr-defined]
-        esp32sim.end_manager(cast(MessageQueue, manager.Queue()))  # type: ignore[attr-defined]
+        log_forwarder.end_manager(cast(MessageQueue, manager.Queue()))  # type: ignore[attr-defined]
         server.join(timeout=10)
         assert server.exitcode == 0
     finally:

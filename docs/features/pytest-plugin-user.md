@@ -453,6 +453,14 @@ rest, are where the package keeps the names, which may move between them:
 `from esp32tl.net.mqtt import Message` works today, but only `from esp32tl import Message` is
 promised.
 
+`import esp32tl` by itself imports no other module of the package. A name is imported from its
+module at its first use, by `from esp32tl import Boot` or `esp32tl.Boot`, and `esp32tl.units` and
+`esp32tl.recording` at theirs, so `import esp32tl` followed by `esp32tl.units.ms(5)` works. Any
+other module has to be imported by its own name before it is used. `dir(esp32tl)` lists the public
+names whether or not they have been used, type checkers see all of them, and a name that is not
+there is an `AttributeError`, or an `ImportError` from `from esp32tl import ...`.
+`esp32tl.__version__`, a `str`, is read from the installed package's metadata at its first use.
+
 Each name is the class's own, and says what it belongs to where a bare one would not: `ConsoleLine`
 beside `LineRoute`, the board profile's GPIO line; `HttpRequest`, what the HTTP
 server was asked, `HttpResponse`, what it answers, and `HttpHangUp`, the end of a connection it does not answer; `StreamClose`, how a `StreamService` ends its connection; `MqttClient` of the broker, beside `TcpClient`, the test's side of a TCP connection it

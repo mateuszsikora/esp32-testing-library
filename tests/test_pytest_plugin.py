@@ -8,6 +8,7 @@ multiprocessing manager for every session.
 import contextlib
 import gc
 import hashlib
+import importlib
 import json
 import os
 import re
@@ -30,7 +31,7 @@ from pytest_embedded.utils import Meta
 
 import esp32tl
 from esp32tl import boards, pytest_plugin, recording, runtime
-from esp32tl.backends import esp32sim
+from esp32tl.backends import esp32sim, log_forwarder
 from esp32tl.backends.esp32sim import BackendError
 from esp32tl.boards import I2cRoute, SdCardRoute
 from esp32tl.interfaces import RunEnded
@@ -2010,12 +2011,12 @@ def test_the_log_forwarder_puts_what_the_runner_adds_and_the_rest_on_sigterm(
     log = tmp_path / "popen.log"
     log.write_bytes(b"esp32tl-runner: first\n")
     queue = get_context("spawn").Queue()
-    forwarder = esp32sim.LogForwarder(cast(MessageQueue, queue), str(log))
-    assert esp32sim.RunnerPopen.REDIRECT_CLS is esp32sim.LogForwarder
+    forwarder = log_forwarder.LogForwarder(cast(MessageQueue, queue), str(log))
+    assert esp32sim.RunnerPopen.REDIRECT_CLS is log_forwarder.LogForwarder
     forwarder.start()
     try:
         assert queue.get(timeout=30) == b"esp32tl-runner: first\n"
-        time.sleep(5 * esp32sim.LOG_POLL_SECONDS)
+        time.sleep(5 * log_forwarder.LOG_POLL_SECONDS)
         with log.open("ab") as out:
             out.write(b"second\n")
         assert queue.get(timeout=5) == b"second\n"
@@ -2029,6 +2030,59 @@ def test_the_log_forwarder_puts_what_the_runner_adds_and_the_rest_on_sigterm(
         if forwarder.is_alive():
             forwarder.kill()
         queue.close()
+
+
+def test_the_log_forwarder_s_module_loads_no_more_of_the_package() -> None:
+    """A process imports the module of its target as it starts, at every power-on, so that module,
+    and the two `__init__.py` before it, import nothing else of the package."""
+    code = "import json, sys, esp32tl.backends.log_forwarder; print(json.dumps(list(sys.modules)))"
+    result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+    modules = set(json.loads(result.stdout))
+    assert {name for name in modules if name.startswith("esp32tl")} == {
+        "esp32tl",
+        "esp32tl.backends",
+        "esp32tl.backends.log_forwarder",
+    }
+    assert not modules & {"bumble", "cryptography", "importlib.metadata", "pytest_embedded"}
+
+
+def test_the_log_forwarder_s_process_loads_no_more_of_the_package(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The same of the process itself, started as `RunnerPopen` starts it, with whatever `spawn`
+    loads for it: a queue of the test's notes what the process has loaded by its first line."""
+    (tmp_path / "loaded_modules.py").write_text(
+        "import json, os, sys\n"
+        "class Queue:\n"
+        "    def put(self, data):\n"
+        "        with open('modules.part', 'w') as out:\n"
+        "            json.dump(list(sys.modules), out)\n"
+        "        os.rename('modules.part', 'modules.json')\n"
+    )
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.syspath_prepend(tmp_path)
+    queue = importlib.import_module("loaded_modules").Queue()
+    log = tmp_path / "popen.log"
+    log.write_bytes(b"a line\n")
+    forwarder = log_forwarder.LogForwarder(queue, str(log))
+    forwarder.start()
+    try:
+        assert forwarder.ready.wait(30)
+        forwarder.terminate()
+        forwarder.join(timeout=5)
+        assert forwarder.exitcode == 0
+    finally:
+        if forwarder.is_alive():
+            forwarder.kill()
+        sys.modules.pop("loaded_modules", None)
+    modules = set(json.loads((tmp_path / "modules.json").read_text()))
+    assert {name for name in modules if name.startswith("esp32tl")} == {
+        "esp32tl",
+        "esp32tl.backends",
+        "esp32tl.backends.log_forwarder",
+    }
+    assert not modules & {"bumble", "cryptography"}
 
 
 def test_the_log_forwarder_waits_on_an_empty_read_and_reads_once_more_on_sigterm(
@@ -2056,13 +2110,13 @@ def test_the_log_forwarder_waits_on_an_empty_read_and_reads_once_more_on_sigterm
             os.kill(os.getpid(), signal.SIGTERM)
 
     previous = signal.getsignal(signal.SIGTERM)
-    monkeypatch.setattr(esp32sim, "time", SimpleNamespace(sleep=sleep))
+    monkeypatch.setattr(log_forwarder, "time", SimpleNamespace(sleep=sleep))
     try:
-        esp32sim._forward_log(cast(MessageQueue, Queue()), str(log))
+        log_forwarder._forward_log(cast(MessageQueue, Queue()), str(log))
     finally:
         signal.signal(signal.SIGTERM, previous)
     assert put == [b"first\n", b"second\n", b"last\n"]
-    assert waits == [esp32sim.LOG_POLL_SECONDS, esp32sim.LOG_POLL_SECONDS]
+    assert waits == [log_forwarder.LOG_POLL_SECONDS, log_forwarder.LOG_POLL_SECONDS]
 
 
 def test_closing_the_runner_popen_waits_until_its_last_lines_are_on_the_queue(

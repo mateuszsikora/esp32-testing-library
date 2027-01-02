@@ -132,7 +132,7 @@ guide](../guides/documentation.md#decisions-docsdecisionsdomainmd) says how to a
 | [The end of the run is a line appended to the runner's log](harness.md#the-end-of-the-run-is-a-line-appended-to-the-runners-log) | `harness.md` | superseded (#65) |
 | [Teardown recognises the end of the run by RunnerExited in the exception chain](harness.md#teardown-recognises-the-end-of-the-run-by-runnerexited-in-the-exception-chain) | `harness.md` | superseded (#65) |
 | [Teardown passes only the signals it sent itself](harness.md#teardown-passes-only-the-signals-it-sent-itself) | `harness.md` | superseded (#12) |
-| [The runner's log reaches dut.log through a forwarder of esp32tl's that waits when it is idle](harness.md#the-runners-log-reaches-dutlog-through-a-forwarder-of-esp32tls-that-waits-when-it-is-idle) | `harness.md` | decided |
+| [The runner's log reaches dut.log through a forwarder of esp32tl's that waits when it is idle](harness.md#the-runners-log-reaches-dutlog-through-a-forwarder-of-esp32tls-that-waits-when-it-is-idle) | `harness.md` | decided (#257), amended (#447) |
 | [Teardown waits for the runner's hello, sends one SIGTERM and passes exit code 0 only](harness.md#teardown-waits-for-the-runners-hello-sends-one-sigterm-and-passes-exit-code-0-only) | `harness.md` | decided (#12) |
 | [A link error ends the run with SIGTERM at once](harness.md#a-link-error-ends-the-run-with-sigterm-at-once) | `harness.md` | decided (#12) |
 | [The EOF takes the link's error from BoardLink, not from the log](harness.md#the-eof-takes-the-links-error-from-boardlink-not-from-the-log) | `harness.md` | superseded (#65) |
@@ -361,6 +361,7 @@ guide](../guides/documentation.md#decisions-docsdecisionsdomainmd) says how to a
 | [The P4's ROM is the one of its build's revision](harness.md#the-p4s-rom-is-the-one-of-its-builds-revision) | `harness.md` | decided (#233) |
 | [On the P4 and the S31 the console has no pins, and a UART route skips the test](harness.md#on-the-p4-and-the-s31-the-console-has-no-pins-and-a-uart-route-skips-the-test) | `harness.md` | decided (#233) |
 | [The package root exports every name a test uses](harness.md#the-package-root-exports-every-name-a-test-uses) | `harness.md` | decided (#247) |
+| [The package root imports a name at its first use](harness.md#the-package-root-imports-a-name-at-its-first-use) | `harness.md` | decided (#447) |
 | [A lost link leaves the device's connections half-open until their keepalive](harness.md#a-lost-link-leaves-the-devices-connections-half-open-until-their-keepalive) | `harness.md` | decided (#244) |
 | [A firmware that starts its Bluetooth controller without board.bluetooth ends the run](harness.md#a-firmware-that-starts-its-bluetooth-controller-without-boardbluetooth-ends-the-run) | `harness.md` | decided (#259) |
 | [History conditions scan from where their last poll ended](harness.md#history-conditions-scan-from-where-their-last-poll-ended) | `harness.md` | decided (#262) |

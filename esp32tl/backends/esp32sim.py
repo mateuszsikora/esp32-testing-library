@@ -29,7 +29,8 @@ run at, `SIGTERM` for a runner that is not there, the link read to end of file, 
 for, `SIGKILL` only as a last resort. Then it writes the recordings of the routes the test tapped.
 The runner also gets the read end of a pipe whose write end only this process holds (`--parent-fd`):
 a pytest that dies without its teardown, `SIGKILL` among the ways, closes it, and the runner ends
-the run at once. Its log forwarder, `LogForwarder`, watches its parent's pid for the same end.
+the run at once. The forwarder of the runner's log (`esp32tl.backends.log_forwarder`) watches its
+parent's pid for the same end.
 
 The runner starts once, at the first `power_on()`, and runs to teardown. `reset()` pulses the
 chip's EN pin and `power_off()` switches the board's supply off, until the next `power_on()`; they
@@ -59,8 +60,6 @@ to)`. The run stays on the test's clock.
 """
 
 import contextlib
-import multiprocessing.connection
-import multiprocessing.managers
 import os
 import shutil
 import signal
@@ -70,9 +69,6 @@ import threading
 import time
 from collections.abc import Callable, Iterable, Sequence
 from datetime import UTC, datetime, timedelta
-from multiprocessing import get_context
-from multiprocessing.context import SpawnProcess
-from multiprocessing.synchronize import Event as ProcessEvent
 from pathlib import Path
 from types import MappingProxyType
 from typing import NamedTuple, NoReturn, TypeVar
@@ -83,6 +79,7 @@ from pytest_embedded.utils import Meta, remove_asci_color_code
 
 from esp32tl import boards, build, flash, recording, runtime
 from esp32tl.backends.clock import HeldClock, nanoseconds, seconds
+from esp32tl.backends.log_forwarder import LogForwarder
 from esp32tl.boards import BoardProfile, capabilities
 from esp32tl.boards.capabilities import CapabilityError, Request
 from esp32tl.build import Build, BuildError
@@ -154,11 +151,6 @@ POWER_ON_UTC = DEFAULT_UTC
 # slice the runner runs while the board is on anyway, so asking for it adds no slice (protocol
 # 6.1), and a sleep without events takes no turn at all.
 WAKE_LATENCY_NS = 1_000_000
-
-# How long the forwarder of the runner's log sleeps, in wall seconds, when it finds nothing new in
-# the file. pytest-embedded's own forwarder reads it again at once, and every empty read is a round
-# trip to the process that holds `msg_queue`: the two of them took more CPU than the runner.
-LOG_POLL_SECONDS = 0.02
 
 # How long, in wall seconds, the runner has after SIGTERM to send its stats, close the link and
 # exit, before SIGKILL (protocol §9). It needs at most one emulated millisecond.
@@ -513,93 +505,6 @@ def route_wire(profile: BoardProfile, interface: str) -> Wire:
             f" its interfaces are {', '.join(profile.interfaces)}"
         )
     return Wire(tx=route.tx, rx=route.rx, baud=route.baud)
-
-
-def _forward_log(
-    msg_queue: MessageQueue,
-    logfile: str,
-    ready: ProcessEvent | None = None,
-    parent: int | None = None,
-) -> None:
-    """The body of `LogForwarder`: puts what the runner adds to `logfile` on `msg_queue`, and
-    sleeps `LOG_POLL_SECONDS` whenever there is nothing new, never putting an empty read. After
-    `SIGTERM`, within `LOG_POLL_SECONDS`, it reads the file once more, puts what it finds, and
-    returns, even if something still writes to the file. The handler only sets a flag: one that
-    took a lock could find it held by the interrupted code and wait for ever. The file is read in
-    binary, as pytest-embedded's forwarder reads it: a UTF-8 sequence may straddle the end of what
-    has been written so far. `ready` is set once the handler is in place: a `SIGTERM` before that
-    would end the process without the last read.
-
-    `parent` is the pid of the process that started it, pytest's. A read that finds nothing new
-    also compares it with `os.getppid()`: once they differ the parent has died without its
-    teardown, and nobody will send `SIGTERM`. The forwarder then reads the file once more, puts what
-    it finds, ends the `MessageQueueManager` that holds `msg_queue` (`end_manager`) and returns."""
-    stopping = False
-    orphaned = False
-
-    def stop(_signum: int, _frame: object) -> None:
-        nonlocal stopping
-        stopping = True
-
-    signal.signal(signal.SIGTERM, stop)
-    if ready is not None:
-        ready.set()
-
-    def put(data: bytes) -> bool:
-        try:
-            msg_queue.put(data)  # type: ignore[no-untyped-call]
-        except Exception:  # the queue is closed
-            return False
-        return True
-
-    with open(logfile, "rb") as log:
-        while not stopping:
-            data = log.read()
-            if data:
-                if not put(data):
-                    return
-            elif parent is not None and os.getppid() != parent:
-                orphaned = True
-                break
-            else:
-                time.sleep(LOG_POLL_SECONDS)
-        data = log.read()
-        if data:
-            put(data)
-    if orphaned:
-        end_manager(msg_queue)
-
-
-def end_manager(msg_queue: MessageQueue) -> None:
-    """Asks the server process of the `MessageQueueManager` that `msg_queue` is a proxy of to shut
-    down, as `BaseManager.shutdown` does in the process that started it. pytest-embedded starts one
-    for the session (its `_mp_manager` fixture) and shuts it down at the end of the session; a
-    pytest that died before then leaves it, and the dut's listener blocked on its queue, for good.
-    The proxy's `_token` and `_authkey` are where `multiprocessing` keeps the server's address and
-    key; without them, or without a server to answer, this does nothing."""
-    token = getattr(msg_queue, "_token", None)
-    authkey = getattr(msg_queue, "_authkey", None)
-    if token is None:
-        return
-    with contextlib.suppress(Exception):
-        connection = multiprocessing.connection.Client(token.address, authkey=authkey)
-        try:
-            multiprocessing.managers.dispatch(connection, None, "shutdown")  # type: ignore[attr-defined]
-        finally:
-            connection.close()
-
-
-class LogForwarder(SpawnProcess):
-    """The process that copies the runner's log file to `msg_queue`, in place of pytest-embedded's
-    `_PopenRedirectProcess`, which reads the file in a loop without a pause. `ready` is set once
-    its `SIGTERM` handler is in place, after it has imported `esp32tl`. It ends by itself when the
-    process that made it dies (`_forward_log`)."""
-
-    def __init__(self, msg_queue: MessageQueue, logfile: str) -> None:
-        self.ready = get_context("spawn").Event()
-        super().__init__(
-            target=_forward_log, args=(msg_queue, logfile, self.ready, os.getpid()), daemon=True
-        )
 
 
 class RunnerPopen(DuplicateStdoutPopen):
