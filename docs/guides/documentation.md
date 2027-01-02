@@ -208,6 +208,14 @@ claims with their numbers, no "comprehensive", "robust", "seamless" or "enhance"
 
 - Write what is true now. No roadmap: what is planned belongs in issues and in the
   [implementation plan](../implementation-plan.md).
+- A page describes the commit it is in, so on GitHub's default view it describes `main`, which may
+  be ahead of the last release. It carries no "since 0.12.0" notes: a reader of a release opens the
+  page at its tag ([decision](../decisions/docs.md#a-reader-of-a-release-opens-the-documentation-at-its-tag)).
+  `README.md` tells the reader so before its list of links, and `docs/README.md`,
+  `docs/features/pytest-plugin-user.md` and `docs/guides/writing-tests.md` under their title. The
+  tags carry that text too, so it has to be true there as well. What a change asks of
+  tests written for an earlier release may be said, with that release named, as "Migrating from
+  0.10.0" is in `pytest-plugin-user.md`.
 - Real paths, real names, real defaults. Quote messages and command output verbatim.
 - Refer to this repository's code by path and symbol (`esp32tl/backends/esp32sim.py`,
   `Esp32Sim.close`), not by line number. Lines in esp32sim are fine with the revision they hold at.

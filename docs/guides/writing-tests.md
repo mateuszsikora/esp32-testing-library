@@ -1,5 +1,10 @@
 # Writing tests for your firmware
 
+This page describes the esp32tl of the commit it is in, and on `main` that may be ahead of the
+release you installed. For your version, open the page at the release's tag,
+`https://github.com/mateuszsikora/esp32-testing-library/blob/vX.Y.Z/docs/guides/writing-tests.md`,
+with the number `esp32tl --version` prints in place of `X.Y.Z`.
+
 For someone who has an ESP-IDF project and wants to test the firmware it builds, unmodified,
 through its wires. It goes from the first test to a suite that runs in CI. Each section shows the
 idea and links to the feature document that has the details, and to the example in
@@ -71,7 +76,7 @@ my_project/
 
 ```toml
 [tool.pytest.ini_options]
-addopts = ["-ra"]
+addopts = ["-ra", "--strict-markers"]
 testpaths = ["tests"]
 esp32tl_app_path = "."
 esp32tl_build_dir = ".pio/build/esp32"
@@ -97,7 +102,9 @@ app's own `build/` unless the marker's `build_dir=` names another
 ([project defaults](../features/pytest-plugin-user.md#project-defaults)).
 
 pytest loads the plugin by itself once esp32tl is installed ([In CI](#in-ci) says how). In your
-`pyproject.toml`, `-ra` shows why a test was skipped, as above.
+`pyproject.toml`, `-ra` shows why a test was skipped, as above. `--strict-markers` there makes a
+misspelt marker, or one newer than the esp32tl you installed, an error instead of a warning
+([why](../features/pytest-plugin-user.md#a-marker-the-installed-version-does-not-know)).
 
 ## Power-on
 
